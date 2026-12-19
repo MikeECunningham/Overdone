@@ -100,6 +100,18 @@ void charsnap::test<2>() {
 
     std::vector<uint8_t> buf;
     Write(buf, f);
+    {
+        const std::vector<uint8_t> prefix = {0xAB, 0xCD};
+        std::vector<uint8_t> full = prefix, lite = prefix, expected_lite = prefix;
+        Write(full, f, nullptr, nullptr, &lite);
+        std::vector<uint8_t> expected_full = prefix;
+        expected_full.insert(expected_full.end(), buf.begin(), buf.end());
+        ensure("paired encoding preserves full wire record and bundle prefix", full == expected_full);
+        Frame without_vitals = f;
+        without_vitals.vitals.valid = false;
+        Write(expected_lite, without_vitals);
+        ensure("paired encoding matches independent vitals-free wire record", lite == expected_lite);
+    }
     Write(buf, Walker(1300, 4.0f));  // two records back to back
 
     size_t offset = 0;
@@ -367,5 +379,141 @@ void charsnap::test<8>() {
     Frame g;
     ensure("read", Read(buf.data(), buf.size(), offset, g));
     ensure("resumed flag", g.resumed);
+}
+template <>
+template <>
+void charsnap::test<9>() {
+    // A loose weapon is a rigid pose: one rotation, no character skeleton.
+    // The first throw record must be visible immediately, and subsequent
+    // records must glide instead of waiting for a ten-frame warm-up.
+    Buffer buffer;
+    Frame a;
+    a.src_ms = 1000;
+    a.position = vec3(0.0f);
+    a.velocity = vec3(12.0f, 0.0f, 0.0f);
+    a.bones.resize(1);
+    a.bones[0].rotation = quaternion();
+    a.bones[0].translation = a.position;
+    buffer.Push(a, 5000.0);
+    Frame out;
+    ensure("first rigid pose needs no warm-up", buffer.Sample(5000.0, out));
+    ensure("initial pose", distance(out.position, a.position) < 1e-5f);
+
+    Frame b = a;
+    b.src_ms = 1030;
+    b.position.x() = 0.36f;
+    b.bones[0].translation = b.position;
+    b.bones[0].rotation = quaternion(vec4(0.0f, 1.0f, 0.0f, 1.0f));
+    buffer.Push(b, 5030.0);
+    ensure("two records play", buffer.Sample(5050.0, out));
+    ensure("translation between records", out.position.x() > 0.0f && out.position.x() < 0.36f);
+    ensure("rotation between records", QuatAngle(a.bones[0].rotation, out.bones[0].rotation) > 0.01f &&
+                                           QuatAngle(b.bones[0].rotation, out.bones[0].rotation) > 0.01f);
+    const int size = buffer.Size();
+    buffer.Push(a, 5055.0);
+    buffer.Push(b, 5060.0);
+    ensure("late and duplicate rigid poses discarded", buffer.Size() == size);
+
+    buffer.Clear();  // picked up, then thrown again much later
+    b.src_ms = 3000;
+    b.position = vec3(10.0f, 2.0f, 0.0f);
+    b.bones[0].translation = b.position;
+    buffer.Push(b, 7000.0);
+    ensure("new throw starts immediately", buffer.Sample(7000.0, out));
+    ensure("new throw has no old pose", distance(out.position, b.position) < 1e-5f);
+}
+template <> template <>
+void charsnap::test<10>() {
+    set_test_name("attack-time root queries interpolate and bound extrapolation without changing playback");
+    Buffer buffer;
+    vec3 out(99.0f);
+    uint32_t oldest = 77, newest = 88;
+    ensure("empty source range rejects", !buffer.SourceTimeRange(oldest, newest));
+    ensure("empty range preserves outputs", oldest == 77 && newest == 88);
+    ensure("empty history rejects", !buffer.PositionAt(1000, out));
+    ensure("failure leaves output alone", out == vec3(99.0f));
+    buffer.Push(Walker(1000, 2.0f), 5000);
+    buffer.Push(Walker(1100, 2.0f), 5100);
+    ensure("source range uses received timestamps", buffer.SourceTimeRange(oldest, newest) && oldest == 1000 && newest == 1100);
+    ensure("oldest endpoint", buffer.PositionAt(1000, out) && distance(out, vec3(2.0f, 1.0f, 0.0f)) < 1e-5f);
+    ensure("bracket interpolation", buffer.PositionAt(1050, out) && distance(out, vec3(2.1f, 1.0f, 0.0f)) < 1e-5f);
+    ensure("newest endpoint", buffer.PositionAt(1100, out) && distance(out, vec3(2.2f, 1.0f, 0.0f)) < 1e-5f);
+    ensure("100 ms velocity extrapolation", buffer.PositionAt(1200, out) && distance(out, vec3(2.4f, 1.0f, 0.0f)) < 1e-5f);
+    const vec3 saved = out;
+    ensure("no unbounded rewind", !buffer.PositionAt(999, out));
+    ensure("no unbounded future", !buffer.PositionAt(1201, out));
+    ensure("rejected timestamps preserve output", out == saved);
+    ensure_equals("queries do not consume visual frames", buffer.Size(), 2);
+    ensure_equals("queries do not start playback", buffer.RenderSrcMs(), 0.0);
+}
+
+template <> template <>
+void charsnap::test<11>() {
+    set_test_name("received root history survives visual playback and expires at its bounded oldest pose");
+    Buffer buffer;
+    for (int i = 0; i < 70; ++i) buffer.Push(Walker(1000 + i * 25, 2.0f), 5000 + i * 25);
+    Frame rendered;
+    buffer.Sample(7000, rendered);
+    uint32_t oldest = 0, newest = 0;
+    ensure("source range survives playback pruning", buffer.SourceTimeRange(oldest, newest) && oldest == 1150 && newest == 2725);
+    const int count = buffer.Size();
+    const double rendered_time = buffer.RenderSrcMs();
+    const bool extrapolating = buffer.Extrapolating();
+    vec3 out;
+    ensure("oldest bounded root still available after Sample prunes frames", buffer.PositionAt(1150, out));
+    ensure("received position, independent of rendered extrapolation", distance(out, Walker(1150, 2.0f).position) < 1e-5f);
+    ensure("expired received root rejected", !buffer.PositionAt(1149, out));
+    buffer.Push(Walker(1100, 50.0f), 7050);  // out of order, not a new history entry
+    ensure("late packet cannot replace history", !buffer.PositionAt(1100, out));
+    ensure_equals("query leaves playback frame count", buffer.Size(), count);
+    ensure_equals("query leaves render time", buffer.RenderSrcMs(), rendered_time);
+    ensure_equals("query leaves extrapolation state", buffer.Extrapolating(), extrapolating);
+    buffer.Clear();
+    ensure("scene/reset clear removes root history", !buffer.PositionAt(1150, out));
+    ensure("scene/reset clear removes timestamp range", !buffer.SourceTimeRange(oldest, newest));
+}
+template <> template <>
+void charsnap::test<12>() {
+    set_test_name("regular burst loss reserves a complete interpolation bracket");
+    Buffer buffer;
+    Frame pose;
+    int late = 0, samples = 0;
+    // One in five received packets follows three missing packets. Arrival lag
+    // itself is constant, so a jitter estimate based only on lag misses this.
+    for (int now = 0, due = 0, packet = 0; now < 5000; now += 5) {
+        if (now == due) {
+            buffer.Push(Walker(1000 + now, 3.0f), now);
+            due += ++packet % 5 == 0 ? 100 : 25;
+        }
+        buffer.Sample(now, pose);
+        if (now > 2500) {
+            ++samples;
+            if (buffer.Extrapolating()) ++late;
+        }
+    }
+    ensure("burst length covered after warmup", buffer.DelayMs() >= 100 && buffer.DelayMs() < 130);
+    ensure("normally interpolating during loss", late < samples / 20);
+}
+template <> template <>
+void charsnap::test<13>() {
+    set_test_name("small extrapolation corrections ease without moving the received hit history");
+    Buffer buffer;
+    Frame pose;
+    for (int i = 0; i <= 10; ++i) {
+        buffer.Push(Walker(1000 + 30*i, 3.0f), 30*i);
+        buffer.Sample(30*i, pose);
+    }
+    for (int now=310; now<=440; now+=10) buffer.Sample(now, pose);
+    const float predicted = pose.position.x();
+    Frame stopped = Walker(1300, 3.0f);
+    stopped.src_ms = 1450;
+    stopped.velocity = vec3(0.0f);
+    buffer.Push(stopped, 450);
+    buffer.Sample(450, pose);
+    ensure("avoids a one-frame correction", predicted - pose.position.x() < 0.15f);
+    vec3 authority;
+    ensure("hit history sees the unmodified stop", buffer.PositionAt(1450, authority) && authority == stopped.position);
+    for (int now=460; now<=750; now+=10) buffer.Sample(now, pose);
+    ensure("display converged", distance(pose.position, stopped.position) < 0.01f);
 }
 }  // namespace tut

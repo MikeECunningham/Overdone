@@ -1,0 +1,14 @@
+<?xml version="1.0" ?>
+<item base_item="Bastard">
+    <label>big_sword</label>
+    <physics mass="2.6 kg"/>
+    <points>
+        <pommel x="0" y="0" z="-0.15"/>
+        <guard x="0" y="0" z="0.07"/>
+        <tip x="0" y="0.035" z="0.92"/>
+    </points>
+    <lines>
+        <metal start="pommel" end="guard"/>
+        <metal start="guard" end="tip"/>
+    </lines>
+</item>

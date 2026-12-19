@@ -1,0 +1,13 @@
+Overhaul 0.41.36 by crxhvrd, from Overgrowth Online
+https://github.com/crxhvrd/overgrowth-online/tree/15a7cbb070c6902937948fd4a29683fe05ee3799/mod/overgrowth-online
+Upstream code is licensed under Apache 2.0 unless otherwise noted. See LICENSE.
+Original game code copyright Wolfire Games LLC. Original notices are retained.
+
+Overdone changes include per-bot difficulty, multiplayer camera and finisher
+handling, a new menu thumbnail, local-only battle maps and use of the installed
+weather particles. The scaling adapters live separately in og-online-scaling.
+
+No clean battle maps, navigation meshes, original thumbnails or stock particle
+definitions are distributed here. If installed, local Overhaul battle maps in
+Data/Levels/overhaul_battles are available. Without them the battle menu lists
+installed campaign and custom maps, which may still run their own scenarios.

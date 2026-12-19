@@ -124,7 +124,7 @@ class JumpInfo {
     }
 
     void UpdateFreeAirAnimation() {
-        float up_coord = this_mo.velocity.y/p_jump_initial_velocity + 0.5f;
+        float up_coord = this_mo.velocity.y/max(0.001f,p_jump_initial_velocity) + 0.5f;
         up_coord = min(1.5f,up_coord)+jump_launch*0.5f;
         up_coord *= -0.5f;
         up_coord += 0.5f;
@@ -301,6 +301,7 @@ class JumpInfo {
     }
 
     void StartWallJump(vec3 target_velocity) {
+        if(p_jump_initial_velocity <= 0.0f) return;
         vec3 old_vel_flat = this_mo.velocity;
         old_vel_flat.y = 0.0f;
 
@@ -325,6 +326,7 @@ class JumpInfo {
     }
 
     void StartJump(vec3 target_velocity, bool follow_path) {
+        if(p_jump_initial_velocity <= 0.0f) return;
         col.GetSlidingSphereCollision(this_mo.position, _leg_sphere_size);
         this_mo.position = sphere_col.adjusted_position;
         follow_jump_path = follow_path;

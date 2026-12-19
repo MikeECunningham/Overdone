@@ -78,6 +78,10 @@ bool HasFocus() {
     return false;
 }
 
+bool CanEditDifficultySettings() {
+    return !Online_IsActive() || LobbyIsHost();
+}
+
 void Initialize() {
     @imGUI = CreateIMGUI();
     // Start playing some music
@@ -88,8 +92,10 @@ void Initialize() {
         ledge_grab = GetConfigValueBool("auto_ledge_grab");
         tutorials = GetConfigValueBool("tutorials");
         current_difficulty_value = GetConfigValueInt("difficulty_preset_value");
-        if(current_difficulty_value != 0)
-            current_difficulty = current_difficulty_value - 1;
+        if(current_difficulty_value != 0 || Online_IsActive() || GetConfigValueBool("campaign_mp_nightmare")) {
+            array<string> presets = GetConfigValueOptions("difficulty_preset");
+            current_difficulty = presets.find(GetConfigValueString("difficulty_preset"));
+        }
     }
 
     // We're going to want a 200 'gui space' pixel header/footer
@@ -125,6 +131,7 @@ void BuildHeader() {
 }
 
 void BuildMain() {
+    gui_elements.resize(0);
     IMDivider upperMainDiv("upperMainDiv", DOVertical);
     IMDivider mainDiv( "mainDiv", DOHorizontal );
 
@@ -137,6 +144,13 @@ void BuildMain() {
 	subtitle_container.setElement(subtitle_divider);
 
     subtitle_divider.append(IMText("Note: You can change the difficulty at any point." , subtitle_font));
+
+    IMDivider mode_options("difficulty_mode_options", DOVertical);
+    AddDropDown("Difficulty mode", mode_options, DropdownConfiguration(DifficultyModeConfiguration()));
+    FontSetup mode_font("Cella", 30, HexColor("#CCCCCC"), true);
+    mode_options.append(IMText("Scaling factors are configured together under Difficulty in the lobby or Game settings.", mode_font));
+    upperMainDiv.appendSpacer(25.0f);
+    upperMainDiv.append(mode_options);
 
     upperMainDiv.append(subtitle_container);
 
@@ -217,7 +231,7 @@ void CreateDifficultyButtons(IMDivider@ menu_holder, array<LevelInfo@>@ _levels,
     @button_row = @row_container;
 
     for(uint i = 0; i < levels.size(); i++){
-        AddButton(row_container, levels[i], i, _menu_width / 4, _menu_height);
+        AddButton(row_container, levels[i], i, _menu_width / max(1, int(levels.length())), _menu_height);
     }
 
     menu_holder.append(menu_container);
@@ -321,6 +335,7 @@ void Dispose() {
 }
 
 bool CanGoBack() {
+    if(OptionMenuOpen()) { CloseAllOptionMenus(); return false; }
     return true;
 }
 
@@ -329,7 +344,10 @@ void Update() {
     // process any messages produced from the update
     while( imGUI.getMessageQueueSize() > 0 ) {
         IMMessage@ message = imGUI.getNextMessage();
-        if( message.name == "run_file" ) {
+        if(!CanEditDifficultySettings() && (message.name == "run_file" || message.name == "Continue" || message.name == "option_changed")) continue;
+        if(message.name == "ui_element_clicked") { ToggleUIElement(message.getString(0)); }
+        else if(message.name == "close_all_open_menus") { CloseAllOptionMenus(); }
+        else if( message.name == "run_file" ) {
             settings_changed = true;
             current_difficulty = int(message.getInt(0));
 
@@ -353,13 +371,14 @@ void Update() {
             else
                 this_ui.SendCallback( "back" );
         } else if( message.name == "Continue") {
+            if(current_difficulty < 0 || current_difficulty >= int(play_menu.length())) continue;
             SetConfigValueString("difficulty_preset", play_menu[current_difficulty].name);
             SetConfigValueInt("difficulty_preset_value", current_difficulty + 1);
             SetConfigValueBool("auto_ledge_grab", ledge_grab);
             SetConfigValueBool("tutorials", tutorials);
             this_ui.SendCallback( "back" );
         } else if( message.name == "option_changed" ) {
-            if(!settings_changed)
+            if(!settings_changed && current_difficulty != -1)
                 AddButtonReversed("Continue", right_panel, arrow_icon, button_back, false, button_width);
             settings_changed = true;
             if(message.getString(0) == "Automatic Ledge Grab") {

@@ -36,6 +36,9 @@ class SceneGraph;
 class Engine;
 class ASContext;
 class MovementObject;
+class vec2;
+class vec3;
+bool ProjectToLocalScreen(int screen, const vec3& point, float inset, vec2& pixel, bool check_occlusion, bool edge_marker);
 
 void AttachASNetwork(ASContext *context);
 void AttachStringConvert(ASContext *context);

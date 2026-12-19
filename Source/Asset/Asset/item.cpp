@@ -37,6 +37,7 @@
 #include <tinyxml.h>
 
 #include <algorithm>
+#include <cstring>
 
 Item::Item(AssetManager* owner, uint32_t asset_id) : AssetInfo(owner, asset_id), sub_error(0) {
 }
@@ -58,10 +59,27 @@ int Item::Load(const std::string& path, uint32_t load_flags) {
         hands = 1;
         sound_modifier_.clear();
 
-        TiXmlHandle h_doc(&doc);
-        TiXmlHandle h_root = h_doc.FirstChildElement();
-        TiXmlElement* field = h_root.ToElement()->FirstChildElement();
-        for (; field; field = field->NextSiblingElement()) {
+        // A variant supplies only changed sections. Resolve one installed
+        // template locally while retaining the variant's own asset identity.
+        TiXmlElement* root = doc.FirstChildElement();
+        if (!root) return kLoadErrorMissingFile;
+        TiXmlDocument base;
+        std::vector<TiXmlElement*> fields;
+        if (const char* stem = root->Attribute("base_item")) {
+            if (!*stem || std::strspn(stem, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::strlen(stem))
+                return kLoadErrorMissingFile;
+            if (!LoadXMLRetryable(base, std::string("Data/Items/") + stem + ".xml", "Item"))
+                return kLoadErrorMissingFile;
+            TiXmlElement* source = base.FirstChildElement("item");
+            if (!source || source->Attribute("base_item")) return kLoadErrorMissingFile;
+            for (auto* section = source->FirstChildElement(); section; section = section->NextSiblingElement()) {
+                if (!root->FirstChildElement(section->Value())) fields.push_back(section);
+            }
+        }
+        for (auto* section = root->FirstChildElement(); section; section = section->NextSiblingElement())
+            fields.push_back(section);
+        lines.clear();
+        for (TiXmlElement* field : fields) {
             std::string field_str(field->Value());
             switch (field_str[0]) {
                 case 'a':

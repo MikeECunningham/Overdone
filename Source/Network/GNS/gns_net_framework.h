@@ -36,6 +36,7 @@ typedef uint8_t NetConnectionID;
 typedef uint8_t NetListenSocketID;
 
 class Online;
+namespace Json { class Value; }
 
 class NetworkingMessage {
    private:
@@ -77,11 +78,34 @@ class GNSNetFramework {
     static void OnStatusChangedStatic(SteamNetConnectionStatusChangedCallback_t* data);
     void OnStatusChanged(SteamNetConnectionStatusChangedCallback_t* data);
 
+    // Handoff probes run beside the current session. They are never game peers,
+    // and survive the short session restart when the candidate becomes host.
+    HSteamListenSocket migration_listener = k_HSteamListenSocket_Invalid;
+    HSteamListenSocket migration_p2p_listener = k_HSteamListenSocket_Invalid;
+    HSteamNetConnection migration_probe = k_HSteamNetConnection_Invalid;
+    std::map<HSteamNetConnection, bool> migration_incoming;
+    std::string migration_secret, migration_reply, migration_received, migration_error;
+    int64_t migration_last_reply = 0;
+    bool HandleMigrationStatus(SteamNetConnectionStatusChangedCallback_t* data);
+    void UpdateMigrationProbes();
+
+    // Direct-IP clients receive a version greeting before taking a game peer ID.
+    struct Greeting { int64_t accepted_at; bool sent = false; };
+    std::map<HSteamNetConnection, Greeting> greeting_connections;
+    std::map<NetConnectionID, SteamNetworkingMessage_t*> first_messages;
+    bool HandleGreetingStatus(SteamNetConnectionStatusChangedCallback_t* data);
+    void UpdateGreetings();
+    void ConfigureGameLanes(HSteamNetConnection connection);
+
    public:
     explicit GNSNetFramework(Online* online_callback);
 
     // Port for listening and for addresses without one: config "mp_port"
     static uint16_t DefaultPort();
+
+    unsigned BeginHostProbe(const std::string& numeric_address);
+    int PollHostProbe(unsigned probe, Json::Value& status);
+    void CloseHostProbe(unsigned probe);
 
     void Initialize();
     void Dispose();
@@ -97,7 +121,7 @@ class GNSNetFramework {
     NetListenSocketID CreateListenSocketP2P();
     bool ConnectP2P(uint64_t steam_id, NetConnectionID* id);
 
-    bool ConnectByIPAddress(const std::string& address, NetConnectionID* id);
+    bool ConnectByIPAddress(const std::string& address, NetConnectionID* id, int timeout_ms = 0);
     NetListenSocketID CreateListenSocketIP(const std::string& local_address);
     void CloseListenSocket(NetListenSocketID listen_socket_id);
     void GetConnectionStatus(NetConnectionID conn_id, ConnectionStatus* status) const;
@@ -105,6 +129,14 @@ class GNSNetFramework {
     int ReceiveMessageOnConnection(NetConnectionID conn_id, NetworkingMessage* msg);
     bool AcceptConnection(NetConnectionID conn_id, int* result);
     std::string GetResultString(int result);
-    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush);
+    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane = 0);
+
+    bool RemoteAddress(NetConnectionID conn_id, std::string* ip, uint64_t* steam_id) const;
+    bool BeginMigrationListener(const std::string& secret);
+    bool BeginMigrationProbe(const std::string& ip, uint64_t steam_id, const std::string& secret);
+    void SetMigrationReply(const std::string& reply);
+    std::string MigrationReply() const;
+    std::string MigrationError() const;
+    void StopMigrationProbes();
 };
 #endif

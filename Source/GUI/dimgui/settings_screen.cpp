@@ -31,6 +31,7 @@
 #include <Graphics/pxdebugdraw.h>
 
 #include <Internal/config.h>
+#include <Internal/modloading.h>
 #include <Internal/timer.h>
 #include <Internal/filesystem.h>
 #include <Internal/common.h>
@@ -51,6 +52,8 @@
 #include <Math/vec3math.h>
 #include <UserInput/keyTranslator.h>
 #include <Compat/fileio.h>
+#include <GUI/player_menu_context.h>
+#include <Online/online.h>
 
 #include <SDL_keycode.h>
 
@@ -85,6 +88,31 @@ const vec3 kRedBloodColor(0.4f, 0.0f, 0.0f);
 const vec3 kGreenBloodColor(0.0f, 0.4f, 0.0f);
 const vec3 kCyanBloodColor(0.0f, 0.4f, 0.4f);
 const vec3 kBlackBloodColor(0.1f, 0.1f, 0.1f);
+
+static PlayerID MatchSettingsActor() {
+    unsigned local = 0;
+    if (const auto* menu = PlayerMenuUI::Current()) {
+        local = static_cast<unsigned>(std::max(0, menu->local_index));
+    } else {
+        Engine* engine = Engine::Instance();
+        const int input_owner = engine->current_engine_state_.type != kEngineScriptableUIState ? engine->current_menu_player : -1;
+        const int logical = input_owner >= 0 ? Input::Instance()->LocalPlayerIndexForInputID(input_owner) : -1;
+        const int count = std::max(1u, Input::Instance()->GetNumLocalPlayers());
+        local = static_cast<unsigned>(logical >= 0 ? logical : std::max(0, std::min(count - 1, config["controller_menu_owner"].toNumber<int>())));
+    }
+    return Online::Instance()->LobbyPlayerIDForLocalIndex(local);
+}
+
+static void SetMatchSetting(const std::string& key, const std::string& value) {
+    Online* online = Online::Instance();
+    if (online->IsActive()) {
+        online->SetCampaignMatchSetting(key, value, MatchSettingsActor());
+    } else {
+        if (key == "difficulty_preset") config.SetDifficultyPreset(value);
+        else config.GetRef(key) = value;
+        config.ReloadDynamicSettings();
+    }
+}
 
 static void UpdateFullscreenMode(FullscreenMode::Mode val) {
     config.GetRef("fullscreen") = static_cast<int>(val);
@@ -673,50 +701,94 @@ void DrawSettingsImGui(SceneGraph* scenegraph, ImGuiSettingsType type) {
             Graphics::Instance()->config_.SetSplitScreen(checkbox_val);
         }
 
-        bool tutorials = config["tutorials"].toBool();
-        if (ImGui::Checkbox("Tutorials", &tutorials)) {
-            config.GetRef("tutorials") = tutorials;
-        }
-
-        checkbox_val = config["auto_ledge_grab"].toNumber<bool>();
-        if (ImGui::Checkbox("Automatic ledge grab", &checkbox_val)) {
-            config.GetRef("auto_ledge_grab") = checkbox_val;
-        }
-
-        std::vector<std::string> diff_presets = config.GetDifficultyPresets();
-        const char* custom_fallback = "Custom";
-        std::vector<const char*> diff_presets_c;
-
-        std::string diff_current = config.GetClosestDifficulty();
-
-        int dropdown_item = -1;
-
-        for (size_t i = 0; i < diff_presets.size(); i++) {
-            if (diff_presets[i] == diff_current) {
-                dropdown_item = i;
+        const bool can_edit_match = !Online::Instance()->IsActive() || Online::Instance()->IsLobbyHost(MatchSettingsActor());
+        bool difficulty_hud = config["show_difficulty_readout"].toBool();
+        if (ImGui::Checkbox("Show difficulty scaling HUD", &difficulty_hud)) config.GetRef("show_difficulty_readout") = difficulty_hud;
+        ImGui::SameLine();
+        bool stats_hud = config["show_stats_readout"].toBool();
+        if (ImGui::Checkbox("Show progression stats HUD", &stats_hud)) config.GetRef("show_stats_readout") = stats_hud;
+        bool ledges = config["auto_ledge_grab"].toBool();
+        ImGui::BeginDisabled(Online::Instance()->IsActive() && !Online::Instance()->IsLobbyLeader(MatchSettingsActor()));
+        if (ImGui::Checkbox("Automatic ledge grab", &ledges)) config.GetRef("auto_ledge_grab") = ledges;
+        ImGui::EndDisabled();
+        if (!can_edit_match) ImGui::TextDisabled("The host controls match difficulty.");
+        ImGui::BeginDisabled(!can_edit_match);
+        const auto* session = Online::Instance();
+        const bool scaling_available = ModLoading::Instance().HasSessionFeature("scaling") &&
+            (!session->IsActive() || session->IsCampaignPlayMode() || session->IsSurvivalMode() ||
+             session->LobbyMode() == "com-wolfire-arena");
+        if (ImGui::BeginMenu("Difficulty")) {
+            int difficulty_mode = config["difficulty_scaling"].toBool() ? 1 : 0;
+            const char* difficulty_modes[] = {"Traditional", "Scaling"};
+            if (scaling_available && ImGui::Combo("Difficulty mode", &difficulty_mode, difficulty_modes, 2))
+                SetMatchSetting("difficulty_scaling", difficulty_mode ? "true" : "false");
+            const auto presets = config.GetDifficultyPresets();
+            std::vector<const char*> choices;
+            int selected = -1;
+            const std::string current = config.GetDifficultyPreset(!Online::Instance()->IsActive());
+            for (size_t i = 0; i < presets.size(); ++i) {
+                choices.push_back(presets[i].c_str());
+                if (current == presets[i]) selected = static_cast<int>(i);
             }
-            diff_presets_c.push_back(diff_presets[i].c_str());
+            if (selected < 0) { selected = static_cast<int>(choices.size()); choices.push_back("Custom"); }
+            if (ImGui::Combo("Starting preset", &selected, choices.data(), static_cast<int>(choices.size())) && selected < static_cast<int>(presets.size()))
+                SetMatchSetting("difficulty_preset", presets[selected]);
+            const char* models[] = {"Legacy", "Weighted", "Localized"};
+            const int rule = config["armor_localized"].toNumber<int>();
+            int armor_choice = rule == 2 ? 1 : rule == 1 ? 2 : 0;
+            if (ImGui::Combo("Armor protection", &armor_choice, models, 3))
+                SetMatchSetting("armor_localized", armor_choice == 1 ? "2" : armor_choice == 2 ? "1" : "0");
+            if (scaling_available && config["difficulty_scaling"].toBool()) {
+                auto factor = [](const char* label, const char* key) {
+                    bool enabled = config[key].toBool();
+                    if (ImGui::Checkbox(label, &enabled)) SetMatchSetting(key, enabled ? "true" : "false");
+                };
+                ImGui::Separator();
+                factor("Party stats and reinforcements", "campaign_mp_scaling");
+                factor("Physical armor", "campaign_armor_scaling");
+                factor("Weapons for extra enemies", "campaign_weapon_scaling");
+                const char* rates[] = {"Off", "Gentle", "Standard", "Brisk", "Nightmare"};
+                const ImVec4 colors[] = {{.45f,.45f,.45f,1},{.29f,.92f,.53f,1},{1,.84f,.24f,1},{.75f,0,0,1},{.58f,.29f,.91f,1}};
+                auto rate_buttons = [&](const char* label, const char* key, bool ai) {
+                    ImGui::TextUnformatted(label);
+                    int selected = ai ? (config["campaign_ai_scaling"].toBool() ? config[key].toNumber<int>() : 0) : Online::Instance()->ModeSetting(key);
+                    ImGui::PushID(key);
+                    for (int i=0;i<5;++i) {
+                        if (i) ImGui::SameLine();
+                        ImGui::PushStyleColor(ImGuiCol_Button, i == selected ? colors[i] : ImVec4(.1f,.1f,.1f,1));
+                        ImGui::PushStyleColor(ImGuiCol_Text, i == selected && i < 3 ? ImVec4(.05f,.05f,.05f,1) : ImVec4(1,1,1,1));
+                        if (ImGui::Button(rates[i])) {
+                            if (ai) { SetMatchSetting(key,std::to_string(i)); SetMatchSetting("campaign_ai_scaling",i ? "true" : "false"); }
+                            else Online::Instance()->SetModeSetting(key,i,MatchSettingsActor());
+                        }
+                        ImGui::PopStyleColor(2);
+                    }
+                    ImGui::PopID();
+                };
+                rate_buttons("AI scaling","campaign_ai_scaling_rate",true);
+                if (Online::Instance()->IsActive()) {
+                    auto progression = [&](const char* label, const char* key) { rate_buttons(label,key,false); };
+                    ImGui::Separator();
+                    progression("Active time", "challenge_time");
+                    if (!Online::Instance()->LobbyCampaign().empty() && Online::Instance()->LobbyCampaign() != "com-wolfire-sandbox-levels")
+                        progression("Level / match completion", "challenge_round");
+                    const char* performance_modes[] = {"Off", "On win", "On loss", "Forced-50"};
+                    int performance = Online::Instance()->ModeSetting("challenge_performance");
+                    if (ImGui::Combo("Performance scaling", &performance, performance_modes, 4))
+                        Online::Instance()->SetModeSetting("challenge_performance", performance, MatchSettingsActor());
+                    if (performance) progression("Performance strength", "challenge_performance_rate");
+                    ImGui::TextDisabled("Loss = all human teammates down.");
+                }
+            }
+            float speed = config["global_time_scale_mult"].toNumber<float>();
+            if (ImGui::SliderFloat("Game speed", &speed, 0.5f, 1.0f)) SetMatchSetting("global_time_scale_mult", std::to_string(speed));
+            float difficulty = config["game_difficulty"].toNumber<float>();
+            if (ImGui::SliderFloat("Game difficulty", &difficulty, 0.0f, 1.0f)) SetMatchSetting("game_difficulty", std::to_string(difficulty));
+            bool tutorials = config["tutorials"].toBool();
+            if (ImGui::Checkbox("Tutorials", &tutorials)) SetMatchSetting("tutorials", tutorials ? "true" : "false");
+            ImGui::EndMenu();
         }
-
-        if (dropdown_item == -1) {
-            diff_presets_c.push_back(custom_fallback);
-            dropdown_item = diff_presets_c.size() - 1;
-        }
-
-        if (ImGui::Combo("Difficulty Preset", &dropdown_item, &diff_presets_c[0], diff_presets.size())) {
-            config.SetDifficultyPreset(diff_presets[dropdown_item]);
-            config.ReloadDynamicSettings();
-        }
-
-        float global_time_scale_mult = config["global_time_scale_mult"].toNumber<float>();
-        if (ImGui::SliderFloat("Game Speed", &global_time_scale_mult, 0.5f, 1.0f)) {
-            SetGameSpeed(global_time_scale_mult, true);
-        }
-
-        float game_difficulty = config["game_difficulty"].toNumber<float>();
-        if (ImGui::SliderFloat("Game Difficulty", &game_difficulty, 0.0f, 1.0f)) {
-            config.GetRef("game_difficulty") = game_difficulty;
-        }
+        ImGui::EndDisabled();
 
         ImGui::EndMenu();
     }
@@ -889,7 +961,7 @@ void DrawSettingsImGui(SceneGraph* scenegraph, ImGuiSettingsType type) {
         }
 
         checkbox_val = config["fps_label"].toNumber<bool>();
-        if (ImGui::Checkbox("FPS Display", &checkbox_val)) {
+        if (ImGui::Checkbox("Performance HUD (FPS and network)", &checkbox_val)) {
             config.GetRef("fps_label") = checkbox_val;
         }
 

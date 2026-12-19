@@ -20,6 +20,9 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Online/match_score.h>
+#include <Online/player_sight.h>
+#include <Online/waypoint_hud.h>
 #include "engine.h"
 
 #include <Graphics/reversez.h>
@@ -36,6 +39,12 @@
 #include <GUI/gui.h>
 #include <GUI/widgetframework.h>
 #include <GUI/scriptable_ui.h>
+#include <GUI/local_player_menus.h>
+#include <GUI/difficulty_hud.h>
+#include <GUI/progression_ui.h>
+#include <Online/friendly_progression.h>
+#include <Online/session_saves.h>
+#include <Online/session_mods.h>
 #include <GUI/dimgui/dimgui.h>
 #include <GUI/dimgui/modmenu.h>
 #include <GUI/dimgui/imgui_impl_sdl_gl3.h>
@@ -50,6 +59,7 @@
 #include <Graphics/retargetfile.h>
 #include <Graphics/sky.h>
 #include <Graphics/camera.h>
+#include <Graphics/local_viewport.h>
 #include <Graphics/shaders.h>
 #include <Graphics/font_renderer.h>
 #include <Graphics/simplify.hpp>
@@ -125,6 +135,7 @@
 #include <Utility/strings.h>
 
 #include <Online/online.h>
+#include <Scripting/angelscript/lobby_bindings.h>
 #include <Online/online_utility.h>
 
 #include <UserInput/keyTranslator.h>
@@ -144,6 +155,8 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <limits>
 
 extern char imgui_ini_path[kPathSize];
@@ -360,11 +373,6 @@ extern TextAtlasRenderer g_text_atlas_renderer;
 
 #define THREADED 1
 
-#ifdef _DEBUG
-const int _max_steps_per_frame = 4;
-#else
-const int _max_steps_per_frame = 4;
-#endif
 
 extern const char* new_empty_level_path;
 extern Config config;
@@ -552,8 +560,12 @@ std::ostream& operator<<(std::ostream& out, const EngineState& in) {
 }
 
 Engine* Engine::instance_ = NULL;
+Engine::~Engine() = default;
 
 void Engine::Dispose() {
+    DifficultyHUD::Dispose();
+    ProgressionUI::Clear();
+    player_menus_.reset();
     ModLoading::Instance().DeRegisterCallback(this);
     ModLoading::Instance().Dispose();
 
@@ -737,13 +749,39 @@ void Engine::UpdateControls(float timestep, bool loading_screen) {
                     PROFILER_ZONE(g_profiler_ctx, "ImGui_ImplSdlGL3_ProcessEvent");
                     ProcessEventImGui(&event);
                 }
+                // A non-leader keyboard may still join with Enter. Keep all
+                // other presses out of legacy shortcuts as well as ImGui.
+                if ((event.type == SDL_KEYDOWN || event.type == SDL_TEXTINPUT ||
+                     event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEWHEEL) &&
+                    Online::Instance()->IsActive() && Online::Instance()->LobbyWaiting() &&
+                    !Online::Instance()->CanDriveLobbyMenu(input->LocalKeyboardPlayerIndex())) {
+                    input->RecordKeyboardJoinEvent(event);
+                    continue;
+                }
+                // Dear ImGui captures lobby keyboard navigation, including
+                // Escape. Route an unconsumed Back through the current UI's
+                // permission check once; dropdowns and active edits keep it.
+                if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym == SDLK_ESCAPE &&
+                    current_engine_state_.type == kEngineScriptableUIState && Online::Instance()->IsActive() &&
+                    Online::Instance()->LobbyWaiting() &&
+                    !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && !ImGui::IsAnyItemActive()) {
+                    config.GetRef("controller_menu_owner") = input->LocalKeyboardPlayerIndex();
+                    input->RecordMenuPointerOrKey(event);
+                    ScriptableUICallback("back");
+                    continue;
+                }
+                const bool mouse_captured = (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEWHEEL) && WantMouseImGui();
+                const bool key_captured = (event.type == SDL_KEYDOWN || event.type == SDL_TEXTINPUT) && WantKeyboardImGui();
+                if (mouse_captured || key_captured) {
+                    input->RecordMenuPointerOrKey(event);
+                    input->RecordKeyboardJoinEvent(event);
+                    continue;
+                }
                 // Redirect input events to the controller
                 switch (event.type) {
                     case SDL_WINDOWEVENT:
                         switch (event.window.event) {
                             case SDL_WINDOWEVENT_FOCUS_LOST:
-                                graphics->SetWindowGrab(false);
-                                cursor.SetVisible(true);
                                 input->HandleEvent(event);
                                 break;
                             case SDL_WINDOWEVENT_FOCUS_GAINED:
@@ -761,18 +799,6 @@ void Engine::UpdateControls(float timestep, bool loading_screen) {
                     case SDL_QUIT:
                         Input::Instance()->RequestQuit();
                         return;
-                    case SDL_MOUSEBUTTONDOWN:
-                    case SDL_MOUSEWHEEL:
-                        if (!WantMouseImGui()) {
-                            input->HandleEvent(event);
-                        }
-                        break;
-                    case SDL_KEYDOWN:
-                    case SDL_TEXTINPUT:
-                        if (!WantKeyboardImGui()) {
-                            input->HandleEvent(event);
-                        }
-                        break;
                     default:
                         input->HandleEvent(event);
                 }
@@ -780,11 +806,16 @@ void Engine::UpdateControls(float timestep, bool loading_screen) {
         }
         input->ignore_mouse_frame = false;
 
+        UpdateLocalLobbyInput();
+        input->SetKeyboardMenuNavigationShared((!level_loaded_ || waiting_for_input_) && !Online::Instance()->LobbyWaiting());
         Input::Instance()->ProcessControllers(timestep);
         PlayerInput* controller = Input::Instance()->GetController(0);
         static const std::string kSlow = "slow";
         if (Input::Instance()->debug_keys && current_engine_state_.type == kEngineEditorLevelState) {
-            if (controller != NULL && controller->key_down[kSlow].count == 1) {
+            const bool scoreboard_tab = !Online::Instance()->LobbyBuild() && scenegraph_ && scenegraph_->map_editor &&
+                scenegraph_->map_editor->state_ == MapEditor::kInGame && config["key[slow]"].str() == "tab" &&
+                input->getKeyboard().isScancodeDown(SDL_SCANCODE_TAB, KIMF_PLAYING);
+            if (!scoreboard_tab && controller && controller->key_down[kSlow].count == 1) {
                 slow_motion = !slow_motion;
                 CommitPause();
             }
@@ -932,7 +963,40 @@ void Engine::HandleRabbotToggleControls() {
     if (!rabbot_mode && keyboard.wasScancodePressed(SDL_SCANCODE_8, KIMF_PLAYING | KIMF_LEVEL_EDITOR_GENERAL)) {
         scenegraph_->map_editor->SendInRabbot();
     }
-    int menu_player = Input::Instance()->PlayerOpenedMenu();
+    // Each local input owns an independent menu context. Process every Start
+    // press in the same tick, including simultaneous presses on different pads.
+    bool personal_menus = (current_engine_state_.type == kEngineLevelState ||
+                           current_engine_state_.type == kEngineEditorLevelState) && rabbot_mode;
+    if (personal_menus && FriendlyProgression::ShopOpen()) {
+        if (player_menus_ && player_menus_->AnyOpen()) player_menus_->Clear();
+        Input::Instance()->SetGrabMouse(false);
+        return;
+    }
+    if (personal_menus) {
+        if (!player_menus_) player_menus_.reset(new LocalPlayerMenus(*this));
+        Input* input = Input::Instance();
+        for (unsigned local = 0; local < input->GetNumLocalPlayers(); ++local) {
+            const int actual = input->GetLocalPlayerInputID(local);
+            PlayerInput* controller = input->GetController(actual);
+            if (controller == nullptr || !controller->enabled || controller->remote_controlled) continue;
+            const auto pressed = controller->key_down.find("quit");
+            const auto pause_pressed = controller->key_down.find("menu_pause_shortcut");
+            const bool shortcut = static_cast<int>(local) == input->LocalKeyboardPlayerIndex() &&
+                pause_pressed != controller->key_down.end() && pause_pressed->second.count == 1 && !player_menus_->IsOpen(actual) &&
+                !scenegraph_->level->HasScriptFocus() && !WantKeyboardImGui() &&
+                !(SDL_GetModState() & (KMOD_CTRL | KMOD_ALT | KMOD_GUI | KMOD_SHIFT)) &&
+                Online::Instance()->IsActive() && Online::Instance()->HasMultipleLobbyHumans() &&
+                !input->HasKeyboardBinding(SDL_SCANCODE_P, input->debug_keys && current_engine_state_.type == kEngineEditorLevelState);
+            if (shortcut || (pressed != controller->key_down.end() && pressed->second.count == 1)) {
+                if (!player_menus_->Toggle(actual, shortcut)) personal_menus = false;
+                Graphics::Instance()->SetMediaMode(false);
+            }
+        }
+        player_menus_->Update();
+    } else if (player_menus_ && player_menus_->AnyOpen()) {
+        player_menus_->Clear();
+    }
+    int menu_player = personal_menus ? -1 : Input::Instance()->PlayerOpenedMenu();
     if (menu_player != -1 && (current_menu_player == -1 || current_menu_player == menu_player)) {
         if (rabbot_mode) {
             if (current_engine_state_.type == kEngineEditorLevelState) {
@@ -1752,6 +1816,8 @@ const char* stress_levels[] = {
 
 // Update the simulation
 void Engine::Update() {
+    SessionSaves::Update();
+    UpdateLocalLobbyInput();
     game_timer.UpdateWallTime();
 
     PROFILER_ZONE(g_profiler_ctx, "Update");
@@ -1928,7 +1994,11 @@ void Engine::Update() {
                 switch (final_state_pop.type) {
                     case kEngineLevelState:
                     case kEngineEditorLevelState:
-                        Input::Instance()->SetUpForXPlayers(0);
+                        if (Online::Instance()->IsActive()) {
+                            Input::Instance()->SetUpForXPlayers(Online::Instance()->LocalLobbyPlayerCount(), true);
+                        } else {
+                            Input::Instance()->SetUpForXPlayers(0);
+                        }
                         current_menu_player = -1;
                         break;
                     case kEngineScriptableUIState:
@@ -1980,6 +2050,7 @@ void Engine::Update() {
                     case kEngineLevelState:
                     case kEngineEditorLevelState:
                         Engine::Instance()->GetSound()->TransitionToSong("overgrowth_silence");
+                        Online::Instance()->PrepareSinglePlayerLevel();
                         if (current_engine_state_.path.isValid()) {
                             QueueLevelToLoad(current_engine_state_.path);
                         } else {
@@ -1990,7 +2061,7 @@ void Engine::Update() {
 
                                 for (auto& level : camp.levels) {
                                     if (strmtch(level.id, current_engine_state_.id)) {
-                                        std::string short_path = std::string("Data/Levels/") + std::string(level.path);
+                                        const std::string short_path = level.AssetPath();
 
                                         if (FileExists(short_path, kAnyPath)) {
                                             Path path = FindFilePath(short_path, kAnyPath);
@@ -2015,7 +2086,14 @@ void Engine::Update() {
                         Shaders::Instance()->create_program_warning = false;
                         break;
                     case kEngineScriptableUIState: {
-                        UIShowCursor(0);
+                        // A standalone world has no network session to tear down.
+                        // Preserve its data across chapters and in-campaign menus.
+                        if (!GetCurrentCampaign() && Online::Instance()->CanAdoptLocalSession() && !SessionSaves::Loading()) {
+                            Online::Instance()->ClearSinglePlayer();
+                            SessionMods::Clear();
+                        }
+                        Input::Instance()->SetGrabMouse(false);
+                        UIShowCursor(true);
                         scriptable_menu_ = new ScriptableUI((void*)this, &Engine::StaticScriptableUICallback);
                         ASData as_data;
                         as_data.scenegraph = scenegraph_;
@@ -2024,11 +2102,6 @@ void Engine::Update() {
                         scriptable_menu_->Initialize(script_path, as_data, break_on_script_change);
                         latest_menu_path_ = script_path;
 
-                        // Display popups queued while we didn't have a menu
-                        while (!popup_pueue.empty()) {
-                            scriptable_menu_->QueueBasicPopup(std::get<0>(popup_pueue.front()), std::get<1>(popup_pueue.front()));
-                            popup_pueue.pop_front();
-                        }
                         break;
                     }
                     case kEngineCampaignState:
@@ -2067,8 +2140,7 @@ void Engine::Update() {
             queued_engine_state_.push_back(esa);
         }
     }
-    int num_ui_timesteps = ui_timer.GetStepsNeeded();
-    num_ui_timesteps = min(num_ui_timesteps, _max_steps_per_frame);
+    int num_ui_timesteps = ui_timer.GetStepsNeeded(SDL_TS_GetTicks());
     ui_timer.updates_since_last_frame = num_ui_timesteps;
 
     if (Input::Instance()->WasQuitRequested()) {
@@ -2116,6 +2188,14 @@ void Engine::Update() {
                 if (scriptable_menu_->IsDeleteScheduled()) {
                     delete scriptable_menu_;
                     scriptable_menu_ = NULL;
+                } else if (queued_engine_state_.empty()) {
+                    std::vector<std::pair<std::string, std::string>> popups;
+                    {
+                        std::lock_guard<std::mutex> lock(popup_mutex_);
+                        popups.swap(pending_popups_);
+                    }
+                    for (const auto& popup : popups)
+                        scriptable_menu_->QueueBasicPopup(popup.first, popup.second);
                 }
             }
         }
@@ -2185,8 +2265,9 @@ void Engine::Update() {
                 }
             }
         } else {
-            int num_game_timesteps = game_timer.GetStepsNeeded();
-            num_game_timesteps = min(num_game_timesteps, _max_steps_per_frame);
+            if (game_timer.HasTimedSlowMotion() && !Online::Instance()->AllowsSoloCinematics())
+                game_timer.CancelTimedSlowMotion();
+            int num_game_timesteps = game_timer.GetStepsNeeded(SDL_TS_GetTicks());
             game_timer.updates_since_last_frame = num_game_timesteps;
 
             for (int curr_step = 0; curr_step < num_ui_timesteps; curr_step++) {
@@ -2265,7 +2346,7 @@ void Engine::Update() {
                 // the deletes after it were lost: arena weapons stayed)
                 for (size_t n = 0; n < scenegraph_->object_ids_to_delete.size(); ++n) {
                     int id = scenegraph_->object_ids_to_delete[n];
-                    scenegraph_->map_editor->DeleteID(id);
+                    if (id >= 0) scenegraph_->map_editor->DeleteID(id);
                 }
                 scenegraph_->object_ids_to_delete.clear();
 
@@ -2294,6 +2375,17 @@ void Engine::Update() {
 
     asset_manager.Update();
     as_network.Update();
+
+    // Multiplayer menus do not pause the world, so CommitPause need not run
+    // when they close. Release their input owner on the actual focus transition.
+    const bool has_owned_ui = scenegraph_ != nullptr && scenegraph_->level != nullptr && scenegraph_->level->HasScriptFocus();
+    if (has_owned_ui) {
+        tracked_level_focus_ = true;
+    } else if (tracked_level_focus_) {
+        current_menu_player = -1;
+        tracked_level_focus_ = false;
+    }
+    if (player_menus_) player_menus_->ResolveCursor();
 
     UpdateImGui();
     if (Online::Instance() != nullptr) {
@@ -3111,8 +3203,7 @@ void Engine::LoadScreenLoop(bool loading_in_progress) {
         SDL_Delay(16);  // Sleep for 16 ms, don't need more than 60 fps!
     }
     PROFILER_ZONE(g_profiler_ctx, "Load screen loop");
-    int num_time_steps = game_timer.GetStepsNeeded();
-    num_time_steps = min(num_time_steps, _max_steps_per_frame);
+    int num_time_steps = game_timer.GetStepsNeeded(SDL_TS_GetTicks());
     for (int curr_step = 0; curr_step < num_time_steps; curr_step++) {
         PROFILER_ZONE(g_profiler_ctx, "Load screen step");
         game_timer.game_time += game_timer.timestep;
@@ -3351,50 +3442,22 @@ void Engine::DrawLoadScreen(bool loading_in_progress) {
 
 void Engine::SetViewportForCamera(int which_cam, int num_screens, Graphics::ScreenType screen_type) {
     Graphics* graphics = Graphics::Instance();
-    switch (which_cam) {
-        case 0:  // Draw the first screen, which might take up the whole viewport, or just half
-            if (num_screens == 1) {
-                active_screen_start = vec2(0.0f, 0.0f);
-                active_screen_end = vec2(1.0f, 1.0f);
-            } else if (num_screens == 2) {
-                active_screen_start = vec2(0.0f, 0.0f);
-                active_screen_end = vec2(1.0f, 0.5f);
-            } else if (num_screens == 3 || num_screens == 4) {
-                active_screen_start = vec2(0.0f, 0.0f);
-                active_screen_end = vec2(0.5f, 0.5f);
-            }
-            break;
-        case 1:  // The second screen always just takes half the viewport
-            if (num_screens == 2) {
-                active_screen_start = vec2(0.0f, 0.5f);
-                active_screen_end = vec2(1.0f, 1.0f);
-            } else if (num_screens == 3 || num_screens == 4) {
-                active_screen_start = vec2(0.5f, 0.0f);
-                active_screen_end = vec2(1.0f, 0.5f);
-            }
-            break;
-        case 2:
-            active_screen_start = vec2(0.0f, 0.5f);
-            active_screen_end = vec2(0.5f, 1.0f);
-            break;
-        case 3:
-            active_screen_start = vec2(0.5f, 0.5f);
-            active_screen_end = vec2(1.0f, 1.0f);
-            break;
-    }
-
+    const LocalViewports::Rect rect = LocalViewports::ForPlayer(which_cam, num_screens);
+    active_screen_start = vec2(rect.left, rect.bottom);
+    active_screen_end = vec2(rect.right, rect.top);
     graphics->startDraw(active_screen_start, active_screen_end, screen_type);
 }
 
 void Engine::DrawCubeMap(TextureRef cube_map, const vec3& pos, SceneGraph::SceneDrawType scene_draw_type) {
     Graphics* graphics = Graphics::Instance();
+    const int previous_camera_id = ActiveCameras::GetID();
+    ActiveCameras::SetPreview();
     CHECK_GL_ERROR();
     // TODO: Why do we have to render the first one twice? Some state is messed up
     for (int temp_i = -1; temp_i < 6; ++temp_i) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw cubemap face")
         int i = max(0, temp_i);
         graphics->startDraw(vec2(0.0f, 0.0f), vec2(128.0f, 128.0f), Graphics::kTexture);
-        ActiveCameras::Set(1);
         CHECK_GL_ERROR();
         ActiveCameras::Get()->SetFlags(Camera::kPreviewCamera);
         // Apply camera object settings to camera
@@ -3436,6 +3499,7 @@ void Engine::DrawCubeMap(TextureRef cube_map, const vec3& pos, SceneGraph::Scene
 
         camera->flexible_fov = true;
     }
+    ActiveCameras::Set(previous_camera_id);
     CHECK_GL_ERROR();
 }
 
@@ -4265,7 +4329,41 @@ void Engine::NewLevel() {
 }
 
 bool Engine::GetSplitScreen() const {
-    return forced_split_screen_mode == kForcedModeSplit || (forced_split_screen_mode == kForcedModeNone && Graphics::Instance()->config_.split_screen());
+    return (Online::Instance()->IsActive() && Online::Instance()->LocalLobbyPlayerCount() > 1) ||
+           (debug_local_split_screen_ && !Online::Instance()->IsActive()) ||
+           forced_split_screen_mode == kForcedModeSplit ||
+           (forced_split_screen_mode == kForcedModeNone && Graphics::Instance()->config_.split_screen());
+}
+
+int Engine::DebugLocalPlayerCount() const {
+    if (!level_loaded_ || scenegraph_ == nullptr) {
+        return 0;
+    }
+    if (Online::Instance()->IsActive()) return static_cast<int>(Online::Instance()->LocalLobbyPlayerCount());
+    std::vector<int> players;
+    scenegraph_->GetPlayerCharacterIDs(players);
+    return static_cast<int>(players.size());
+}
+
+int Engine::DebugAddLocalPlayer() {
+    if (!level_loaded_ || scenegraph_ == nullptr || scenegraph_->level == nullptr ||
+        scenegraph_->map_editor->state_ != MapEditor::kInGame) return -1;
+
+    // Debug seats use the same persistent party, device profiles and avatar
+    // assignment as controller joins. Offline play is promoted to a local-only
+    // session by AddLocalLobbyPlayer; no listen socket is opened implicitly.
+    Online* online = Online::Instance();
+    const unsigned index = online->IsActive() ? online->LocalLobbyPlayerCount() :
+        std::max(1u, Input::Instance()->GetNumLocalPlayers());
+    const PlayerID added = online->AddLocalLobbyPlayer("");
+    if (added == LobbyAuthority::InvalidPlayer) return -1;
+    for (const PlayerState& player : online->GetLocalPlayerStates()) {
+        if (player.local_index == index && player.object_id != static_cast<ObjectID>(-1))
+            return static_cast<int>(player.object_id);
+    }
+    // A client or a player added during loading may not have its new world
+    // object yet; the accepted roster identity still signals a successful join.
+    return static_cast<int>(added);
 }
 
 static const int kCollisionNormalVersion = 2;
@@ -4450,6 +4548,7 @@ static void DrawShaderNotice(Graphics* graphics) {
 
 // Draw the current frame
 void Engine::Draw() {
+    DifficultyHUD::BeginFrame();
     Graphics* graphics = Graphics::Instance();
     Keyboard& keyboard = Input::Instance()->getKeyboard();
 
@@ -4472,7 +4571,13 @@ void Engine::Draw() {
         gui.AddDebugText("slow", buf, 0.0f);
     }
 
-    DrawImGui(graphics, scenegraph_, &gui, GetAssetManager(), Engine::Instance(), cursor.visible);
+    // Free menus share the desktop pointer. Its hotspot and visibility remain
+    // under the window system's control during captured drags across an edge.
+    const bool menu_pointer = !g_draw_vr && !Input::Instance()->GetGrabMouse() &&
+        (scriptable_menu_ || HasPlayerMenus() || FriendlyProgression::ShopOpen() || check_save_level_changes_dialog_is_showing);
+    const bool desktop_pointer = (cursor.visible && menu_pointer) || graphics->media_mode();
+    if (UICursorVisible() != desktop_pointer) UIShowCursor(desktop_pointer);
+    DrawImGui(graphics, scenegraph_, &gui, GetAssetManager(), Engine::Instance(), cursor.visible && !menu_pointer);
     FrameTimers::DrawOverlay();
 
     if (check_save_level_changes_dialog_is_showing || !scenegraph_) {
@@ -4488,7 +4593,7 @@ void Engine::Draw() {
         }
         RenderImGui();
         ImGui_ImplSdlGL3_RenderDrawLists(ImGui::GetDrawData());
-        if (!WantMouseImGui()) {
+        if (!menu_pointer && !WantMouseImGui()) {
             cursor.Draw();
         }
 
@@ -4522,18 +4627,26 @@ void Engine::Draw() {
 
         // Get number of screens that we need
         const GraphicsConfig& graphics_config = graphics->config_;
-        scenegraph_->GetPlayerCharacterIDs(&num_avatars, avatar_ids, kMaxAvatars);
-        unsigned num_screens = clamp(num_avatars, 1, 4);
-        // (Overgrowth Online: one player per machine online; the other players'
-        // characters are not screens here)
-        if (!Engine::Instance()->GetSplitScreen() || scenegraph_->map_editor->state_ != MapEditor::kInGame || Online::Instance()->IsActive()) {
+        scenegraph_->GetPlayerCharacterIDs(avatar_ids);
+        num_avatars = static_cast<int>(avatar_ids.size());
+        unsigned num_screens = static_cast<unsigned>(std::max(num_avatars, 1));
+        // Screens belong to this client; remote player units do not add views.
+        if (Online::Instance()->IsActive()) {
+            num_screens = std::max(1u, Online::Instance()->LocalLobbyPlayerCount());
+        }
+        if (!Engine::Instance()->GetSplitScreen() || scenegraph_->map_editor->state_ != MapEditor::kInGame) {
             num_screens = 1;
         }
+        // Dialogue scripts animate camera zero. Present that authored camera
+        // once across the window without changing player/screen ownership.
+        if (scenegraph_->level->DialogueCameraControl() || Online::Instance()->RemoteCutsceneActive()) num_screens = 1;
+        rendered_view_count_ = num_screens;
         bool old_simple_water = g_simple_water;
         if (num_screens > 1) {
             g_simple_water = true;
         }
         temporal_one_screen = num_screens == 1;
+        if (!temporal_one_screen) Raytrace::ReleaseTargets();
 
         {  // Perform per-frame calculations (like character shadows or LOD)
             PROFILER_GPU_ZONE(g_profiler_ctx, "Pre-draw frame");
@@ -4843,6 +4956,12 @@ void Engine::Draw() {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw screen");
             PushGPUProfileRange("Draw Screen");
             SetViewportForCamera(i, num_screens, Graphics::kRender);
+            if (graphics->viewport_dim[2] <= 0 || graphics->viewport_dim[3] <= 0) {
+                // More cells than drawable pixels: keep the player, but do not
+                // feed an empty viewport into projection or render passes.
+                PopGPUProfileRange();
+                continue;
+            }
             ActiveCameras::Set(i);
             ActiveCameras::Get()->SetAutoCamera(config["auto_camera"].toNumber<bool>());
             if (level_loaded_) {  // Draw the in-game scene if level is loaded
@@ -4852,7 +4971,9 @@ void Engine::Draw() {
             PopGPUProfileRange();
         }
         CHECK_GL_ERROR();
+        SessionSaves::CaptureFrame();
         // Draw GUI layer
+        ActiveCameras::Set(0);
         {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw GUI screen");
             PushGPUProfileRange("Draw GUI Screen");
@@ -4860,7 +4981,13 @@ void Engine::Draw() {
             graphics->setViewport(0, 0, graphics->window_dims[0], graphics->window_dims[1]);
             CHECK_GL_ERROR();
             if (!view_override_ || view_override_gui_) {  // (the test bridge's fixed view: no dialogue boxes)
+                WaypointHUD::BeginFrame();
                 scenegraph_->level->Draw();
+                DifficultyHUD::Draw(*this);
+                MatchScore::Draw();
+                PlayerSight::Draw();
+                if (player_menus_) player_menus_->Draw();
+                ProgressionUI::Draw(*this);
                 CHECK_GL_ERROR();
             }
             if (!graphics->media_mode()) {
@@ -4886,23 +5013,57 @@ void Engine::Draw() {
 #ifdef SLIM_TIMING
             slimTimingEvents->drawVisualization(g_text_atlas_renderer, font_renderer, g_text_atlas[kTextAtlasMono]);
 #endif  // SLIM_TIMING
-            if (config["fps_label"].toNumber<bool>() && !graphics->media_mode() || Online::Instance()->IsActive()) {
-                static float fps_updated_time = 0.0f;
-                if (fps_updated_time < ui_timer.game_time - 1.0f) {
-                    float current = game_timer.GetFrameTime();
-                    float fastest = game_timer.GetFastestFrameTime();
-                    float slowest = game_timer.GetSlowestFrameTime();
-
-                    int current_fps = (int)(current == 0.0f ? 0 : (1000.0f / current));
-                    int fastest_fps = (int)(fastest < 0.00001 ? 0 : (1000.0f / fastest));
-                    int slowest_fps = (int)(slowest < 0.00001 ? 0 : (1000.0f / slowest));
-
-                    FormatString(fps_label_str, kFPSLabelMaxLen, "FPS: [%d, %d] current: %d", slowest_fps, fastest_fps, current_fps);
-                    FormatString(frame_time_label_str, kFPSLabelMaxLen, "Frame time: [%.3f, %.3f] ms current: %.3f ms", fastest, slowest, current);
-                    fps_updated_time = ui_timer.game_time;
+            // Use real frame intervals for the HUD only. Sampling the simulation
+            // timer here used to include time since system boot in the first reading.
+            using StatsClock = std::chrono::steady_clock;
+            struct StatsWindow {
+                StatsClock::time_point start, last;
+                double fastest = std::numeric_limits<double>::max();
+                double slowest = 0;
+                unsigned frames = 0;
+            };
+            static StatsWindow stats;
+            if (config["fps_label"].toNumber<bool>() && !graphics->media_mode()) {
+                const auto now = StatsClock::now();
+                const bool first = stats.start == StatsClock::time_point();
+                if (!first) {
+                    const double ms = std::chrono::duration<double, std::milli>(now - stats.last).count();
+                    stats.last = now;
+                    stats.fastest = std::min(stats.fastest, ms);
+                    stats.slowest = std::max(stats.slowest, ms);
+                    ++stats.frames;
                 }
-                gui.AddDebugText("_framerate", fps_label_str, 0.5);
-                gui.AddDebugText("_frametime", frame_time_label_str, 0.5);
+                if (first || now - stats.start >= std::chrono::seconds(1)) {
+                    if (!first) {
+                        const double ms = std::chrono::duration<double, std::milli>(now - stats.start).count() / stats.frames;
+                        const auto fps = [](double interval) { return interval > 0 ? static_cast<int>(1000.0 / interval + 0.5) : 0; };
+                        FormatString(fps_label_str, kFPSLabelMaxLen, "FPS: [%d, %d] avg: %d", fps(stats.slowest), fps(stats.fastest), fps(ms));
+                        FormatString(frame_time_label_str, kFPSLabelMaxLen, "Frame time: [%.3f, %.3f] ms avg: %.3f ms", stats.fastest, stats.slowest, ms);
+                    }
+                    // The transports report rolling byte rates per connection, across
+                    // all lanes. Count remote peers once, irrespective of local seats.
+                    double incoming = 0.0, outgoing = 0.0;
+                    Online* online = Online::Instance();
+                    if (online->IsActive()) {
+                        for (const Peer& peer : online->GetPeers()) {
+                            ConnectionStatus link{};
+                            online->GetConnectionStatus(peer, &link);
+                            if (std::isfinite(link.in_bytes_per_sec) && link.in_bytes_per_sec > 0)
+                                incoming += link.in_bytes_per_sec * 0.008;
+                            if (std::isfinite(link.out_bytes_per_sec) && link.out_bytes_per_sec > 0)
+                                outgoing += link.out_bytes_per_sec * 0.008;
+                        }
+                    }
+                    char network[128];
+                    FormatString(network, sizeof(network), "Net avg: %.1f kbit/s (in %.1f, out %.1f)", incoming + outgoing, incoming, outgoing);
+                    gui.AddDebugText("_framerate", first ? "FPS: sampling" : fps_label_str, 1.5f);
+                    gui.AddDebugText("_frametime", first ? "Frame time: sampling" : frame_time_label_str, 1.5f);
+                    gui.AddDebugText("_network", network, 1.5f);
+                    stats = StatsWindow{};
+                    stats.start = stats.last = now;
+                }
+            } else if (stats.start != StatsClock::time_point()) {
+                stats = StatsWindow{};
             }
 
             // Make sure glActiveTexture is synced up -- not sure why this should be necessary but it seems to be
@@ -4928,7 +5089,7 @@ void Engine::Draw() {
                 RenderImGui();
                 ImGui_ImplSdlGL3_RenderDrawLists(ImGui::GetDrawData());
             }
-            if (!WantMouseImGui()) {
+            if (!menu_pointer && !WantMouseImGui()) {
                 PROFILER_GPU_ZONE(g_profiler_ctx, "Draw cursor");
                 cursor.Draw();
             }
@@ -5515,6 +5676,14 @@ void Engine::LoadConfigFile() {
         // If config file is found, then fill in missing values with the defaults
         Config old_config = config;
         config.Load(defaults_path, true);
+        // Preserve existing scaling choices when introducing the top-level mode.
+        if (!old_config.HasKey("difficulty_scaling")) {
+            config.GetRef("difficulty_scaling") =
+                (old_config.HasKey("campaign_mp_scaling") && old_config["campaign_mp_scaling"].toBool()) ||
+                (old_config.HasKey("campaign_mp_nightmare") && old_config["campaign_mp_nightmare"].toBool());
+        }
+        if (!old_config.HasKey("campaign_ai_scaling") && old_config.HasKey("campaign_mp_nightmare") &&
+            old_config["campaign_mp_nightmare"].toBool()) config.GetRef("campaign_ai_scaling") = true;
         if (old_config != config) {
             config.Save(config_path);
         }
@@ -5643,6 +5812,15 @@ void Engine::LoadLevelData(const Path& level_path) {
 }
 
 void Engine::ClearLoadedLevel() {
+    Raytrace::ReleaseTargets();
+    SessionSaves::SceneClosed();
+    if (player_menus_) player_menus_->Clear();
+    tracked_level_focus_ = false;
+    current_menu_player = -1;
+    debug_local_split_screen_ = false;
+    avatar_ids.clear();
+    npc_avatar_ids.clear();
+    num_avatars = num_npc_avatars = 0;
     // We want music in menues now, levels have to clear their own sounds.
     sound.ClearTransient();
     sound.UpdateGameTimestep(game_timer.timestep);
@@ -5658,7 +5836,7 @@ void Engine::ClearLoadedLevel() {
 
     asset_manager.Update();
     asset_manager.DumpLoadWarningData("asset_manager_warnings.xml");
-    ActiveCameras::Get()->SetCameraObject(NULL);
+    ActiveCameras::Instance()->ResetLocalCameras();
     level_loaded_ = false;
     DebugDraw::Instance()->Dispose();
 
@@ -5694,7 +5872,7 @@ void Engine::LoadLevel(Path queued_level) {
         loading_screen_og_logo = loading_screen_og_logo_casual;
     } else if (difficulty == "Hardcore") {
         loading_screen_og_logo = loading_screen_og_logo_hardcore;
-    } else if (difficulty == "Expert") {
+    } else if (difficulty == "Expert" || difficulty == "Nightmare") {
         loading_screen_og_logo = loading_screen_og_logo_expert;
     }
 
@@ -5875,7 +6053,9 @@ void Engine::LoadLevel(Path queued_level) {
             // Overgrowth Online: a machine that is building keeps its editor across a level change (it
             // played, paused: frozen); a level that starts in play mode puts the engine there too, or
             // closing the editor it still thought open asserted (SendInRabbot in play mode)
-            bool keep_editor = current_engine_state_.type == kEngineEditorLevelState && Online::Instance()->BuildSession() && Online::Instance()->MayUseEditor();
+            bool keep_editor = current_engine_state_.type == kEngineEditorLevelState &&
+                               (Online::Instance()->BuildSession() || (Online::Instance()->SinglePlayerRun() && Online::Instance()->LobbyBuild())) &&
+                               Online::Instance()->MayUseEditor();
             if (!keep_editor && ((config["editor_mode"].toNumber<bool>() == false && !scenegraph_->movement_objects_.empty()) || current_engine_state_.type != kEngineEditorLevelState)) {
                 scenegraph_->map_editor->SendInRabbot();
                 if (current_engine_state_.type == kEngineEditorLevelState) {
@@ -5888,6 +6068,7 @@ void Engine::LoadLevel(Path queued_level) {
             Online::Instance()->edit_sync.Reset(scenegraph_);  // (Overgrowth Online: a level loaded: nothing edited)
             Online::Instance()->NoteLevelLoaded(scenegraph_);
             level_loaded_ = true;
+            SessionSaves::SceneLoaded();
             UIShowCursor(0);
             level_updated_ = 0;
 
@@ -5946,11 +6127,9 @@ void Engine::AddLevelPathToRecentLevels(const Path& level_path) {
 }
 
 void Engine::GetAvatarIds(std::vector<ObjectID>& avatars) {
-    scenegraph_->GetPlayerCharacterIDs(&num_avatars, avatar_ids, kMaxAvatars);
-    avatars.clear();
-    for (int i = 0; i < num_avatars; ++i) {
-        avatars.push_back(avatar_ids[i]);
-    }
+    scenegraph_->GetPlayerCharacterIDs(avatar_ids);
+    num_avatars = static_cast<int>(avatar_ids.size());
+    avatars.assign(avatar_ids.begin(), avatar_ids.end());
 }
 
 void Engine::QueueLevelToLoad(const Path& level) {
@@ -6351,6 +6530,66 @@ void Engine::GetShaderNames(std::map<std::string, int>& preload_shaders) {
     }
 }
 
+bool Engine::ExecuteMenuCode(const std::string& code) {
+    if (scriptable_menu_ == nullptr || scriptable_menu_->as_context == nullptr) return false;
+    scriptable_menu_->as_context->Execute(code);
+    return true;
+}
+
+bool Engine::ExecutePlayerMenuCode(int local_index, const std::string& code) {
+    return local_index >= 0 && player_menus_ && player_menus_->Execute(static_cast<unsigned>(local_index), code);
+}
+
+bool Engine::PlayerHasMenu(int input_id) const {
+    return MatchScore::Results() || (FriendlyProgression::ShopOpen() && Input::Instance()->LocalPlayerIndexForInputID(input_id) >= 0) ||
+           (player_menus_ && player_menus_->IsOpen(input_id));
+}
+
+bool Engine::HasPlayerMenus() const {
+    return player_menus_ && player_menus_->AnyOpen();
+}
+
+bool Engine::GameplayOwnsMouse() const {
+    if (!level_loaded_ || waiting_for_input_ || check_save_level_changes_dialog_is_showing ||
+        current_engine_state_.type == kEngineScriptableUIState ||
+        (Online::Instance()->IsActive() && Online::Instance()->LobbyWaiting()) ||
+        !scenegraph_ || !scenegraph_->map_editor || scenegraph_->map_editor->state_ != MapEditor::kInGame ||
+        FriendlyProgression::ShopOpen()) return false;
+
+    Input* input = Input::Instance();
+    const int keyboard = input->LocalKeyboardPlayerIndex();
+    if (keyboard < 0 && HasPlayerMenus()) return false;
+    if (keyboard >= 0 && player_menus_ && player_menus_->IsOpen(input->GetLocalPlayerInputID(keyboard))) return false;
+    return scenegraph_->level && !scenegraph_->level->HasScriptFocus();
+}
+
+void Engine::ReturnToLobby() {
+    if (!Online::Instance()->IsActive()) return;
+    // Queue destruction after the current script/message returns. Reuse the
+    // main-menu history anchor so successive matches do not grow the stack.
+    queued_level_ = Path();
+    queued_engine_state_.clear();
+    EngineStateAction pop;
+    pop.type = kEngineStateActionPopUntilID;
+    pop.allow_game_exit = false;
+    pop.state.id = "main_menu";
+    queued_engine_state_.push_back(pop);
+    const bool solo = Online::Instance()->SinglePlayerRun() && Online::Instance()->LocalLobbyPlayerCount() == 1;
+    QueueState(EngineState(solo ? "single_player" : "multiplayer_lobby", kEngineScriptableUIState,
+        FindFilePath(solo ? "Data/Scripts/play_menu.as" : "Data/Scripts/multiplayer_lobby.as", kAnyPath)));
+    // Ending a match discards its transient world, just as loading the next
+    // match does. No guest should become stuck at a local save prompt.
+    check_save_level_changes_dialog_is_showing = false;
+    check_save_level_changes_dialog_is_finished = true;
+    check_save_level_changes_last_result = true;
+    waiting_for_input_ = false;
+    user_paused = menu_paused = slow_motion = false;
+    current_menu_player = -1;
+    config.GetRef("controller_menu_owner") = 0;
+    Input::Instance()->SetGrabMouse(false);
+    CommitPause();
+}
+
 void Engine::ScriptableUICallback(const std::string& level) {
     LOGW << "Got a callback to switch to: " << level << std::endl;
 
@@ -6359,8 +6598,10 @@ void Engine::ScriptableUICallback(const std::string& level) {
     // they set "ohl_host_on_load" before loading a map (Large Battles)
     if (config["ohl_host_on_load"].toNumber<bool>() && (hasEnding(level, ".xml") || hasBeginning(level, "load_campaign_level"))) {
         config.GetRef("ohl_host_on_load") = false;
-        LOGI << "Hosting the next level online (ohl_host_on_load)" << std::endl;
-        Online::Instance()->StartHostingMultiplayer();
+        if (!Online::Instance()->SinglePlayerRun()) {
+            LOGI << "Hosting the next level online (ohl_host_on_load)" << std::endl;
+            Online::Instance()->StartHostingMultiplayer();
+        }
     }
 
     if (config["global_time_scale_mult"].toNumber<float>() < 0.1f) {
@@ -6369,7 +6610,9 @@ void Engine::ScriptableUICallback(const std::string& level) {
     game_timer.target_time_scale = config["global_time_scale_mult"].toNumber<float>();
     current_global_scale_mult = config["global_time_scale_mult"].toNumber<float>();
 
-    if (hasEnding(level, ".as")) {
+    if (level == "return_to_lobby") {
+        ReturnToLobby();
+    } else if (hasEnding(level, ".as")) {
         std::string short_path = script_dir_path + level;
         const std::string& long_path = level;
 
@@ -6394,7 +6637,8 @@ void Engine::ScriptableUICallback(const std::string& level) {
         const std::string& long_path = level;
 
         EngineStateType target_state_type = kEngineLevelState;
-        if (current_engine_state_.type == kEngineEditorLevelState) {
+        if (current_engine_state_.type == kEngineEditorLevelState ||
+            (Online::Instance()->SinglePlayerRun() && Online::Instance()->LobbyBuild())) {
             target_state_type = kEngineEditorLevelState;
         }
 
@@ -6550,12 +6794,9 @@ void Engine::QueueState(const EngineStateAction& action) {
 }
 
 void Engine::QueueErrorMessage(const std::string& title, const std::string& message) {
-    // Send error directly to scriptable menus if possible (Main menu)
-    if (scriptable_menu_ != nullptr) {
-        scriptable_menu_->QueueBasicPopup(title, message);
-    } else {  // If we don't have a menu, queue it up instead
-        popup_pueue.push_back(std::tuple<std::string, std::string>(title, message));
-    }
+    // Transport callbacks can arrive while the main thread replaces a menu.
+    std::lock_guard<std::mutex> lock(popup_mutex_);
+    pending_popups_.emplace_back(title, message);
 }
 
 /*
@@ -6592,6 +6833,10 @@ class NewMenuScenegraph: public SceneGraph{
 */
 
 void Engine::ModActivationChange(const ModInstance* mod) {
+    // An unchanged includer can now resolve to a different mod's script.
+    // Keep existing ASModule source pointers valid until the next compile.
+    for (auto& entry : ScriptFileCache::Instance()->files)
+        entry.second.latest_modification = std::numeric_limits<int64_t>::min();
     ReloadImGui();
 }
 
@@ -6605,18 +6850,25 @@ Path Engine::GetLatestLevelPath() {
 
 void Engine::CommitPause() {
     bool was_paused = paused;
-    if (!Online::Instance()->IsActive()) {
-        paused = user_paused || menu_paused;
+    Online* online = Online::Instance();
+    const bool solo_party = online->IsLocalOnlySession() && online->LocalLobbyPlayerCount() <= 1;
+    if (!online->IsActive() || solo_party) {
+        paused = user_paused || menu_paused || (player_menus_ && player_menus_->PausesWorld()) ||
+            (solo_party && online->TimeFrozen());
     } else {
-        paused = Online::Instance()->TimeFrozen();  // (Overgrowth Online: the host froze time for everyone)
+        paused = online->TimeFrozen() || (player_menus_ && player_menus_->PausesWorld());
     }
 
     game_timer.target_time_scale = (paused || slow_motion) ? 0.1f : current_global_scale_mult;
     if (was_paused != paused) {
         game_timer.time_scale = paused ? current_global_scale_mult : 0.1f;
     }
-    if (!paused) {
-        Engine::Instance()->current_menu_player = -1;
+    const bool has_level_focus = scenegraph_ != nullptr && scenegraph_->level != nullptr && scenegraph_->level->HasScriptFocus();
+    if (has_level_focus) {
+        tracked_level_focus_ = true;
+    } else if (tracked_level_focus_) {
+        current_menu_player = -1;
+        tracked_level_focus_ = false;
     }
 }
 

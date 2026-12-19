@@ -34,6 +34,7 @@
 #include <string>
 #include <iostream>
 #include <set>
+#include <map>
 
 class SteamworksUGCItem;
 class TiXmlElement;
@@ -67,6 +68,35 @@ class ModInstance {
         std::vector<std::string> versions;
     };
 
+    struct LobbySetting {
+        std::string key, label, description, modes, depends_on, placement;
+        std::vector<std::string> choices;
+        size_t all_mode_choices = 0;
+        size_t ChoiceCount(bool survival) const { return survival ? choices.size() : all_mode_choices; }
+        bool IsSeed() const { return choices.empty(); }
+        int default_value = 0;
+        int even_team_default = -1;
+        bool live = false;
+        std::string path;
+        bool trait = false;
+    };
+
+    struct OnlineAdapter {
+        std::string mod_id, version;
+        bool host_level_hooks = false;
+    };
+
+    struct SessionContract {
+        std::string network_version, save_version, feature;
+        std::vector<OnlineAdapter> adapters;
+        std::vector<LobbySetting> lobby_settings;
+        std::map<std::string, double> rules;
+        double Rule(const std::string& key) const {
+            const auto it = rules.find(key);
+            return it == rules.end() ? 0.0 : it->second;
+        }
+    } session;
+
     struct MenuItem {
         fixed_string<MOD_MENU_ITEM_TITLE_MAX_LENGTH> title;
         fixed_string<MOD_MENU_ITEM_CATEGORY_MAX_LENGTH> category;
@@ -89,6 +119,7 @@ class ModInstance {
         fixed_string<MOD_LEVEL_TITLE_MAX_LENGTH> title;
         fixed_string<MOD_LEVEL_THUMBNAIL_MAX_LENGTH> thumbnail;
         fixed_string<MOD_LEVEL_PATH_MAX_LENGTH> path;
+        std::string AssetPath() const;
         bool completion_optional;
         bool supports_online;
         bool requires_online;
@@ -311,6 +342,7 @@ class ModInstance {
     bool HasBeenActivated() const;
     bool NeedsRestart() const;
     bool SupportsOnline() const;
+    const std::string& SessionVersion(bool network) const;
     bool ExplicitVersionSupport() const;
 
     /* Evaluate if this mod could be uploaded to steam or other */
@@ -443,6 +475,9 @@ class ModLoading {
     std::string GetModID(ModID sid);
     bool IsActive(ModID sid);
     bool IsActive(std::string id);
+    const ModInstance::OnlineAdapter* OnlineAdapterFor(const ModInstance& target) const;
+    const ModInstance::SessionContract* GetSessionFeature(const std::string& feature) const;
+    bool HasSessionFeature(const std::string& feature) const { return GetSessionFeature(feature) != nullptr; }
 
     ModInstance::Campaign GetCampaign(std::string& campaign_id);
     ModInstance* GetModInstance(const std::string& campaign_id);

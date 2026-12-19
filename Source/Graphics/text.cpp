@@ -22,6 +22,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "text.h"
+#include "font_bitmap.h"
 
 #include <Graphics/reversez.h>
 #include <Graphics/textures.h>
@@ -127,9 +128,8 @@ void TextCanvas::AddBitmap(int x, int y, const FT_Bitmap& bitmap) {
     int pen_alpha = pen_color_.a;
     for (int i = bottom; i < top; ++i) {
         int index = (height_ - i) * width_ * 4 + left * 4;
-        int bitmap_index = (i - y) * bitmap.width;
         for (int j = left; j < right; ++j) {
-            int opac = bitmap.buffer[bitmap_index + (j - x)];
+            int opac = FontBitmap::Coverage(bitmap, j - x, i - y);
             opac = (opac * pen_alpha) / 255;
             unsigned char* pixel = &pixels_[index];
             pixel[0] = mix((int)pixel[0], (int)pen_color_.r, opac);
@@ -234,6 +234,10 @@ void TextCanvasTexture::ClearTextCanvas() {
 void TextCanvasTexture::SetPenPosition(const vec2& point) {
     impl_->pen.x = (FT_Pos)(point[0] * 64);
     impl_->pen.y = (FT_Pos)(-point[1] * 64);
+}
+
+vec2 TextCanvasTexture::GetPenPosition() const {
+    return vec2(impl_->pen.x / 64.0f, -impl_->pen.y / 64.0f);
 }
 
 void TextCanvasTexture::AddText(const char* str, int length, const CanvasTextStyle& style, uint32_t char_limit) {
@@ -735,6 +739,7 @@ void AttachTextCanvasTextureToASContext(ASContext* ctx) {
     ctx->RegisterObjectMethod("TextCanvasTexture", "void AddTextMultiline(const string &in, const TextStyle &in, uint char_limit)", asFUNCTION(ASAddTextMultiline), asCALL_CDECL_OBJFIRST);
     ctx->RegisterObjectMethod("TextCanvasTexture", "void GetTextMetrics(const string &in, const TextStyle &in, TextMetrics &out, uint char_limit)", asFUNCTION(ASGetTextMetricsInfo), asCALL_CDECL_OBJFIRST);
     ctx->RegisterObjectMethod("TextCanvasTexture", "void SetPenPosition(const vec2 &in)", asMETHOD(TextCanvasTexture, SetPenPosition), asCALL_THISCALL);
+    ctx->RegisterObjectMethod("TextCanvasTexture", "vec2 GetPenPosition() const", asMETHOD(TextCanvasTexture, GetPenPosition), asCALL_THISCALL);
     ctx->RegisterObjectMethod("TextCanvasTexture", "void SetPenColor(int r, int g, int b, int a)", asMETHOD(TextCanvasTexture, SetPenColor), asCALL_THISCALL);
     ctx->RegisterObjectMethod("TextCanvasTexture", "void SetPenRotation(float rotation)", asMETHOD(TextCanvasTexture, SetPenRotation), asCALL_THISCALL);
     ctx->DocsCloseBrace();
@@ -773,9 +778,9 @@ bool TextAtlas::Pack(unsigned char* pixels, int atlas_dims[2],
     for (; character != alphabet.end(); character++) {
         bool lowercase = (character->lowercase && lowercase_font_face_id != -1);
         FT_GlyphSlot slot =
-            font_renderer->RenderCharacterBitmap(
+            font_renderer->RenderAtlasCharacterBitmap(
                 lowercase ? lowercase_font_face_id : font_face_id,
-                character->codepoint, FontRenderer::RCB_RENDER);
+                character->codepoint);
         FT_Bitmap* bitmap = &slot->bitmap;
         if (character->width + draw[0] > atlas_dims[0]) {
             draw[0] = 0;
@@ -788,7 +793,7 @@ bool TextAtlas::Pack(unsigned char* pixels, int atlas_dims[2],
         for (int x = 0; x < character->width; ++x) {
             for (int y = 0; y < character->height; ++y) {
                 if (draw[0] + x < atlas_dims[0] && draw[1] + y < atlas_dims[1]) {
-                    pixels[(draw[1] + y) * atlas_dims[0] + draw[0] + x] = bitmap->buffer[y * character->width + x];
+                    pixels[(draw[1] + y) * atlas_dims[0] + draw[0] + x] = FontBitmap::Coverage(*bitmap, x, y);
                 } else {
                     return false;
                 }
@@ -815,15 +820,14 @@ void TextAtlas::Create(const char* path, int _pixel_height, FontRenderer* font_r
     std::vector<CharacterInfo>::iterator character = alphabet.begin();
     for (; character != alphabet.end(); character++) {
         bool lowercase = (character->lowercase && lowercase_font_face_id != -1);
-        FT_GlyphSlot slot = font_renderer->RenderCharacterBitmap(
+        FT_GlyphSlot slot = font_renderer->RenderAtlasCharacterBitmap(
             lowercase ? lowercase_font_face_id : font_face_id,
-            character->codepoint, FontRenderer::RCB_METRIC);
-        // FT_Bitmap* bitmap = &slot->bitmap;
-        character->width = slot->metrics.width / 64;
-        character->height = slot->metrics.height / 64;
+            character->codepoint);
+        character->width = static_cast<int>(slot->bitmap.width);
+        character->height = static_cast<int>(slot->bitmap.rows);
         character->advance_x = slot->metrics.horiAdvance / 64;
-        character->bearing[0] = slot->metrics.horiBearingX / 64;
-        character->bearing[1] = slot->metrics.horiBearingY / 64;
+        character->bearing[0] = slot->bitmap_left;
+        character->bearing[1] = slot->bitmap_top;
     }
 
     // Pack all characters into the smallest possible atlas

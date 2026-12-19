@@ -80,11 +80,14 @@ void BuildUI(){
 
     string last_campaign_id = GetGlobalSave().GetValue("last_campaign_played");
     Campaign camp = GetCampaign(last_campaign_id);  
-    if(camp.GetRequiresOnline() == false && camp.GetLevels().size() > 0 && GetConfigValueInt("difficulty_preset_value") != 0) {
+    if(SessionSaveExists(0)) {
         AddButton("Continue", buttons_holder, forward_chevron);
+    } else if(!camp.GetRequiresOnline() && camp.GetLevels().size() > 0 && GetConfigValueInt("difficulty_preset_value") != 0) {
+        AddButton("Continue campaign", buttons_holder, forward_chevron);
     }
 
-    AddButton("Play", buttons_holder, play_icon);
+    AddButton("Load game", buttons_holder, forward_chevron);
+    AddButton("Single Player", buttons_holder, play_icon);
     AddButton("Multiplayer", buttons_holder, online_icon);
     AddButton("Settings", buttons_holder, settings_icon);
     AddButton("Mods",     buttons_holder, mods_icon);
@@ -132,25 +135,18 @@ void Update() {
             if(Online_HasActiveIncompatibleMods()) {
                 QueueBasicPopup("Error", "Unsupported mods detected!\nPlease disable them before trying to play online!\n\n" + Online_GetActiveIncompatibleModsString());
             } else {
-                if(GetConfigValueInt("difficulty_preset_value") == 0){
-                    this_ui.SendCallback( "multiplayer_menu.as" );
-                    this_ui.SendCallback( "difficulty_menu.as" );
-                } else {
-                    this_ui.SendCallback( "multiplayer_menu.as" );
-                }
+                this_ui.SendCallback("multiplayer_menu.as");
             }
         }
-        else if( message.name == "Play" ) 
+        else if( message.name == "Single Player" )
         {
-            // Ugly way to make "back" work
-            // When the continue button is pressed in the difficulty menu, "back" is called
-            if(GetConfigValueInt("difficulty_preset_value") == 0){
-                this_ui.SendCallback( "play_menu.as" );
-                this_ui.SendCallback( "difficulty_menu.as" );
-            } else
-                this_ui.SendCallback( "play_menu.as" );
+            this_ui.SendCallback("play_menu.as");
         }
-        else if( message.name == "Continue" )
+        else if( message.name == "Load game" ) this_ui.SendCallback("session_load_menu.as");
+        else if( message.name == "Continue" && SessionSaveExists(0) ) {
+            if(!SessionLoad(0)) QueueBasicPopup("Load game", SessionSaveStatus());
+        }
+        else if( message.name == "Continue campaign" )
         {
             string campaign_id = GetGlobalSave().GetValue("last_campaign_played");
             string level_id = GetGlobalSave().GetValue("last_level_played");

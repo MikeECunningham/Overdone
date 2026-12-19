@@ -144,6 +144,152 @@ int escort_id = -1;
 int chase_target_id = -1;
 int weapon_target_id = -1;
 
+// Native lobby assignment keeps this identity even while combat or a weapon
+// pickup temporarily replaces the escort goal. Ordinary level escorts retain
+// their authored, autonomous behavior.
+bool lobby_escort_bot = false;
+int lobby_escort_player_id = -1;
+float lobby_escort_combat_until = -1.0f;
+float lobby_escort_threat_check_time = -1.0f;
+int lobby_escort_last_player_id = -1;
+#include "lobby_pvp_ai.as"
+
+const float kLobbyEscortCombatGrace = 4.0f;
+const float kLobbyEscortThreatCheckInterval = 0.2f;
+
+MovementObject@ LobbyEscortPlayer() {
+    if(!lobby_escort_bot || !MovementObjectExists(lobby_escort_player_id)) {
+        return null;
+    }
+
+    MovementObject@ player = ReadCharacterID(lobby_escort_player_id);
+    if(!ReadObjectFromID(player.GetID()).GetEnabled() || player.GetIntVar("knocked_out") != _awake || !this_mo.OnSameTeam(player)) {
+        return null;
+    }
+    return player;
+}
+
+bool LobbyEscortRecentDamage(MovementObject@ character) {
+    float damage_time = character.GetFloatVar("last_damaged_time");
+    float age = character.GetFloatVar("time") - damage_time;
+    // Each actor (including remote proxies and newly spawned bots) has its own
+    // script clock. A zero timestamp is the undamaged initial state.
+    return damage_time > 0.0f && age >= 0.0f && age < 1.0f;
+}
+
+// Survival PvP companions actively hunt wave enemies. A campaign guard's
+// standing escort order remains defensive even with PvP team perception.
+bool DefensiveEscortOrder() {
+    return lobby_escort_bot && (!lobby_pvp_ai || LobbyGetMode() != "survival");
+}
+
+int lobby_escort_aggressor = -1;
+
+void UpdateLobbyEscortCombat() {
+    if(!DefensiveEscortOrder()) {
+        return;
+    }
+
+    MovementObject@ player = LobbyEscortPlayer();
+    int player_id = player is null ? -1 : player.GetID();
+    if(lobby_escort_last_player_id != player_id) {
+        lobby_escort_last_player_id = player_id;
+        lobby_escort_aggressor = -1;
+        lobby_escort_combat_until = -1.0f;
+        lobby_escort_threat_check_time = -1.0f;
+    }
+
+    if(time < lobby_escort_threat_check_time) {
+        return;
+    }
+    lobby_escort_threat_check_time = time + kLobbyEscortThreatCheckInterval;
+    if(time >= lobby_escort_combat_until) lobby_escort_aggressor = -1;
+
+    bool fighting = LobbyEscortRecentDamage(this_mo) || (player !is null && LobbyEscortRecentDamage(player));
+    int response_target = -1;
+    int player_target = player !is null && player.GetIntVar("state") == _attack_state ? player.GetIntVar("target_id") : -1;
+    if(MovementObjectExists(player_target)) {
+        MovementObject@ enemy = ReadCharacterID(player_target);
+        if(ReadObjectFromID(player_target).GetEnabled() &&
+           enemy.GetIntVar("knocked_out") == _awake &&
+           !player.OnSameTeam(enemy) && !this_mo.OnSameTeam(enemy) &&
+           distance_squared(enemy.position, player.position) <= 1225.0f) {
+            fighting = true;
+            response_target = player_target;
+        }
+    }
+    // An escort still defends itself when its last human is down. Use a real
+    // avatar ID here so an untargeted swing (-1) never counts as an attack.
+    int self = this_mo.GetID();
+    int defended = player is null ? self : player_id;
+    for(int i = 0, count = GetNumCharacters(); i < count && response_target == -1; ++i) {
+        MovementObject@ enemy = ReadCharacter(i);
+        if(enemy.GetID() == self || enemy.static_char ||
+           !ReadObjectFromID(enemy.GetID()).GetEnabled() ||
+           enemy.GetIntVar("knocked_out") != _awake ||
+           this_mo.OnSameTeam(enemy) ||
+           (distance_squared(enemy.position, this_mo.position) > 625.0f &&
+            (player is null || distance_squared(enemy.position, player.position) > 625.0f))) {
+            continue;
+        }
+
+        int target = enemy.GetIntVar("target_id");
+        bool incoming = enemy.GetIntVar("state") == _attack_state &&
+                        (target == self || target == defended);
+        if(!incoming && enemy.HasVar("goal") && enemy.HasVar("chase_target_id")) {
+            target = enemy.GetIntVar("chase_target_id");
+            bool can_pursue = !enemy.HasVar("combat_allowed") || enemy.GetBoolVar("combat_allowed") ||
+                              (enemy.HasVar("chase_allowed") && enemy.GetBoolVar("chase_allowed"));
+            incoming = can_pursue && enemy.GetIntVar("goal") == _attack &&
+                       (target == self || target == defended);
+        }
+        if(incoming) {
+            fighting = true;
+            response_target = enemy.GetID();
+        }
+    }
+
+    if(fighting) {
+        lobby_escort_combat_until = time + kLobbyEscortCombatGrace;
+        // A quiet escort may already remember this enemy while facing away.
+        // Assist the buddy's explicit target or an incoming attacker without
+        // requiring the vision system to rediscover it first.
+        if(response_target != -1) {
+            lobby_escort_aggressor = response_target;
+            ReactToNoticedCharacter(response_target);
+        }
+    }
+}
+
+bool LobbyEscortHoldFire() {
+    return DefensiveEscortOrder() && LobbyEscortPlayer() !is null && time >= lobby_escort_combat_until;
+}
+
+void UpdateLobbyEscortGoal() {
+    UpdateLobbyEscortCombat();
+    if(!LobbyEscortHoldFire()) {
+        return;
+    }
+
+    // Keep knowledge of nearby enemies without turning it into a first attack
+    // or a pursuit. Picking up a weapon still completes before returning.
+    pvp_focus = -1;
+    enemy_seen = 0.0f;
+    ai_attacking = false;
+    SetChaseTarget(-1);
+    if(goal == _get_weapon) {
+        if(old_goal == _attack || old_goal == _get_help || old_goal == _flee ||
+           (old_goal == _investigate && old_sub_goal == _investigate_attack)) {
+            old_goal = _escort;
+            escort_id = lobby_escort_player_id;
+        }
+    } else if(goal == _attack || goal == _get_help || goal == _flee ||
+              (goal == _investigate && sub_goal == _investigate_attack)) {
+        escort_id = lobby_escort_player_id;
+        SetGoal(_escort);
+    }
+}
+
 float investigate_body_time;
 float patrol_wait_until = 0.0f;
 
@@ -312,7 +458,18 @@ bool WantsToDragBody() {
 }
 
 void ResetMind() {
+    has_roam_target = false;
+    ResetPvPSight();
+    roam_retry = 0;
+    next_idle_weapon_check = 0;
+    failed_scavenge = -1;
+    scavenging = false;
     goal = _patrol;
+    // Keep native lobby identity through recovery/retry; only combat memory
+    // belongs to this incarnation of the character.
+    lobby_escort_combat_until = -1.0f;
+    lobby_escort_threat_check_time = -1.0f;
+    lobby_escort_last_player_id = -1;
     situation.clear();
     got_hit_by_leg_cannon_count = 0;
     path_find_type = _pft_nav_mesh;
@@ -707,9 +864,20 @@ void Startle() {
 }
 
 void Notice(int character_id) {
+    UpdateLobbyEscortCombat();
+    ReactToNoticedCharacter(character_id);
+}
+
+void ReactToNoticedCharacter(int character_id) {
+    if(!MovementObjectExists(character_id)) return;
     MovementObject@ char = ReadCharacterID(character_id);
 
     if(char.static_char) {
+        return;
+    }
+
+    if(!this_mo.OnSameTeam(char) && (lobby_pvp_ai || LobbyEscortHoldFire())) {
+        situation.Notice(character_id);
         return;
     }
 
@@ -757,6 +925,15 @@ void NotifySound(int created_by_id, vec3 pos, SoundType type) {
         return;
     }
 
+    if(lobby_pvp_ai) {
+        if(!MovementObjectExists(created_by_id) || !PvPEnemy(created_by_id)) return;
+        // A nearby sound is a cue to turn. Only an actual sighting is shared.
+        if(goal != _attack) {
+            ai_look_target = pos;
+            ai_look_override_time = time + 1.0f;
+        }
+        return;
+    }
     if(goal == _attack && created_by_id == chase_target_id) {
         if(ObjectExists(chase_target_id) && ReadObjectFromID(chase_target_id).GetType() == _movement_object) {
             MovementObject@ char = ReadCharacterID(chase_target_id);
@@ -805,7 +982,9 @@ void NotifySound(int created_by_id, vec3 pos, SoundType type) {
 
             if(suspicious_amount >= 1.0f) {
                 if(goal == _patrol) {
-                    this_mo.PlaySoundGroupVoice("suspicious", 0.0f);
+                    if(!LobbyEscortHoldFire()) {
+                        this_mo.PlaySoundGroupVoice("suspicious", 0.0f);
+                    }
                     // AISound(this_mo.position, VERY_LOUD_SOUND_RADIUS, _sound_type_voice);
                     ai_look_target = pos;
                     ai_look_override_time = time + 2.0;
@@ -1085,6 +1264,7 @@ void MindReceiveMessage(string msg) {
         if(params.HasParam("Hearing Modifier")) {
             max_range *= params.GetFloat("Hearing Modifier");
         }
+        max_range *= campaign_perception_mult;
 
         if(distance(this_mo.position, pos) < max_range) {
             NotifySound(id, pos, type);
@@ -1269,70 +1449,95 @@ int GetClosestKnownThreat() {
     return closest_enemy;
 }
 
-void CheckForNearbyWeapons() {
-    if(species != _wolf && get_weapon_time < kMaxGetWeaponTime) {
-        bool wants_to_get_weapon = false;
+bool survival_intermission = false;
+// The host issues a point to search, not a target to attack. A combat,
+// body investigation or weapon order always takes priority over patrolling.
+bool survival_patrol_idle = false, survival_patrol_pending = false;
+float survival_patrol_x, survival_patrol_y, survival_patrol_z;
 
-        if(weapon_slots[primary_weapon_slot] == -1 && hostile) {
-            /* int nearest_weapon = -1;
-            float nearest_dist = 0.0f;
-            const float _max_dist = 30.0f;
+void UpdateSurvivalOrder() {
+    survival_patrol_idle = goal == _patrol || goal == _escort ||
+        (goal == _investigate && investigate_target_id < 0 && sub_goal != _investigate_attack);
+    if(!survival_patrol_pending) return;
+    survival_patrol_pending = false;
+    if(!survival_patrol_idle) return;
+    nav_target = vec3(survival_patrol_x, survival_patrol_y, survival_patrol_z);
+    investigate_target_id = -1;
+    SetGoal(_investigate);
+    SetSubGoal(_investigate_urgent);
+}
+float next_idle_weapon_check = 0.0f;
 
-            for(int i = 0, len=situation.known_items.size(); i < len; ++i) {
-                ItemObject @item_obj = ReadItemID(situation.known_items[i].id);
+const float kScavengeRadius = 24.0f;
+int failed_scavenge = -1;
+float retry_scavenge_at = 0.0f;
+bool scavenging = false;
 
-                if(item_obj.IsHeld() || item_obj.GetType() != _weapon) {
-                    continue;
-                }
-
-                vec3 pos = situation.known_items[i].last_known_position;
-                float dist = distance_squared(pos, this_mo.position);
-
-                if(dist > _max_dist * _max_dist) {
-                    continue;
-                }
-
-                // Verify that the item atelast is on a walkable surface.
-
-                if(!IsOnNavMesh(item_obj, pos)) {
-                    continue;
-                }
-
-                if(nearest_weapon == -1 || dist < nearest_dist) {
-                    nearest_weapon = item_obj.GetID();
-                    nearest_dist = dist;
-                }
-            } */
-
-            int nearest_weapon = GetNearestPickupableWeapon(this_mo.position, 10.0);
-
-            if(nearest_weapon != -1) {
-                ItemObject@ io = ReadItemID(nearest_weapon);
-                int stuck_id = io.StuckInWhom();
-
-                if(stuck_id == -1 || ReadCharacterID(stuck_id).GetIntVar("knocked_out") != _awake) {
-                    NavPath path = GetPath(this_mo.position, ReadItemID(nearest_weapon).GetPhysicsPosition(), inclusive_flags, exclusive_flags);
-
-                    if(path.success) {
-                        wants_to_get_weapon = true;
-                        weapon_target_id = nearest_weapon;
-                    }
-                }
-            }
-        }
-
-        if(wants_to_get_weapon) {
-            if(get_weapon_delay >= 0.0f) {
-                get_weapon_delay -= time_step;
-            } else {
-                old_goal = goal;
-                old_sub_goal = sub_goal;
-                SetGoal(_get_weapon);
-            }
-        } else {
-            get_weapon_delay = kGetWeaponDelay;
-        }
+bool ReachableFloorWeapon(vec3 at, bool has_nav) {
+    if(distance_squared(at, this_mo.position) < 2.25f) return true;
+    if(has_nav) {
+        NavPath route = GetPath(this_mo.position, at, inclusive_flags, exclusive_flags);
+        return route.success && route.NumPoints() > 0 &&
+               distance_squared(route.GetPoint(route.NumPoints()-1), at) < 2.25f;
     }
+    // Some Freeplay maps have no navigation mesh. Only cross clear, continuous ground.
+    vec3 start = this_mo.position;
+    vec3 end = at + vec3(0, 0.6f, 0);
+    if(distance_squared(col.GetRayCollision(start, end), end) > 0.01f) return false;
+    int steps = int(ceil(distance(start, end) / 1.5f));
+    for(int i = 1; i <= steps; ++i) {
+        vec3 mid = mix(start, end, float(i)/steps);
+        vec3 bottom = mid - vec3(0, 1.8f, 0);
+        if(col.GetRayCollision(mid + vec3(0, 0.5f, 0), bottom) == bottom) return false;
+    }
+    return true;
+}
+
+int NearbyScavengeWeapon() {
+    array<int> nearby, claimed;
+    GetCharactersInSphere(this_mo.position, kScavengeRadius * 2.0f, nearby);
+    for(uint i = 0; i < nearby.length(); ++i) {
+        MovementObject@ ally = ReadCharacterID(nearby[i]);
+        if(ally.GetID() != this_mo.GetID() && ReadObjectFromID(ally.GetID()).GetEnabled() && ally.HasVar("weapon_target_id") &&
+           ally.GetIntVar("goal") == _get_weapon && ally.GetIntVar("knocked_out") == _awake && this_mo.OnSameTeam(ally))
+            claimed.insertLast(ally.GetIntVar("weapon_target_id"));
+    }
+    int best = -1;
+    float nearest = kScavengeRadius * kScavengeRadius;
+    NavPoint start = GetNavPoint(this_mo.position);
+    bool has_nav = start.IsSuccess() && distance_squared(start.GetPoint(), this_mo.position) < 4.0f;
+    for(int i = 0, count = GetNumItems(); i < count; ++i) {
+        ItemObject@ weapon = ReadItem(i);
+        int id = weapon.GetID();
+        if(weapon.GetType() != _weapon || length_squared(weapon.GetLinearVelocity()) > 4.0f || claimed.find(id) >= 0 ||
+           (id == failed_scavenge && time < retry_scavenge_at) || !IsItemPickupable(weapon)) continue;
+        int stuck = weapon.StuckInWhom();
+        if(MovementObjectExists(stuck) && ReadCharacterID(stuck).GetIntVar("knocked_out") == _awake) continue;
+        vec3 at = weapon.GetPhysicsPosition();
+        float d = distance_squared(this_mo.position, at);
+        if(d < nearest && ReachableFloorWeapon(at, has_nav)) { nearest = d; best = id; }
+    }
+    return best;
+}
+
+void CheckForNearbyWeapons(bool idle_survival = false) {
+    if(species == _wolf || weapon_slots[primary_weapon_slot] != -1 ||
+       (!idle_survival && (!hostile || get_weapon_time >= kMaxGetWeaponTime))) return;
+    int weapon = idle_survival ? NearbyScavengeWeapon() : GetNearestPickupableWeapon(this_mo.position, 10.0f);
+    if(weapon >= 0 && !idle_survival) {
+        ItemObject@ io = ReadItemID(weapon);
+        int stuck = io.StuckInWhom();
+        if(MovementObjectExists(stuck) && ReadCharacterID(stuck).GetIntVar("knocked_out") == _awake) weapon = -1;
+        else if(!GetPath(this_mo.position, io.GetPhysicsPosition(), inclusive_flags, exclusive_flags).success) weapon = -1;
+    }
+    if(weapon < 0) { get_weapon_delay = kGetWeaponDelay; return; }
+    if(!idle_survival && get_weapon_delay >= 0.0f) { get_weapon_delay -= time_step; return; }
+    weapon_target_id = weapon;
+    scavenging = idle_survival;
+    if(scavenging) get_weapon_time = 0.0f;
+    old_goal = goal;
+    old_sub_goal = sub_goal;
+    SetGoal(_get_weapon);
 }
 
 float next_vision_check_time;
@@ -1377,6 +1582,7 @@ void AIEndAttack() {
 }
 
 void AllyInfo() {
+    if(goal == _escort && !MovementObjectExists(escort_id)) SetGoal(_patrol);
     if(goal == _escort && ReadCharacterID(escort_id).GetIntVar("knocked_out") != _awake) {
         random_look_delay = 1.0f;
         random_look_dir = ReadCharacterID(escort_id).position - this_mo.position;
@@ -1385,7 +1591,7 @@ void AllyInfo() {
         investigate_target_id = escort_id;
     }
 
-    if(goal == _attack && knocked_out == _awake) {
+    if(goal == _attack && knocked_out == _awake && MovementObjectExists(chase_target_id)) {
         if(group_leader == -1 && followers.size() == 0) {
             // (Overgrowth Online: the same first match, the cheapest tests first: the distance to
             // the target, read once, before the call into the other character's script)
@@ -1457,7 +1663,110 @@ bool StuckToNavMesh() {
     }
 }
 
+void UpdateGuardSight(const array<int> &in visible_characters) {
+    int num_enemies_visible = 0;
+
+    for(int i = 0, len = visible_characters.size(); i < len; ++i) {
+        int id = visible_characters[i];
+        MovementObject@ char = ReadCharacterID(id);
+
+        if(id == chase_target_id) {
+            target_history.Update(char.position, char.velocity, time);
+            situation.Notice(id);
+        }
+
+        if(this_mo.OnSameTeam(char)) {
+            if(char.GetIntVar("knocked_out") != _awake && goal == _patrol) {
+                // Check if we already know that this character is unconscious
+                bool already_known = false;
+                int known_id = situation.KnownID(id);
+
+                if(known_id != -1 && situation.known_chars[known_id].knocked_out != _awake) {
+                    already_known = true;
+                }
+
+                if(!already_known) {
+                    // Investigate body of ally
+                    Startle();
+                    if(!LobbyEscortHoldFire()) {
+                        this_mo.PlaySoundGroupVoice("suspicious", 0.0f);
+                        AISound(this_mo.position, VERY_LOUD_SOUND_RADIUS, _sound_type_voice);
+                    }
+                    random_look_delay = 1.0f;
+                    random_look_dir = char.position - this_mo.position;
+                    SetGoal(_investigate);
+                    SetSubGoal(_investigate_urgent);
+                    investigate_target_id = id;
+                }
+            }
+
+            Notice(id);
+        } else {
+            if(!LobbyEscortHoldFire() && char.GetIntVar("knocked_out") == _awake && (char.GetIntVar("invisible_when_stationary") == 0 || length_squared(char.velocity) > 0.1 || char.GetFloatVar("duck_amount") < 0.5 || distance_squared(this_mo.position, char.position) < 4.0)) {
+                ++num_enemies_visible;
+
+                if(goal == _patrol || goal == _investigate) {
+                    ai_look_target = char.position + char.velocity * (next_vision_check_time - time);
+                    ai_look_override_time = time + 2.0;
+                }
+
+                float amount;
+
+                if(fov_focus[2] != 0.0) {
+                    amount = mix(0.5f, 0.1f, distance(this_mo.position, char.position) / fov_focus[2]);
+                } else {
+                    amount = 0.1f;
+                }
+
+                if(goal != _patrol) {
+                    amount *= 3.0;
+                }
+
+                if(char.GetIntVar("invisible_when_stationary") == 1) {
+                    amount *= 0.3;
+                }
+
+                enemy_seen += amount;
+            }
+        }
+
+        if(situation.KnowsAbout(id)) {
+            situation.Notice(id);
+        }
+    }
+
+    if(num_enemies_visible == 0) {
+        enemy_seen = max(0.0f, enemy_seen - 0.25f * kEnemySeenFadeSpeed);
+    }
+
+    // Notice enemy if alerted above threshold
+    if(enemy_seen >= 1.0f) {
+        array<int> enemies;
+        GetMatchingCharactersInArray(visible_characters, enemies, _TC_ENEMY | _TC_CONSCIOUS);
+        int closest_id = GetClosestCharacterInArray(this_mo.position, enemies, 0.0f);
+
+        if(closest_id != -1) {
+            Notice(closest_id);
+        }
+
+        enemy_seen = 1.0f;
+    } else if(enemy_seen > 0.5f) {
+        array<int> enemies;
+        GetMatchingCharactersInArray(visible_characters, enemies, _TC_ENEMY | _TC_CONSCIOUS);
+        int closest_id = GetClosestCharacterInArray(this_mo.position, enemies, 0.0f);
+
+        if(closest_id != -1 && goal == _patrol) {
+            MovementObject@ target = ReadCharacterID(closest_id);
+            nav_target = this_mo.position + normalize(target.position - this_mo.position) * 3.0f;
+            SetGoal(_investigate);
+            SetSubGoal(_investigate_slow);
+            investigate_target_id = -1;
+        }
+    }
+}
+
 void UpdateBrain(const Timestep &in ts) {
+    pvp_choke_target = -1;
     if(knocked_out != _awake) {
         return;
     }
@@ -1485,7 +1794,11 @@ void UpdateBrain(const Timestep &in ts) {
         }
     }
 
-    AllyInfo();
+    UpdateLobbyEscortGoal();
+    UpdateSurvivalOrder();
+    if(!lobby_pvp_ai) {
+        AllyInfo();
+    }
 
     suspicious_amount = max(0.0f, suspicious_amount - ts.step() * kSuspicionFadeSpeed);
     move_delay = max(0.0f, move_delay - ts.step());
@@ -1525,7 +1838,7 @@ void UpdateBrain(const Timestep &in ts) {
 
             array<int> visible_characters;
 
-            if(!omniscient) {
+            if(lobby_pvp_ai || !omniscient) {
                 GetVisibleCharacters(0, visible_characters);
             } else {
                 for(int i = 0, len=GetNumCharacters(); i < len; ++i) {
@@ -1539,122 +1852,36 @@ void UpdateBrain(const Timestep &in ts) {
                 }
             }
 
-            int num_enemies_visible = 0;
-
-            for(int i = 0, len = visible_characters.size(); i < len; ++i) {
-                int id = visible_characters[i];
-                MovementObject@ char = ReadCharacterID(id);
-
-                if(id == chase_target_id) {
-                    target_history.Update(char.position, char.velocity, time);
-                    situation.Notice(id);
-                }
-
-                if(this_mo.OnSameTeam(char)) {
-                    if(char.GetIntVar("knocked_out") != _awake && goal == _patrol) {
-                        // Check if we already know that this character is unconscious
-                        bool already_known = false;
-                        int known_id = situation.KnownID(id);
-
-                        if(known_id != -1 && situation.known_chars[known_id].knocked_out != _awake) {
-                            already_known = true;
-                        }
-
-                        if(!already_known) {
-                            // Investigate body of ally
-                            Startle();
-                            this_mo.PlaySoundGroupVoice("suspicious", 0.0f);
-                            AISound(this_mo.position, VERY_LOUD_SOUND_RADIUS, _sound_type_voice);
-                            random_look_delay = 1.0f;
-                            random_look_dir = char.position - this_mo.position;
-                            SetGoal(_investigate);
-                            SetSubGoal(_investigate_urgent);
-                            investigate_target_id = id;
-                        }
-                    }
-
-                    Notice(id);
-                } else {
-                    if(char.GetIntVar("knocked_out") == _awake && (char.GetIntVar("invisible_when_stationary") == 0 || length_squared(char.velocity) > 0.1 || char.GetFloatVar("duck_amount") < 0.5 || distance_squared(this_mo.position, char.position) < 4.0)) {
-                        ++num_enemies_visible;
-
-                        if(goal == _patrol || goal == _investigate) {
-                            ai_look_target = char.position + char.velocity * (next_vision_check_time - time);
-                            ai_look_override_time = time + 2.0;
-                        }
-
-                        float amount;
-
-                        if(fov_focus[2] != 0.0) {
-                            amount = mix(0.5f, 0.1f, distance(this_mo.position, char.position) / fov_focus[2]);
-                        } else {
-                            amount = 0.1f;
-                        }
-
-                        if(goal != _patrol) {
-                            amount *= 3.0;
-                        }
-
-                        if(char.GetIntVar("invisible_when_stationary") == 1) {
-                            amount *= 0.3;
-                        }
-
-                        enemy_seen += amount;
-                    }
-                }
-
-                if(situation.KnowsAbout(id)) {
-                    situation.Notice(id);
-                }
-            }
-
-            if(num_enemies_visible == 0) {
-                enemy_seen = max(0.0f, enemy_seen - 0.25f * kEnemySeenFadeSpeed);
-            }
-
-            // Notice enemy if alerted above threshold
-            if(enemy_seen >= 1.0f) {
-                array<int> enemies;
-                GetMatchingCharactersInArray(visible_characters, enemies, _TC_ENEMY | _TC_CONSCIOUS);
-                int closest_id = GetClosestCharacterInArray(this_mo.position, enemies, 0.0f);
-
-                if(closest_id != -1) {
-                    Notice(closest_id);
-                }
-
-                enemy_seen = 1.0f;
-            } else if(enemy_seen > 0.5f) {
-                array<int> enemies;
-                GetMatchingCharactersInArray(visible_characters, enemies, _TC_ENEMY | _TC_CONSCIOUS);
-                int closest_id = GetClosestCharacterInArray(this_mo.position, enemies, 0.0f);
-
-                if(closest_id != -1 && goal == _patrol) {
-                    MovementObject@ target = ReadCharacterID(closest_id);
-                    nav_target = this_mo.position + normalize(target.position - this_mo.position) * 3.0f;
-                    SetGoal(_investigate);
-                    SetSubGoal(_investigate_slow);
-                    investigate_target_id = -1;
-                }
-            }
-
-            // DebugText("a", "num_enemies_visible: " + num_enemies_visible, 0.5f);
-            // DebugText("b", "enemy_seen: " + enemy_seen, 0.5f);
+            if(survival_search_team >= 0) AddSurvivalSight(visible_characters);
+            if(lobby_pvp_ai) SelectPvPFocus(visible_characters);
+            else UpdateGuardSight(visible_characters);
         }
     } else {
         SetChaseTarget(-1);
         force_look_target_id = -1;
     }
 
-    if(chase_target_id != -1) {
+    if(MovementObjectExists(chase_target_id)) {
         vec3 head_pos = this_mo.rigged_object().GetAvgIKChainPos(head_string);
         MovementObject@ chase_target = ReadCharacterID(chase_target_id);
 
-        if(omniscient || (chase_target.visible && VisibilityCheck(head_pos, chase_target))) {
+        if((omniscient && !lobby_pvp_ai) || SurvivalSight(chase_target) ||
+           (chase_target.visible && VisibilityCheck(head_pos, chase_target))) {
             target_history.Update(chase_target.position, chase_target.velocity, time);
             situation.Notice(chase_target_id);
         }
     }
 
+    if(lobby_pvp_ai && goal == _attack && (pvp_prioritize_goal || !PvPEnemy(pvp_focus))) {
+        SetChaseTarget(-1);
+        ai_attacking = false;
+        SetGoal(_patrol);
+    }
+    if(survival_intermission && (goal == _patrol || goal == _escort || goal == _investigate) &&
+       weapon_slots[primary_weapon_slot] == -1 && time >= next_idle_weapon_check) {
+        next_idle_weapon_check = time + RangedRandomFloat(0.8f, 1.2f);
+        CheckForNearbyWeapons(true);
+    }
     switch(goal) {
     case _patrol:
     case _escort:
@@ -1807,13 +2034,14 @@ void UpdateBrain(const Timestep &in ts) {
     }
     case _attack: {
         int old_chase_target_id = chase_target_id;
-        SetChaseTarget(GetClosestKnownThreat());
+        SetChaseTarget(lobby_pvp_ai ? pvp_focus : GetClosestKnownThreat());
 
         if(!hostile || chase_target_id == -1) {
             // Target defeated, victory
             suspicious_amount = 0.0f;
             enemy_seen = 0.0f;
             SetGoal(_patrol);
+            if(lobby_pvp_ai) break;
             int choice = -1;
 
             while(choice == -1) {
@@ -1892,6 +2120,12 @@ void UpdateBrain(const Timestep &in ts) {
         }
 
         MovementObject@ target = ReadCharacterID(chase_target_id);
+
+        if(lobby_pvp_ai && PvPChokeOpportunity(target)) {
+            pvp_choke_target = chase_target_id;
+            ai_attacking = false;
+            break;
+        }
 
         if(notice_target_aggression_id != chase_target_id) {
             notice_target_aggression_delay = 0.0f;
@@ -2092,23 +2326,25 @@ void UpdateBrain(const Timestep &in ts) {
         CheckForNearbyWeapons();
         break;
     }
-    case _get_weapon:
+    case _get_weapon: {
+        float radius = scavenging ? kScavengeRadius + 3.0f : 15.0f;
         if(weapon_slots[primary_weapon_slot] != -1 ||
                 !ItemExists(weapon_target_id) ||
                 !IsItemPickupable(ReadItemID(weapon_target_id)) ||
-                distance_squared(ReadItemID(weapon_target_id).GetPhysicsPosition(), this_mo.position) > 15.0 * 15.0 ||
+                distance_squared(ReadItemID(weapon_target_id).GetPhysicsPosition(), this_mo.position) > radius * radius ||
                 get_weapon_time > kMaxGetWeaponTime) {
+            if(scavenging && get_weapon_time > kMaxGetWeaponTime) {
+                failed_scavenge = weapon_target_id; retry_scavenge_at = time + 8.0f;
+            }
+            scavenging = false;
+            if(old_goal == _escort && !MovementObjectExists(escort_id)) old_goal = _patrol;
             SetGoal(old_goal);
             SetSubGoal(old_sub_goal);
         }
-
         get_weapon_time += ts.step();
-
-        if(length_squared(this_mo.velocity) < 1.0) {
-            get_weapon_time += ts.step() * 10.0;
-        }
-
+        if(length_squared(this_mo.velocity) < 1.0f) get_weapon_time += ts.step() * (scavenging ? 3.0f : 10.0f);
         break;
+    }
     case _struggle:
         if(tethered == _TETHERED_FREE) {
             SetGoal(_patrol);
@@ -2226,12 +2462,22 @@ bool struggle_crouch = false;
 float struggle_crouch_change_time = 0.0f;
 
 bool WantsToCrouch() {
+    if(pvp_choke_target != -1) return true;
     if(goal == _struggle) {
         return struggle_crouch;
     }
 
     if(goal == _investigate && sub_goal == _investigate_body) {
         return true;
+    }
+
+    MovementObject@ player = LobbyEscortPlayer();
+    if(player !is null && goal != _get_weapon && (!lobby_pvp_ai || goal == _escort)) {
+        // The pickup layer also lowers the torso, even for a standing
+        // player. Mirror deliberate ground crouch input only.
+        return player.controlled && player.GetBoolVar("on_ground") &&
+               player.GetIntVar("state") == _movement_state && player.GetIntVar("pickup_layer") == -1 &&
+               GetInputDown(player.controller_id, "crouch") && player.GetFloatVar("duck_amount") >= 0.5f;
     }
 
     return false;
@@ -2259,6 +2505,7 @@ void BrainSpeciesUpdate() {
 }
 
 bool WantsToThrowItem() {
+    if(pvp_choke_target != -1) return false;
     int primary_weapon_id = weapon_slots[primary_weapon_slot];
     int secondary_weapon_id = weapon_slots[secondary_weapon_slot];
 
@@ -2297,6 +2544,11 @@ bool WantsToThrowItem() {
 }
 
 bool WantsToThrowEnemy() {
+    // Once grabbed, the victim wakes up and the AI may acquire another
+    // focus. Keep the existing hold independently of counterthrow intent.
+    if(lobby_pvp_ai && tethered == _TETHERED_REARCHOKE)
+        return hostile && combat_allowed && LivePvPOpponent(tether_id);
+
     if(last_throw_attempt_time > time - kThrowDelay) {
         return false;
      } else {
@@ -2335,6 +2587,10 @@ bool WantsToJump() {
 }
 
 bool WantsToAttack() {
+    if(LobbyEscortHoldFire()) {
+        return false;
+    }
+
     if(species == _wolf && block_stunned > 0.5) {
         return false;
     }
@@ -2635,6 +2891,7 @@ WaypointInfo GetWaypointInfo(int id) {
 string patrol_idle_override;
 
 string GetIdleOverride() {
+    if(lobby_pvp_ai) return "";
     if((!on_ground || goal != _patrol) && !asleep) {
         return "";
     }
@@ -2666,7 +2923,73 @@ vec3 GetCheckedRepulsorForce() {
     return repulsor_force;
 }
 
+bool deathmatch_roamer = false;
+bool ctf_has_goal = false, ctf_carrying = false;
+float ctf_goal_x, ctf_goal_y, ctf_goal_z;
+bool has_roam_target = false;
+vec3 roam_target, roam_last_position;
+float roam_retry = 0, roam_progress_check = 0;
+
+// PredictPath probes below a point four metres past the navmesh edge.
+// A missed sweep still reports a drop, with the bottom of the probe as its end.
+const float kBotMaxDrop = 5.0f;
+
+bool HasRoamRoute(vec3 from, vec3 to) {
+    NavPath route = GetPath(from, to, inclusive_flags, exclusive_flags);
+    return route.success && route.NumPoints() > 0 && distance_squared(route.GetPoint(route.NumPoints()-1), to) < 1.0f;
+}
+
+vec3 DeathmatchPatrol() {
+    if (has_roam_target && (distance_squared(this_mo.position, roam_target) < 2.25f ||
+        (time >= roam_progress_check && distance_squared(this_mo.position, roam_last_position) < 1.0f))) {
+        has_roam_target = false;
+        roam_retry = time + RangedRandomFloat(0.5f, 1.0f);
+    }
+    if (!has_roam_target) {
+        if (time < roam_retry || !on_ground) return vec3(0);
+        roam_retry = time + RangedRandomFloat(0.5f, 1.0f);
+        float angle = RangedRandomFloat(0, 6.283185f);
+        vec3 probe = this_mo.position + vec3(cos(angle), 0, sin(angle)) * RangedRandomFloat(3, 25);
+        // A ray through the scene can hit a balcony or rooftop, including floors
+        // above the starting polygon. Vary its top to also search underneath.
+        vec3 bottom = probe - vec3(0, 16, 0);
+        vec3 surface = col.GetRayCollision(probe + vec3(0, RangedRandomFloat(1, 16), 0), bottom);
+        if (surface == bottom) return vec3(0);
+        NavPoint dest = GetNavPoint(surface);
+        if (!dest.IsSuccess() || distance_squared(surface, dest.GetPoint()) > 2.25f) return vec3(0);
+        vec3 target = dest.GetPoint();
+        if (!HasRoamRoute(this_mo.position, target)) {
+            if (g_stick_to_nav_mesh) return vec3(0);
+            PredictPathOutput link = PredictPath(this_mo.position, target);
+            if (link.type == _ppt_none || (link.type == _ppt_drop && link.start_pos.y - link.end_pos.y > kBotMaxDrop))
+                return vec3(0);
+            NavPoint approach = GetNavPoint(link.start_pos);
+            if (!approach.IsSuccess() || distance_squared(approach.GetPoint(), link.start_pos) > 2.25f ||
+                !HasRoamRoute(this_mo.position, approach.GetPoint())) return vec3(0);
+            NavPoint landing = GetNavPoint(link.end_pos);
+            if (!landing.IsSuccess() || distance_squared(landing.GetPoint(), link.end_pos) > 2.25f ||
+                !HasRoamRoute(landing.GetPoint(), target)) return vec3(0);
+        }
+        roam_target = target;
+        has_roam_target = true;
+        roam_progress_check = time;
+    }
+    if (time >= roam_progress_check) {
+        roam_last_position = this_mo.position;
+        roam_progress_check = time + 3.0f;
+    }
+    return GetMovementToPoint(roam_target, 0.0f);
+}
+
 vec3 GetPatrolMovement() {
+    if (deathmatch_roamer) {
+        if(lobby_pvp_ai && MovementObjectExists(pvp_dm_leader)) {
+            MovementObject@ leader = ReadCharacterID(pvp_dm_leader);
+            if(distance_squared(leader.position, this_mo.position) > 25.0f)
+                return GetMovementToPoint(leader.position, 2.5f);
+        }
+        return DeathmatchPatrol();
+    }
     // Return to original orientation if only have the one waypoint (mostly important for leaning on things)
     if(patrol_wait_until != 0.0 && waypoint_target_id != -1 && ObjectExists(waypoint_target_id) &&
             time < patrol_wait_until &&
@@ -2797,7 +3120,7 @@ vec3 GetPatrolMovement() {
     } else {
         if(target_point != this_mo.position) {
             target_velocity = GetMovementToPoint(target_point, 0.0f);
-            float target_speed = 0.2f;
+            float target_speed = lobby_pvp_ai ? 1.0f : 0.2f;
 
             if(length_squared(target_velocity) > target_speed) {
                 target_velocity = normalize(target_velocity) * target_speed;
@@ -3035,7 +3358,8 @@ vec3 GetNavMeshMovement(vec3 point, float slow_radius, float target_dist, float 
                path_find_point = predict_path_output.start_pos;
                climb_dir = predict_path_output.normal;
                path_find_give_up_time = 2.0f;
-           } else if(predict_path_output.type == _ppt_drop) {
+           } else if(predict_path_output.type == _ppt_drop &&
+                     (!lobby_pvp_ai || predict_path_output.start_pos.y - predict_path_output.end_pos.y <= kBotMaxDrop)) {
                path_find_type = _pft_drop;
                path_find_point = predict_path_output.start_pos;
                path_find_give_up_time = 2.0f;
@@ -3224,8 +3548,13 @@ vec3 GetInvestigateTargetPos() {
 int last_seen_sphere = -1;
 
 vec3 GetBaseTargetVelocity() {
-    if(startled) {
+    if(startled || (lobby_pvp_ai && tethered == _TETHERED_REARCHOKE)) {
         return vec3(0.0f);
+    } else if(pvp_choke_target != -1 && MovementObjectExists(pvp_choke_target)) {
+        return GetMovementToPoint(ReadCharacterID(pvp_choke_target).position, 0.25f);
+    } else if (ctf_has_goal && (ctf_carrying || pvp_prioritize_goal || goal == _patrol || goal == _escort ||
+                               (lobby_pvp_ai && goal == _investigate))) {
+        return GetMovementToPoint(vec3(ctf_goal_x, ctf_goal_y, ctf_goal_z), 0.65f);
     } else if(goal == _patrol) {
         return GetPatrolMovement();
     } else if(goal == _flee) {
@@ -3257,7 +3586,7 @@ vec3 GetBaseTargetVelocity() {
         vec3 pos = ReadItemID(weapon_target_id).GetPhysicsPosition();
         return GetMovementToPoint(pos, 0.0f);
     } else if(goal == _escort) {
-        return GetMovementToPoint(ReadCharacterID(escort_id).position, 2.0f);
+        return MovementObjectExists(escort_id) ? GetMovementToPoint(ReadCharacterID(escort_id).position, 2.0f) : vec3(0);
     } else if(goal == _navigate) {
         if(EditorModeActive()) {
             DebugDrawWireSphere(nav_target, 0.2f, vec3(1.0f), _fade);
@@ -3289,6 +3618,7 @@ vec3 GetBaseTargetVelocity() {
             slow_radius = 1.0f;
         }
 
+        if(lobby_pvp_ai && speed > 0.0f) speed = 1.0f;
         if(move_delay <= 0.0f) {
             return GetMovementToPoint(GetInvestigateTargetPos(), slow_radius) * speed;
         } else {
@@ -3344,6 +3674,8 @@ vec3 GetTargetVelocity() {
 
     if(this_mo.static_char) {
         target_vel = vec3(0.0);
+    } else if(lobby_pvp_ai && on_ground && state == _movement_state) {
+        target_vel = PvPGroundSteering(target_vel);
     }
 
     return target_vel;
@@ -3386,7 +3718,7 @@ void ResetWaypointTarget() {
 }
 
 WalkDir WantsToWalkBackwards() {
-    if(goal == _patrol && waypoint_target_id == -1) {
+    if(!lobby_pvp_ai && goal == _patrol && waypoint_target_id == -1 && !deathmatch_roamer && !ctf_has_goal) {
         if(repulsor_delay > 0) {
             return WALK_BACKWARDS;
         } else {

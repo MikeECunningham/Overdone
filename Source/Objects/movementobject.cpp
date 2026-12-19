@@ -59,6 +59,8 @@
 #include <Asset/Asset/actorfile.h>
 
 #include <Online/online.h>
+#include <Online/friendly_progression.h>
+#include <Online/local_profiles.h>
 #include <Online/online_utility.h>
 #include <Online/Message/set_object_enabled_message.h>
 #include <Online/online_datastructures.h>
@@ -76,6 +78,7 @@
 
 #include <angelscript.h>
 #include <SDL.h>
+#include <algorithm>
 
 extern AnimationConfig animation_config;
 extern std::string script_dir_path;
@@ -179,6 +182,19 @@ int MovementObject::AboutToBeHitByItem(int id) {
     return return_val_int;
 }
 
+bool MovementObject::CampaignArmorDeflectItem(int id, const vec3& point) {
+    if (!as_context) return false;
+    bool deflected = false;
+    ASArg result;
+    result.type = _as_bool;
+    result.data = &deflected;
+    ASArglist args;
+    args.Add(id);
+    args.AddObject((void*)&point);
+    // Optional: custom character scripts retain their existing collision path.
+    return as_context->CallScriptFunction(as_funcs.campaign_armor_deflect_item, &args, &result) && deflected;
+}
+
 void MovementObject::PreDrawFrame(float curr_game_time) {
     Online* online = Online::Instance();
 
@@ -267,6 +283,9 @@ void MovementObject::ActualPreDraw(float curr_game_time) {
 }
 
 void MovementObject::DrawNametag() {
+    // DebugDraw text is shared across viewports. PvP needs a team check per
+    // viewer, so PlayerSight draws friendly names in its own viewport instead.
+    if (Online::Instance()->IsCompetitive()) return;
     if (!visible || Online::Instance()->CoopCutscene()) {
         return;  // Overgrowth Online: not on a hidden character, nor in a cutscene's shots
     }
@@ -309,7 +328,8 @@ void MovementObject::RegenerateNametag() {  // TODO This must be called when ava
     }
 
     PlayerState player_state;
-    if (Online::Instance()->TryGetPlayerState(player_state, GetID())) {
+    // Roster bots use a per-view pictogram in the HUD. Keep human names.
+    if (Online::Instance()->TryGetPlayerState(player_state, GetID()) && !player_state.is_bot) {
         nametag_last_position = rigged_object_->GetDisplayBonePosition(0) + vec3(0, 1, 0);
         nametag_string = player_state.playername;
     } else {
@@ -466,6 +486,10 @@ void MovementObject::ApplyNetworkPose(const CharSnapshot::Frame& pose) {
     velocity = pose.velocity;
     if (length_squared(pose.facing) > 1e-6f) {
         facing = normalize(pose.facing);
+        // GetFacing() reads the animation rotation. Remote animation is
+        // suspended, so a rear-grab check would otherwise use the spawn pose.
+        if (facing.x() * facing.x() + facing.z() * facing.z() > 1e-6f)
+            SetRotationFromFacing(facing);
     }
 
     std::vector<PhysicsBone>& bones = rigged_object_->skeleton_.physics_bones;
@@ -527,26 +551,49 @@ void MovementObject::SetNetworkProxy(bool proxy, bool resume) {
                 "Ragdoll(knocked_out != _awake ? _RGDL_LIMP : _RGDL_FALL); }");
         }
     }
+    if (!proxy && net_restore_pending) {
+        RequestHealthRestore(!net_restore_phase, net_restore_fraction);
+    }
 }
 
-void MovementObject::ApplyNetworkCharacter(const std::string& path) {
-    if (path == rig_character_path) {
+void MovementObject::ApplyNetworkCharacter(const std::string& path, bool refresh_outfit) {
+    if (!refresh_outfit && path == rig_character_path) {
         return;
     }
     if (!OnlineUtility::IsSafeCharacterPath(path)) {
         return;  // (it goes into a script below: plain paths only)
     }
     LOGI << "Overgrowth Online: character " << GetID() << " is now " << path << std::endl;
+    // A replacement rig owns a fresh set of attachment readers. Preserve
+    // the physical weapon IDs, belt sides and armor sockets on the new body.
+    // The attack and reaction tables select only the primary item. Rebinding
+    // the attachment alone leaves the replacement rig fighting bare-handed.
+    const int primary = rigged_object_ ? rigged_object_->primary_weapon_id : -1;
+    std::vector<ItemConnection> carried;
+    if (rigged_object_) for (auto& attached : rigged_object_->attached_items.items) {
+        auto& reader = attached.item;
+        if (reader.GetAttached()) carried.push_back({reader->GetID(), reader.attachment_type,
+                                                     reader.attachment_ref, reader.attachment_mirror});
+    }
     if (HasFunction("void CheckSpecies()") && HasFunction("void CacheSkeletonInfo()") && HasFunction("void ResetLayers()")) {
         // aschar.as SwitchCharacter without dropping weapons (the stream says
         // what it holds) or random colours (the owner's come with its palette)
-        as_context->Execute("this_mo.char_path = \"" + path + "\"; character_getter.Load(this_mo.char_path); if(params.HasParam(\"Species\")) { params.SetString(\"Species\", character_getter.GetTag(\"species\")); } CheckSpecies(); "
-                            "this_mo.RecreateRiggedObject(this_mo.char_path); ResetLayers(); CacheSkeletonInfo();");
+        std::string change;
+        if (!refresh_outfit) {
+            change = "this_mo.char_path = \"" + path + "\"; character_getter.Load(this_mo.char_path); "
+                     "if(params.HasParam(\"Species\")) { params.SetString(\"Species\", character_getter.GetTag(\"species\")); } CheckSpecies(); ";
+        }
+        as_context->Execute(change + "this_mo.RecreateRiggedObject(this_mo.char_path); ResetLayers(); CacheSkeletonInfo();");
         if (HasFunction("void ResetSecondaryAnimation(bool include_tail)")) {
             as_context->Execute("ResetSecondaryAnimation(true);");  // (as SwitchCharacter: ears, tail, arms of the new body)
         }
     } else {
         RecreateRiggedObject(path);
+    }
+    for (const auto& item : carried) {
+        if (item.id == primary) rigged_object_->SetPrimaryWeaponID(primary);
+        AttachItemToSlotAttachmentRef(item.id, item.attachment_type, item.mirrored,
+                                      item.attachment_ref.valid() ? &item.attachment_ref : nullptr, true);
     }
     net_buffer.Clear();  // (poses of the old body: not for this one)
 }
@@ -569,6 +616,68 @@ bool MovementObject::NetworkVitalsSupported() {
     return net_vitals_support == 1;
 }
 
+// Bleeding and fire can still injure an otherwise full-health character.
+static bool HasOngoingInjury(MovementObject& character) {
+    return (character.ASHasVar("blood_damage") && character.ASGetFloatVar("blood_damage") > 0.0f) ||
+           (character.ASHasVar("cut_throat") && character.ASGetBoolVar("cut_throat")) ||
+           (character.ASHasVar("on_fire") && character.ASGetBoolVar("on_fire")) ||
+           (character.ASHasVar("max_ko_shield") && character.ASGetIntVar("ko_shield") < character.ASGetIntVar("max_ko_shield"));
+}
+
+MovementObject::HealthRestoreState MovementObject::GetHealthRestoreState() {
+    if (!enabled_ || !as_context || !NetworkVitalsSupported() || net_restore_pending ||
+        !HasFunction("void RecoverHealth()")) return {};
+    if (ASGetIntVar("knocked_out") != 0) {
+        auto* online = Online::Instance();
+        if (online->IsSurvivalMode() && online->ModeSetting("progression_shop_heal")) return {true, 1.f, true};
+        return {};
+    }
+    const float health = std::min({1.0f, ASGetFloatVar("permanent_health"), ASGetFloatVar("temp_health"),
+                                   ASGetFloatVar("blood_health"), ASGetFloatVar("block_health")});
+    return {true, 1.0f - std::max(0.0f, health),
+            Online::Instance()->IsLocalAvatar(GetID()) ? HasOngoingInjury(*this) : net_has_wound};
+}
+
+void MovementObject::RequestHealthRestore(bool phase, float fraction) {
+    if (net_restore_phase == phase) {
+        net_restore_pending = false;
+        return;
+    }
+    net_restore_fraction = fraction;
+    if (Online::Instance()->IsLocalAvatar(GetID())) {
+        net_restore_pending = false;
+        // Recover() also deletes the entire level's footprints and blood decals.
+        net_restore_succeeded = GetHealthRestoreState().Injured();
+        if (net_restore_succeeded && fraction < 1.0f) {
+            if (HasFunction("void RecoverPartialHealth(float)")) {
+                ASArglist args;
+                args.Add(fraction);
+                net_restore_succeeded = as_context->CallScriptFunction("void RecoverPartialHealth(float)", &args);
+            } else {
+                // Custom character scripts that expose the standard vitals.
+                const bool downed = ASGetIntVar("knocked_out") != 0;
+                if (downed) as_context->CallScriptFunction("void RecoverHealth()");
+                for (const char* key : {"permanent_health", "temp_health", "blood_health", "block_health"}) {
+                    const float health = downed ? 0.0f : ASGetFloatVar(key);
+                    ASSetFloatVar(key, health + (1.0f - health) * fraction);
+                }
+                if (ASHasVar("blood_damage")) ASSetFloatVar("blood_damage", ASGetFloatVar("blood_damage") * (1.0f - fraction));
+            }
+        } else if (net_restore_succeeded) {
+            net_restore_succeeded = as_context->CallScriptFunction("void RecoverHealth()");
+        }
+        if (net_restore_succeeded && fraction >= 1.0f) {
+            if (ASHasVar("cut_throat")) ASSetBoolVar("cut_throat", false);
+            rigged_object()->CleanBlood();
+        }
+        net_restore_phase = phase;
+    } else {
+        // Until the owner echoes this phase, a delayed pre-purchase snapshot
+        // must not let the shop sell the same heal again.
+        net_restore_pending = true;
+    }
+}
+
 void MovementObject::CaptureNetworkVitals(CharSnapshot::Vitals& v) {
     v.valid = NetworkVitalsSupported();
     if (!v.valid) {
@@ -578,9 +687,21 @@ void MovementObject::CaptureNetworkVitals(CharSnapshot::Vitals& v) {
     Online* online = Online::Instance();
     v.knocked_out = (uint8_t)ASGetIntVar("knocked_out");
     v.state = (uint8_t)ASGetIntVar("state");
+    int unaware = 0;
+    if (as_context->HasFunction(as_funcs.is_unaware)) {
+        ASArg result;
+        result.type = _as_int;
+        result.data = &unaware;
+        ASArglist args;
+        as_context->CallScriptFunction(as_funcs.is_unaware, &args, &result);
+    }
     v.flags = (ASGetBoolVar("on_ground") ? CharSnapshot::kVitalOnGround : 0) |
               (ASGetBoolVar("startled") ? CharSnapshot::kVitalStartled : 0) |
-              (ASGetBoolVar("active_blocking") ? CharSnapshot::kVitalBlocking : 0);
+              (ASGetBoolVar("active_blocking") ? CharSnapshot::kVitalBlocking : 0) |
+              (unaware == 1 ? CharSnapshot::kVitalUnaware : 0) |
+              (HasOngoingInjury(*this) ? CharSnapshot::kVitalHasWound : 0) |
+              (net_restore_phase ? CharSnapshot::kVitalRestorePhase : 0) |
+              (net_restore_succeeded ? CharSnapshot::kVitalRestoreSucceeded : 0);
     v.ko_shield = (uint8_t)std::max(0, std::min(255, ASGetIntVar("ko_shield")));
     v.temp_health = ASGetFloatVar("temp_health");
     v.permanent_health = ASGetFloatVar("permanent_health");
@@ -613,6 +734,15 @@ void MovementObject::ApplyNetworkVitals(const CharSnapshot::Vitals& v) {
     }
 
     Online* online = Online::Instance();
+    net_unaware = (v.flags & CharSnapshot::kVitalUnaware) != 0;
+    net_has_wound = (v.flags & CharSnapshot::kVitalHasWound) != 0;
+    net_restore_succeeded = (v.flags & CharSnapshot::kVitalRestoreSucceeded) != 0;
+    const bool phase = (v.flags & CharSnapshot::kVitalRestorePhase) != 0;
+    if (phase != net_restore_phase) {
+        net_restore_phase = phase;
+        net_restore_pending = false;
+        if (net_restore_succeeded && !net_has_wound && v.permanent_health >= 1.0f && v.blood_health >= 1.0f) rigged_object()->CleanBlood();
+    }
     int old_ko = ASGetIntVar("knocked_out");
     // A hit shows here as a drop in health: when, for scripts that ask (the finisher camera)
     if ((v.temp_health < ASGetFloatVar("temp_health") - 0.001f || v.blood_health < ASGetFloatVar("blood_health") - 0.001f) &&
@@ -670,7 +800,8 @@ void MovementObject::ReconcileNetworkItems(const CharSnapshot::Vitals& v) {
     // Let go of what it no longer has (stuck weapons are another list)
     std::vector<int> attached;
     for (const AttachedItem& a : rigged_object_->attached_items.items) {
-        attached.push_back(a.item->GetID());
+        // Wearable armor uses separate sockets outside the six weapon slots.
+        if (a.item.attachment_type != _at_attachment) attached.push_back(a.item->GetID());
     }
     for (int id : attached) {
         if (std::find(slots, slots + 6, id) == slots + 6) {
@@ -678,8 +809,10 @@ void MovementObject::ReconcileNetworkItems(const CharSnapshot::Vitals& v) {
         }
     }
 
-    // Take up what it has: hands (grip) and sheaths
-    for (int i = 0; i < 4; ++i) {
+    // Take up what it has: hands, sheathed weapons and the separate scabbards
+    // in slots 4/5. A scabbard may have been detached by an older owner record
+    // while its reliable creation/attachment messages were still in flight.
+    for (int i = 0; i < 6; ++i) {
         Object* o = slots[i] == -1 ? nullptr : scenegraph_->GetObjectFromID(slots[i]);
         if (o == nullptr || o->GetType() != _item_object) {
             continue;
@@ -687,7 +820,7 @@ void MovementObject::ReconcileNetworkItems(const CharSnapshot::Vitals& v) {
 
         ItemObject* item = static_cast<ItemObject*>(o);
         bool grip = i < 2;
-        bool mirrored = (i == 0) || (i == 3);  // held left; sheathed right (aschar.as HandleEditorAttachment)
+        bool mirrored = (i == 0) || (i == 3) || (i == 5);  // held left; right hip, including scabbard
         int holder = item->HeldByWhom();
 
         if (holder == GetID() && item->state() == (grip ? ItemObject::kWielded : ItemObject::kSheathed)) {
@@ -710,6 +843,14 @@ void MovementObject::ReconcileNetworkItems(const CharSnapshot::Vitals& v) {
         online->UnstickHere(scenegraph_, item);  // pulled out there: out of the body here too
         AttachItemToSlot(item->GetID(), grip ? _at_grip : _at_sheathe, mirrored);
     }
+
+    // Moving an existing item between hand and sheath invalidates its old
+    // holding reader. That callback clears the script's slot for this item.
+    // Publish the complete owner inventory after those callbacks, otherwise
+    // co-op loadout code sees an empty slot alongside a still-held weapon and
+    // can create a second copy before the next character snapshot arrives.
+    for (int i = 0; i < 6; ++i) ASSetArrayIntVar("weapon_slots", i, slots[i]);
+    ASSetIntVar("primary_weapon_slot", v.primary_slot);
 }
 
 // Overgrowth Online: the pose we stream for a character we simulate
@@ -1163,12 +1304,16 @@ void MovementObject::Moved(Object::MoveType type) {
 
 namespace {
 // Overgrowth Online: sounds our characters' scripts play are shared while this lives
+thread_local MovementObject* owned_actor = nullptr;
 struct OwnedScriptScope {
     bool on;
-    explicit OwnedScriptScope(bool on) : on(on) {
+    MovementObject* previous;
+    OwnedScriptScope(MovementObject* actor, bool on) : on(on), previous(owned_actor) {
+        owned_actor = on ? actor : nullptr;
         if (on) ++Online::Instance()->owned_script_depth;
     }
     ~OwnedScriptScope() {
+        owned_actor = previous;
         if (on) --Online::Instance()->owned_script_depth;
     }
 };
@@ -1191,11 +1336,18 @@ bool MovementObject::UpdateBeforePose(float timestep) {
     SetNetworkProxy(online->IsActive() && !online->IsLocalAvatar(GetID()));
 
     // Overgrowth Online: sounds our characters' scripts play are shared
-    OwnedScriptScope owned_scope(online->IsActive() && !network_proxy);
+    OwnedScriptScope owned_scope(this, online->IsActive() && !network_proxy);
 
     while (message_queue.empty() == false) {
         ReceiveMessage(message_queue.front());
         message_queue.pop();
+    }
+
+    // Keep shop purchases and network messages working while the local AI
+    // holds its pose, including an attack or pickup already in progress.
+    if (!network_proxy && !controlled && angle_script_ready && FriendlyProgression::ShopOpen()) {
+        velocity = vec3(0.0f);
+        return false;
     }
 
     std::list<VoiceQueue>::iterator iter;
@@ -1252,7 +1404,7 @@ bool MovementObject::UpdateBeforePose(float timestep) {
     // became the active camera, one without a camera object, and the proxy
     // branch below never sets 0 back -> null camera object, crash on a join
     if (controlled && !network_proxy && (Engine::Instance()->GetSplitScreen() || controller_id == 0)) {
-        ActiveCameras::Set(controller_id);
+        ActiveCameras::Set(camera_id);
         ActiveCameras::Get()->IncrementProgress();
     }
 
@@ -1264,6 +1416,10 @@ bool MovementObject::UpdateBeforePose(float timestep) {
         // local two-player) skip the characters another machine runs
         if (ASHasVar("online_remote") && ASGetBoolVar("online_remote") != network_proxy) {
             ASSetBoolVar("online_remote", network_proxy);
+        }
+        // Stock-compatible camera mods can read this on the controlled character.
+        if (controlled && ASHasVar("online_solo_cinematics")) {
+            ASSetIntVar("online_solo_cinematics", Online::Instance()->AllowsSoloCinematics() ? 1 : 0);
         }
         if (network_proxy) {
             // Overgrowth Online: its owner runs it; the engine keeps its game
@@ -1365,7 +1521,7 @@ bool MovementObject::UpdateBeforePose(float timestep) {
 
 void MovementObject::UpdateAfterPose(float timestep) {
     Online* online = Online::Instance();
-    OwnedScriptScope owned_scope(online->IsActive() && !network_proxy);
+    OwnedScriptScope owned_scope(this, online->IsActive() && !network_proxy);
     ActiveCameras::Set(0);  // (as before the pose: other characters' updates ran in between)
     {
         PROFILER_ZONE(g_profiler_ctx, "RiggedObject Update() after pose");
@@ -1491,6 +1647,11 @@ void MovementObject::RemapReferences(std::map<int, int> id_map) {
     do_connection_finalization_remap = true;
 }
 
+vec3 MovementObject::GetViewFacing() {
+    Camera* view = (controlled || is_player) && camera_id >= 0 ? ActiveCameras::GetCamera(camera_id) : nullptr;
+    return view ? view->GetFacing() : GetFacing();
+}
+
 vec3 MovementObject::GetFacing() {
     return rigged_object_->anim_client.GetRotationMatrix() * vec3(0.0f, 0.0f, 1.0f);
 }
@@ -1594,6 +1755,8 @@ bool MovementObject::HasFunction(const std::string& function_definition) {
 }
 
 int MovementObject::QueryIntFunction(const std::string& func) {
+    // A proxy never runs AI decisions. Use the owner's eligibility for a stealth grab.
+    if (network_proxy && func == "int IsUnaware()") return net_unaware ? 1 : 0;
     ASArglist args;
     int val;
     ASArg return_val;
@@ -1739,10 +1902,23 @@ void MovementObject::CreateRiggedObject() {
     // another character (aschar.as SwitchCharacter sets char_path first, so
     // compare with the rig's)
     Online* online = Online::Instance();
+    if (rigged_object_ && online->IsHosting() && rig_character_path != character_path) {
+        std::vector<ObjectID> old_armor;
+        for (const auto& attachment : rigged_object_->children) {
+            Object* piece = attachment.direct_ptr;
+            if (piece && piece->GetScriptParams()->HasParam("Progression Armor Region"))
+                old_armor.push_back(piece->GetID());
+        }
+        for (ObjectID id : old_armor) scenegraph_->map_editor->DeleteID(id);
+    }
     if (!network_proxy && !rig_character_path.empty() && rig_character_path != character_path &&
         (online->IsHosting() || online->IsLocalAvatar(GetID()))) {
         online->SendAvatarCharacter(GetID(), character_path);
     }
+    // Runtime attachments are absent from the editor's serialized links.
+    // Keep their resolved pointers across an outfit refresh or replicated rig change.
+    std::vector<AttachedEnvObject> attachments;
+    if (rigged_object_) attachments = rigged_object_->children;
     rig_character_path = character_path;
 
     rigged_object_.reset(new RiggedObject());
@@ -1750,6 +1926,8 @@ void MovementObject::CreateRiggedObject() {
     rigged_object_->network_proxy = network_proxy;  // Overgrowth Online: a recreated rig (new scale) stays a proxy
     palette.clear();
     rigged_object_->SetCharacterScriptGetter(character_script_getter);
+    if (is_player && online->SinglePlayerRun() && !online->IsActive() && !online->LobbyBuild())
+        profile_outfit = LocalProfiles::Outfit(online->LobbyPlayerIDForLocalIndex(0), character_script_getter.GetTag("species"));
     if (GetScriptParams()->HasParam("Character Scale")) {
         rigged_object_->SetCharScale(GetScriptParams()->ASGetFloat("Character Scale"));
     } else {
@@ -1760,7 +1938,7 @@ void MovementObject::CreateRiggedObject() {
         rigged_object_->Load(character_path,
                              position,
                              scenegraph_,
-                             palette);
+                             palette, profile_outfit);
     }
     //}
     for (auto& i : palette) {
@@ -1775,7 +1953,9 @@ void MovementObject::CreateRiggedObject() {
     rigged_object_->animated = true;
     rigged_object_->SetASContext(as_context.get());
     rigged_object_->ApplyPalette(palette);
-    if (!env_object_attach_data.empty()) {
+    if (!attachments.empty()) {
+        rigged_object_->children.swap(attachments);
+    } else if (!env_object_attach_data.empty()) {
         Deserialize(env_object_attach_data, rigged_object_->children);
     }
 }
@@ -1795,6 +1975,22 @@ int MovementObject::GetWaypointTarget() {
 }
 
 void MovementObject::Reset() {
+    // Scaling is authoritative match metadata, not an actor's initial script
+    // default. Keep it through ResetGlobals on hosts and network replicas.
+    const bool keep_campaign_scale = HasFunction("void SetCampaignScaling(float, float, float, float)");
+    const float campaign_base = ASHasVar("campaign_base_difficulty") ? ASGetFloatVar("campaign_base_difficulty") : -1.f;
+    const int campaign_regions = ASHasVar("campaign_armor_regions") ? ASGetIntVar("campaign_armor_regions") : 0;
+    float campaign_scale[4] = {1, 1, 1, 0};
+    const char* campaign_names[] = {"campaign_vitality_mult", "campaign_damage_mult", "campaign_armor_mult", "campaign_ai_bonus"};
+    if (keep_campaign_scale) for (int i = 0; i < 4; ++i)
+        if (ASHasVar(campaign_names[i])) campaign_scale[i] = ASGetFloatVar(campaign_names[i]);
+    // Lobby membership and the assigned human are match metadata too. A retry
+    // must not give a quiet companion an autonomous brain tick before the
+    // native escort assignment refreshes. Combat memory resets normally.
+    const float bot_difficulty = ASHasVar("lobby_bot_difficulty") ? ASGetFloatVar("lobby_bot_difficulty") : -1.f;
+    const bool keep_lobby_escort = ASHasVar("lobby_escort_bot") && ASGetBoolVar("lobby_escort_bot");
+    const int lobby_escort_player = keep_lobby_escort && ASHasVar("lobby_escort_player_id") ?
+        ASGetIntVar("lobby_escort_player_id") : -1;
     as_context->CallScriptFunction(as_funcs.reset);
     position = GetTranslation();
     char_sphere->SetPosition(position);
@@ -1804,8 +2000,20 @@ void MovementObject::Reset() {
     velocity = vec3(0.0f);
     no_grab = 0;
     as_context->ResetGlobals();
+    if (bot_difficulty >= 0.f) ASSetFloatVar("lobby_bot_difficulty", bot_difficulty);
+    if (keep_lobby_escort && ASHasVar("lobby_escort_bot")) {
+        ASSetBoolVar("lobby_escort_bot", true);
+        if (ASHasVar("lobby_escort_player_id")) ASSetIntVar("lobby_escort_player_id", lobby_escort_player);
+    }
     as_context->CallScriptFunction(as_funcs.set_parameters);
     as_context->CallScriptFunction(as_funcs.post_reset);
+    if (keep_campaign_scale) {
+        if (ASHasVar("campaign_base_difficulty")) ASSetFloatVar("campaign_base_difficulty", campaign_base);
+        if (ASHasVar("campaign_armor_regions")) ASSetIntVar("campaign_armor_regions", campaign_regions);
+        ASArglist scaling_args;
+        for (float factor : campaign_scale) scaling_args.Add(factor);
+        as_context->CallScriptFunction("void SetCampaignScaling(float, float, float, float)", &scaling_args);
+    }
     for (auto& item_connection : item_connections) {
         if (item_connection.attachment_type != _at_unspecified) {
             int which = item_connection->GetID();
@@ -1943,11 +2151,14 @@ void DefineMovementObjectTypePublic(ASContext* as_context) {
     as_context->RegisterObjectMethod("MovementObject", "void SetFloatVar(const string &in var_name, float value)", asMETHOD(MovementObject, ASSetFloatVar), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void SetBoolVar(const string &in var_name, bool value)", asMETHOD(MovementObject, ASSetBoolVar), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "bool OnSameTeam(MovementObject@ other)", asMETHOD(MovementObject, ASOnSameTeam), asCALL_THISCALL);
+    as_context->RegisterObjectMethod("MovementObject", "bool OnTeam(const string &in team)", asMETHOD(MovementObject, OnTeam), asCALL_THISCALL);
     // Keeping ReceiveMessage for compatibility
     as_context->RegisterObjectMethod("MovementObject", "void ReceiveMessage(const string &in)", asMETHOD(MovementObject, ReceiveScriptMessage), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void ReceiveScriptMessage(const string &in)", asMETHOD(Object, ReceiveScriptMessage), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void QueueScriptMessage(const string &in)", asMETHOD(Object, QueueScriptMessage), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "int GetID()", asMETHOD(MovementObject, GetID), asCALL_THISCALL);
+    as_context->RegisterObjectMethod("MovementObject", "vec3 GetViewFacing()", asMETHOD(MovementObject, GetViewFacing), asCALL_THISCALL);
+    as_context->RegisterObjectMethod("MovementObject", "vec3 GetFacing()", asMETHOD(MovementObject, GetFacing), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void SetRotationFromFacing(vec3 facing)", asMETHOD(MovementObject, SetRotationFromFacing), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void FixDiscontinuity()", asFUNCTION(FixDiscontinuity), asCALL_CDECL_OBJFIRST);
     as_context->RegisterObjectMethod("MovementObject", "string GetCurrentControlScript()", asFUNCTION(ASGetCurrentControlScript), asCALL_CDECL_OBJFIRST);
@@ -3940,35 +4151,45 @@ static void CUpdateShadowImpl(
     MovementObject* mo,
     int& shadow_id,
     int& lf_shadow_id,
-    int& rf_shadow_id,
-    const CScriptArrayWrapper<BoneTransform>& skeleton_bind_transforms) {
+    int& rf_shadow_id) {
     MovementObject& this_mo = *mo;
     RiggedObject& rigged_object = *this_mo.rigged_object();
     Skeleton& skeleton = rigged_object.skeleton();
 
-    int bone = ASIKBoneStart(&skeleton, "torso");
-    BoneTransform transform = rigged_object.display_bone_matrices[bone];
-    BoneTransform bind_matrix = invert(skeleton_bind_transforms[bone]);
-    transform = transform;
-    vec3 torso = transform * skeleton.points[skeleton.bones[bone].points[0]];
-
-    bone = ASIKBoneStart(&skeleton, "head");
-    transform = rigged_object.display_bone_matrices[bone];
-    bind_matrix = invert(skeleton_bind_transforms[bone]);
-    transform = transform;
-    vec3 head = transform * skeleton.points[skeleton.bones[bone].points[0]];
-
-    bone = ASIKBoneStart(&skeleton, "left_leg");
-    transform = rigged_object.display_bone_matrices[bone];
-    bind_matrix = invert(skeleton_bind_transforms[bone]);
-    transform = transform;
-    vec3 left_foot = transform * skeleton.points[skeleton.bones[bone].points[0]];
-
-    bone = ASIKBoneStart(&skeleton, "right_leg");
-    transform = rigged_object.display_bone_matrices[bone];
-    bind_matrix = invert(skeleton_bind_transforms[bone]);
-    transform = transform;
-    vec3 right_foot = transform * skeleton.points[skeleton.bones[bone].points[0]];
+    auto hide = [&]() {
+        SceneGraph* graph = Engine::Instance()->GetSceneGraph();
+        for (int id : {shadow_id, lf_shadow_id, rf_shadow_id}) {
+            Object* shadow = graph && id >= 0 ? graph->GetObjectFromID(id) : nullptr;
+            if (shadow) shadow->SetEnabled(false);
+        }
+    };
+    if (!this_mo.visible || !this_mo.enabled_) { hide(); return; }
+    auto point = [&](const char* chain, vec3& out) {
+        const auto found = skeleton.simple_ik_bones.find(chain);
+        if (found == skeleton.simple_ik_bones.end()) return false;
+        const int bone = found->second.bone_id;
+        if (bone < 0 || static_cast<size_t>(bone) >= skeleton.bones.size() ||
+            static_cast<size_t>(bone) >= rigged_object.display_bone_matrices.size()) return false;
+        const int index = skeleton.bones[bone].points[0];
+        if (index < 0 || static_cast<size_t>(index) >= skeleton.points.size()) return false;
+        const mat4& matrix = rigged_object.display_bone_matrices[bone];
+        for (int element = 0; element < 16; ++element)
+            if (!std::isfinite(matrix.entries[element])) return false;
+        // An allocated but unsolved pose can contain a zero matrix. Do not
+        // convert it to a rotation or publish a decal at an undefined joint.
+        const vec3 axis(matrix.entries[0], matrix.entries[1], matrix.entries[2]);
+        if (length_squared(axis) < 1e-8f) return false;
+        out = BoneTransform(matrix) * skeleton.points[index];
+        return std::isfinite(out.x()) && std::isfinite(out.y()) && std::isfinite(out.z());
+    };
+    vec3 torso, head, left_foot, right_foot;
+    if (!point("torso", torso) || !point("head", head) ||
+        !point("left_leg", left_foot) || !point("right_leg", right_foot)) {
+        hide();
+        return;
+    }
+    const float height = distance((left_foot + right_foot) * 0.5f, head) * 2.0f;
+    if (!std::isfinite(height)) { hide(); return; }
 
     {
         if (shadow_id == -1) {
@@ -3976,7 +4197,9 @@ static void CUpdateShadowImpl(
         }
 
         Object* shadow_obj = ReadObjectFromID(shadow_id);
-        vec3 scale = vec3(1.5f, max(1.5f, distance((left_foot + right_foot) * 0.5f, head) * 2.0f), 1.5f);
+        if (!shadow_obj) return;
+        shadow_obj->SetEnabled(true);
+        vec3 scale = vec3(1.5f, max(1.5f, height), 1.5f);
         shadow_obj->SetScale(scale);
 
         shadow_obj->SetTranslation(torso + vec3(0.0f, -0.3f, 0.0f));
@@ -3988,6 +4211,8 @@ static void CUpdateShadowImpl(
         }
 
         Object* shadow_obj = ReadObjectFromID(lf_shadow_id);
+        if (!shadow_obj) return;
+        shadow_obj->SetEnabled(true);
 
         shadow_obj->SetTranslation(left_foot + vec3(0.0f));
         shadow_obj->SetScale(vec3(0.4f));
@@ -3999,6 +4224,8 @@ static void CUpdateShadowImpl(
         }
 
         Object* shadow_obj = ReadObjectFromID(rf_shadow_id);
+        if (!shadow_obj) return;
+        shadow_obj->SetEnabled(true);
 
         shadow_obj->SetTranslation(right_foot + vec3(0.0f, 0.0f, 0.0f));
         shadow_obj->SetScale(vec3(0.4f));
@@ -4015,13 +4242,11 @@ static void CUpdateShadow(MovementObject* mo) {
     int& lf_shadow_id = *(int*)as_context->module.GetVarPtrCache("lf_shadow_id");
     int& rf_shadow_id = *(int*)as_context->module.GetVarPtrCache("rf_shadow_id");
 
-    CScriptArrayWrapper<BoneTransform> skeleton_bind_transforms((CScriptArray*)as_context->module.GetVarPtrCache("skeleton_bind_transforms"));
     PROFILER_LEAVE(g_profiler_ctx);
 
     CUpdateShadowImpl(
         mo,
-        shadow_id, lf_shadow_id, rf_shadow_id,
-        skeleton_bind_transforms);
+        shadow_id, lf_shadow_id, rf_shadow_id);
 }
 
 static void CUpdateEyeLookImpl(
@@ -4347,7 +4572,6 @@ bool MovementObject::Initialize() {
     as_context->RegisterObjectMethod("MovementObject", "float GetTempHealth()", asMETHOD(MovementObject, GetTempHealth), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void Ragdoll()", asMETHOD(MovementObject, Ragdoll), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void ApplyForce(vec3 force)", asMETHOD(MovementObject, ApplyForce), asCALL_THISCALL);
-    as_context->RegisterObjectMethod("MovementObject", "vec3 GetFacing()", asMETHOD(MovementObject, GetFacing), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void UnRagdoll()", asMETHOD(MovementObject, UnRagdoll), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void SetAnimation(string anim_path)", asMETHODPR(MovementObject, SetAnimation, (std::string), void), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void SetAnimAndCharAnim(string anim_path, float transition_speed, int8 flags, string char_anim)", asMETHOD(MovementObject, SetAnimAndCharAnim), asCALL_THISCALL);
@@ -4409,6 +4633,7 @@ bool MovementObject::Initialize() {
     as_funcs.update = as_context->RegisterExpectedFunction("void Update(int)", true);
     as_funcs.update_multiplayer = as_context->RegisterExpectedFunction("void UpdateMultiplayer(int frames)", false);
     as_funcs.force_applied = as_context->RegisterExpectedFunction("void ForceApplied(vec3 force)", true);
+    as_funcs.is_unaware = as_context->RegisterExpectedFunction("int IsUnaware()", false);
     as_funcs.get_temp_health = as_context->RegisterExpectedFunction("float GetTempHealth()", true);
     as_funcs.was_hit = as_context->RegisterExpectedFunction("int WasHit(string type, string attack_path, vec3 dir, vec3 pos, int attacker_id, float attack_damage_mult, float attack_knockback_mult)", true);
     as_funcs.reset = as_context->RegisterExpectedFunction("void Reset()", true);
@@ -4421,6 +4646,7 @@ bool MovementObject::Initialize() {
     as_funcs.pre_draw_camera_no_cull = as_context->RegisterExpectedFunction("void PreDrawCameraNoCull(float curr_game_time)", false);
     as_funcs.update_paused = as_context->RegisterExpectedFunction("void UpdatePaused()", true);
     as_funcs.about_to_be_hit_by_item = as_context->RegisterExpectedFunction("int AboutToBeHitByItem(int id)", true);
+    as_funcs.campaign_armor_deflect_item = as_context->RegisterExpectedFunction("bool CampaignArmorDeflectItem(int id, const vec3 &in point)", false);
     as_funcs.InputToEngine = as_context->RegisterExpectedFunction("uint InputToEngine(int input", false);
     as_funcs.attach_misc = as_context->RegisterExpectedFunction("void AttachMisc(int)", false);
     as_funcs.was_blocked = as_context->RegisterExpectedFunction("void WasBlocked()", false);
@@ -4544,7 +4770,10 @@ void MovementObject::AttachItemToSlotAttachmentRef(int which, AttachmentType typ
     }
 
     if (online->IsActive() && !from_socket) {
-        online->Send<OnlineMessages::AttachToMessage>(GetID(), which, type, true, mirrored);
+        if (type == _at_attachment && ref && ref->valid())
+            online->Send<OnlineMessages::AttachToMessage>(GetID(), which, mirrored, (*ref)->path_);
+        else
+            online->Send<OnlineMessages::AttachToMessage>(GetID(), which, type, true, mirrored);
     }
     ItemObject* io = (ItemObject*)obj;
     io->InvalidateHeldReaders();
@@ -4632,6 +4861,9 @@ void MovementObject::RegisterMPCallbacks() const {
 }
 
 void MovementObject::Collided(const vec3& pos, float impulse, const CollideInfo& collide_info, BulletObject* object) {
+    // Bullet still settles ragdolls during shopping. A suspended bot must
+    // not take a landing hit through this callback just after being healed.
+    if (!controlled && FriendlyProgression::ShopOpen()) return;
     as_context->CallScriptFunction(as_funcs.contact);
     if (!collide_info.true_impact) {
         return;
@@ -4707,21 +4939,29 @@ bool MovementObject::Disconnect(Object& other, bool from_socket /* = false */, b
         as_context->CallScriptFunction(as_funcs.reset_waypoint_target);
         return true;
     } else if (other.GetType() == _item_object) {
+        bool had_connection = false;
         for (std::list<ItemObjectScriptReader>::iterator iter = item_connections.begin();
              iter != item_connections.end();) {
             if ((*iter)->GetID() == other.GetID()) {
                 iter = item_connections.erase(iter);
-                if (as_context.get()) {
-                    ASArglist args;
-                    args.Add(other.GetID());
-                    as_context->CallScriptFunction(as_funcs.notify_item_detach, &args);
-                }
-                rigged_object_->DetachItem((ItemObject*)&other);
-                ((ItemObject*)(&other))->Reset();
+                had_connection = true;
             } else {
                 ++iter;
             }
         }
+        // Snapshot reconciliation can attach runtime weapons without creating
+        // an editor connection. A reliable detach must remove those too.
+        rigged_object_->DetachItem(static_cast<ItemObject*>(&other));
+        if (as_context.get()) {
+            ASArglist args;
+            args.Add(other.GetID());
+            as_context->CallScriptFunction(as_funcs.notify_item_detach, &args);
+        }
+        if (other.parent == this) other.SetParent(nullptr);
+        // Editor disconnection restores the saved placement. A network drop
+        // keeps its current world transform for the owner's throw/free-item
+        // updates; rewinding it here creates a second apparent floor weapon.
+        if (had_connection && !from_socket) static_cast<ItemObject*>(&other)->Reset();
         return true;
     } else if (other.GetType() == _hotspot_object) {
         return Object::Disconnect(other, checking_other);
@@ -4928,6 +5168,7 @@ void MovementObject::SetRotationFromEditorTransform() {
 }
 
 void MovementObject::CollideWith(MovementObject* other) {
+    if (FriendlyProgression::ShopOpen()) return;
     ASArglist args;
     args.AddAddress(other);
     as_context->CallScriptFunction(as_funcs.handle_collisions_btc, &args);
@@ -4999,7 +5240,12 @@ void MovementObject::Execute(std::string string) {
         return;
     }
     if (network_proxy && online->IsActive() && online->owned_script_depth > 0 && string.find("SetTethered(") != std::string::npos) {
-        online->TakeOver(GetID(), 60.0f);
+        const bool choke = owned_actor && owned_actor->NetworkVitalsSupported() &&
+                           owned_actor->ASGetIntVar("tethered") == 1 && owned_actor->ASGetIntVar("tether_id") == GetID();
+        if (!online->TakeOver(GetID(), 60.0f, choke ? owned_actor->GetID() : -1)) {
+            if (choke) owned_actor->Execute("SetTetherID(-1); UnTether();");
+            return;
+        }
     }
     as_context->Execute(string);
 }
@@ -5182,7 +5428,11 @@ void MovementObject::ChildLost(Object* obj) {
         for (int i = 0, len = rigged_object_->children.size(); i < len; ++i) {
             if (rigged_object_->children[i].direct_ptr == obj) {
                 rigged_object_->children.erase(rigged_object_->children.begin() + i);
-                if (online->IsActive()) {
+                // Applying a host armor replacement on a replica also calls ChildLost.
+                // Sending it back can detach a newer piece after the host reuses the old ID.
+                const bool generated_armor = obj->GetScriptParams()->HasParam("Progression Armor Region") ||
+                                             obj->GetScriptParams()->HasParam("Campaign Armor Region");
+                if (online->IsActive() && !(online->IsClient() && generated_armor)) {
                     online->Send<OnlineMessages::AttachToMessage>(GetID(), obj->GetID(), 0, false, false);
                 }
 

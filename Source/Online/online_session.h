@@ -54,7 +54,7 @@ class OnlineMessageBase;
 /// Once leaving multiplayer this object will be deallocated.
 class OnlineSession {
    public:
-    PlayerID local_player_id = 0;  // TODO this will have to become an array to support multiple people per connection
+    PlayerID local_player_id = 0;  // primary local player, retained for P1 script APIs
 
     queue<AngelScriptUpdate> peer_queued_level_updates;
     queue<AngelScriptUpdate> peer_queued_sync_updates;
@@ -111,6 +111,7 @@ class OnlineSession {
     unsigned binding_id_map_counter_ = 0;
     map<string, uint8_t> binding_id_map_;
     map<uint8_t, string> binding_name_map_;
+    bool host_supports_compact_camera = false;
 
     float last_ping_time = 0.0f;
     uint32_t ping_counter = 0;

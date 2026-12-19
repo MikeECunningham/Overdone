@@ -22,6 +22,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Utility/stacktrace.h>
 #include "graphics.h"
 
 #include <map>
@@ -252,6 +253,7 @@ void Graphics::setColorMask(const bool red, const bool green, const bool blue, c
 }
 
 void Graphics::setSimpleShadows(const bool val) {
+    if (g_simple_shadows == val) return;
     g_simple_shadows = val;
     if (initialized) {
         InitScreen();
@@ -1384,7 +1386,10 @@ static void NoteGLDebugMessage(GLenum type, GLuint id, const GLchar* message) {
     ++g_gl_debug_problem_count;
     std::string key = std::to_string(id) + ": " + std::string(message ? message : "").substr(0, 200);
     if (g_gl_debug_problems.size() < 64 || g_gl_debug_problems.count(key)) {
-        ++g_gl_debug_problems[key];
+        const int occurrences = ++g_gl_debug_problems[key];
+        if (type == GL_DEBUG_TYPE_ERROR && occurrences == 1) {
+            LOGE << "OpenGL driver error call stack for " << key << "\n" << GenerateStacktrace() << std::endl;
+        }
     }
 }
 
@@ -1513,7 +1518,7 @@ void Graphics::InitScreen() {
         LOGI << "Attribute group 1 set" << std::endl;
 
         // Create window
-        const char* window_title = "Overgrowth Online";
+        const char* window_title = "Overdone";
         uint32_t window_flags = 0;  // (and SDL_WINDOW_VULKAN or SDL_WINDOW_OPENGL, below)
 
         int target_monitor = config_.target_monitor();
@@ -2268,6 +2273,9 @@ void Graphics::CheckForWindowResize() {
 
 void Graphics::SetFullscreen(FullscreenMode::Mode val) {
     config_.SetFullscreen(val);
+    // Reapplying the current mode used to force SetResolution(..., true),
+    // recreating every screen target for unrelated settings such as fog.
+    if (initialized && currentFullscreenType == val) return;
 
     // If entering windowed mode, resize the window to half the display resolution and center it,
     // Otherwise the title bar (on windows at least) might appear outside of the screen bounds
@@ -2364,6 +2372,7 @@ void Graphics::SetTemporalAA(int val) {
 }
 
 void Graphics::SetVsync(bool val) {
+    if (config_.vSync() == val) return;
     config_.SetVSync(val);
     ApplyVsync(val);
 }
@@ -2401,6 +2410,7 @@ void Graphics::SetDetailObjectLowres(bool val) {
 }
 
 void Graphics::SetDetailObjectsReduced(bool val) {
+    if (g_detail_objects_reduced == val) return;
     g_detail_objects_reduced = val;
     g_detail_objects_reduced_dirty = true;
 }

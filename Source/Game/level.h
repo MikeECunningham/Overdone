@@ -63,6 +63,7 @@ struct TextElement {
 class Level : public ASNetworkCallback {
    private:
     SceneGraph* scenegraph;
+    bool checking_script_focus_ = false;
 
    public:
     const static char* DEFAULT_ENEMY_SCRIPT;   // = "enemycontrol.as";
@@ -82,6 +83,7 @@ class Level : public ASNetworkCallback {
             ASFunctionHandle has_focus;
             ASFunctionHandle dialogue_camera_control;
             ASFunctionHandle save_history_state;
+            ASFunctionHandle before_session_save;
             ASFunctionHandle read_chunk;
             ASFunctionHandle set_window_dimensions;
             ASFunctionHandle incoming_tcp_data;
@@ -94,10 +96,12 @@ class Level : public ASNetworkCallback {
 
         Path path;
         std::string context_name;
-        ASContext* ctx;
+        ASContext* ctx = nullptr;
+        std::map<std::string, ASContext*> float_param_adapters;
     };
 
     std::vector<HookedASContext> as_contexts_;
+    bool showing_results = false;
 
     typedef std::set<void*> CollisionPtrSet;
     typedef std::map<void*, CollisionPtrSet> CollisionPtrMap;
@@ -113,6 +117,7 @@ class Level : public ASNetworkCallback {
     static void DefineLevelTypePublic(ASContext* as_context);
     void GetCollidingObjects(int id, CScriptArray* array);
     void Message(const std::string& msg);
+    void BeforeSessionSave();
     void Update(bool paused);
     void LiveUpdateCheck();
     void Dispose();
@@ -140,6 +145,7 @@ class Level : public ASNetworkCallback {
     std::string GetAchievementsString() const;
     const std::string& GetPath(const std::string& key) const;
     bool HasFocus();
+    bool HasScriptFocus();
     bool DialogueCameraControl();
     void Reset();
 

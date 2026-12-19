@@ -29,6 +29,10 @@
 #include <Online/online_file_transfer_handler.h>
 #include <Online/online_message_handler.h>
 #include <Online/state_machine.h>
+#include <Online/lobby_authority.h>
+namespace HostDirectory { struct Lookup; }
+#include <memory>
+#include <array>
 
 #include <Online/Message/audio_play_sound_group_relative_gain_message.h>
 #include <Online/Message/audio_play_sound_group_gain_message.h>
@@ -63,6 +67,7 @@
 #include <Online/Message/test_message.h>
 #include <Online/Message/character_snapshots.h>
 #include <Online/char_snapshot.h>
+#include <Online/Message/campaign_scale.h>
 #include <Objects/riggedobject.h>
 #include <Objects/movementobject.h>
 #include <Online/Message/morph_target_update.h>
@@ -84,6 +89,7 @@
 #include <Online/Message/combat_messages.h>
 #include <Online/Message/script_message.h>
 #include <Online/Message/edit_messages.h>
+#include <Online/Message/lobby_control.h>
 #include <Online/edit_sync.h>
 #include <set>
 
@@ -109,6 +115,7 @@
 #include <array>
 #include <list>
 #include <thread>
+#include <tuple>
 #include <mutex>
 #include <atomic>
 #include <deque>
@@ -207,13 +214,23 @@ typedef OnlineMessageHandlerTemplate<
     BuildStateMessage,
     BuilderPresence,
     BuildRequest,
-    LevelFileChunk>
+    LevelFileChunk,
+    LobbyControl,
+    CampaignScale>
     OnlineMessageHandler;
 
 extern OnlineMessageHandler message_handler;
 
 // Overgrowth Online: the Steam lobby to join at start ("+connect_lobby <id>": an accepted invite)
 extern std::string g_launch_lobby;
+
+struct CampaignDifficultyState;
+struct ProgressionEquipmentState;
+struct CampaignFactionState;
+struct ChallengeRuntimeState;
+namespace CampaignDifficulty { struct Sample; }
+struct DifficultyHUDState;
+namespace Json { class Value; }
 
 class Online {
    public:
@@ -341,7 +358,9 @@ class Online {
     unordered_map<ObjectID, CommonObjectID> to_common_id;
 
     bool attach_avatar_camera;
-    MultiplayerMode mode;
+    // Main-thread shutdown and transport callbacks share this state. Publishing
+    // shutdown must stop the worker before its session can be dismantled.
+    std::atomic<MultiplayerMode> mode;
     uint64_t initial_ts;
     uint32_t next_available_state_id;
     bool loading;
@@ -360,6 +379,7 @@ class Online {
     ZSTD_DCtx* zstdDContext;
 
     map<string, KeyState> client_key_down_map_state;
+    std::map<PlayerID, std::map<std::string, KeyState>> client_player_key_states_;
 
    public:
     static Online* Instance() {
@@ -374,12 +394,13 @@ class Online {
     bool IsActive() const;
     bool IsHosting() const;
     bool IsAwaitingShutdown() const;
+    bool CanAdoptLocalSession() const;
     uint32_t GetPlayerCount();
 
-    void StartMultiplayer(MultiplayerMode multiplayerMode);
+    void StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_world = false);
     void StartHostingMultiplayer();
 
-    void QueueStopMultiplayer();
+    void QueueStopMultiplayer(bool transport_lost = false);
     void StopMultiplayer();
     void StopListening();
 
@@ -440,6 +461,7 @@ class Online {
     std::map<PeerID, std::pair<double, int>> script_api_rate;
     int script_api_dropped = 0;
     // (building together: the state, the guests caught up with the edits, the editor's last state here)
+    std::set<PlayerID> menu_pausers_;  // Menus opened with P that currently hold the shared pause.
     bool time_frozen_ = false;  // (the host's Freeze time: paused for everyone)
     std::vector<int> builders_;
     bool build_state_dirty_ = false;
@@ -489,7 +511,7 @@ class Online {
     // (the host: who got the level's file with the level change; their handshake that follows doesn't
     // send it again)
     std::string level_file_broadcast_;
-    std::set<HSteamNetConnection> level_file_broadcast_to_;
+    std::set<NetConnectionID> level_file_broadcast_to_;
     void SendAvatarPaletteChange(const OGPalette& palette, ObjectID object_id);
     bool IsAvatarPossessed(ObjectID avatar_id);
     void PossessAvatar(PlayerID player_id, ObjectID object_id);
@@ -543,12 +565,17 @@ class Online {
     void ReceiveSnapshots(PeerID from, const uint8_t* data, size_t size);
 
     // ---- The script API for mods (Online_* in asfuncs.cpp; Docs/Markdown/Overgrowth Online
-    // Script API.md). Players by the API's ids: the host 0, guests 1.. (inside, the host's
-    // PlayerID is 255 and a guest's peer is its player)
+    // Script API.md). The host's primary player is 0, guest primaries are 1..254,
+    // and additional local players are 256+. Messages run on the recipient's machine.
     static const int kScriptApiVersion = 1;
     static const size_t kScriptChannelMax = 64;
     static const size_t kScriptTextMax = 16384;
-    int ApiPlayerID(PlayerID id) const { return id == (PlayerID)-1 ? 0 : (int)id; }
+    int ApiPlayerID(PlayerID id) const { return id == LobbyHostPlayerID() ? 0 : (int)id; }
+    int ApiPlayerID(PeerID peer) const {
+        const auto leader = lobby_authority_.leaders.find(peer);
+        return leader == lobby_authority_.leaders.end() ? -1 : ApiPlayerID(leader->second);
+    }
+    PeerID ApiPlayerPeer(int player) const;  // zero when no such logical player exists
     int OwnApiPlayerID() const;
     std::vector<int> ApiPlayerIDs() const;
     std::string ApiPlayerName(int player) const;
@@ -638,7 +665,7 @@ class Online {
     // A level the guests can't have (from the host's write folder: its own, saved) goes to them as a
     // file before they're told to load it: to one guest joining (conn) or to all (conn 0). A guest
     // keeps it in its write folder (Data/Levels/_online/) and loads that
-    void SendLevelFile(HSteamNetConnection conn, const std::string& level);
+    void SendLevelFile(NetConnectionID conn, const std::string& level);
     void ReceiveLevelChunk(const std::string& name, int part, int parts, const std::string& bytes);  // guest
     std::string ReceivedLevel(const std::string& name) const;  // guest: ours for the host's name, or ""
     int level_files_sent = 0, level_files_received = 0;  // (the test bridge's)
@@ -657,12 +684,17 @@ class Online {
     void ReceiveHitResult(const OnlineMessageRef& ref, OnlineMessages::HitResult* m, PeerID from);
     int NetworkWasHit(MovementObject* target, const string& type, const string& attack_path, vec3 dir, vec3 pos,
                       ObjectID attacker, float damage_mult, float knockback_mult);
-    bool TakeOver(ObjectID id, float max_seconds);
+    bool TakeOver(ObjectID id, float max_seconds, ObjectID choke_actor = -1);
     void ReleaseTakeOver(ObjectID id);
-    void ReceiveOwnerOverride(CommonObjectID cid, PlayerID owner, bool active, float max_seconds, PeerID from);
+    void ReceiveOwnerOverride(CommonObjectID cid, PlayerID owner, bool active, float max_seconds, PeerID from, CommonObjectID choke_actor);
     void UpdateTakeOvers(SceneGraph* scenegraph);
 
     // Thrown weapons: the host flies them; hits on characters run elsewhere go to their owners
+    struct ItemStreamState { mat4 transform; double sent_ms; };
+    std::map<ObjectID, ItemStreamState> item_stream_sent;
+    std::atomic<uint64_t> item_updates_sent{0}, item_updates_idle_skipped{0};
+    std::map<std::tuple<CommonObjectID, CommonObjectID, std::string>, uint32_t> pending_hit_requests;
+    std::atomic<uint64_t> stale_hit_results{0};
     vector<ObjectID> pending_item_launches;  // client, main thread: sent at the end of the step
     std::atomic<uint64_t> item_launches{0};
     std::atomic<uint64_t> item_hits{0};
@@ -682,16 +714,97 @@ class Online {
     // Co-op rules (story campaigns)
     bool delivering_network_level_message = false;  // Level::Message is passing on the host's message
     bool AllowScriptReset();                        // a level script here asked for "reset"
+    std::shared_ptr<CampaignDifficultyState> campaign_difficulty_state;
+    void UpdateCampaignDifficulty(SceneGraph* graph);
+    void ResetCampaignDifficulty(bool scene_disposed = false);
+    int CampaignHumanCount() const;
+    int CampaignPartySize() const;
+    std::shared_ptr<ChallengeRuntimeState> mode_challenge_state;
+    std::map<std::string, std::map<std::string, int>> mode_settings_;
+    struct SelectedVariant {
+        std::string name, description;
+    };
+    std::map<std::string, SelectedVariant> lobby_variants_;
+    std::string ModeSettingsKey() const;
+    static int NewLobbySeed(int previous);
+    void InitializeLobbySeeds();
+    void RollSurvivalRetrySeed();
+    bool IsCampaignPlayMode() const;
+    bool ModeSettingAvailable(const std::string& modes) const;
+    Json::Value LobbyModeSettings() const;
+    bool ReceiveLobbyModeSettings(const Json::Value& modes, bool validate_only = false);
+    int ModeSetting(const std::string& key) const;
+    bool SetModeSetting(const std::string& key, int value, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    Json::Value SaveGameRules() const;
+    bool ValidateGameRules(const Json::Value& rules);
+    void RestoreGameRules(const Json::Value& rules);
+    std::string ModeChallengePayload() const;
+    bool ReceiveModeChallenge(const std::string& payload, bool validate_only = false);
+    void ResetModeChallenge();
+    void BeforeChallengeRateChange();
+    CampaignDifficulty::Sample EnemyDifficulty() const;
+    CampaignDifficulty::Sample EnemyDifficultyFor(ObjectID actor) const;
+    int SurvivalDirectorOptions(int team, int& credits) const;
+    float EnemyTacticsBoost(ObjectID actor);
+    void FreezeSurvivalEnemy(ObjectID actor, bool allow_weapons);
+    bool IsDifficultyEnemy(ObjectID id);
+    void CompetitiveScalingBoundary(bool death, ObjectID avatar = static_cast<ObjectID>(-1));
+    void CaptureEnemyDifficulty(bool new_match = false);
+    void ChallengeSceneChanged();
+    void BeginChallengeCampaignLoop();
+    float WornArmorRating(ObjectID avatar) const;
+    std::array<int, 9> WornArmorCoverage(ObjectID avatar) const;
+    Json::Value ProgressionEncounterScope(ObjectID viewer) const;
+    std::shared_ptr<ProgressionEquipmentState> progression_equipment;
+    void ApplyProgressionEquipment(SceneGraph* graph);
+    void RefreshProgressionLoadouts(bool arena_round);
+    int PendingWeaponLoadout(MovementObject& holder) const;
+    void RestoredWeaponLoadout(MovementObject& holder, int pending);
+    void TrackRestoredPurchase(PlayerID owner, ItemObject& item);
+    void ProgressionWeaponChanged(PlayerID recipient, int socket);
+    void RecallPurchasedWeapons();
+    bool CanProgressionRestoreHealth(PlayerID player) const;
+    bool ProgressionRestoreHealth(PlayerID player, float fraction);
+    void ReceiveHealthRestore(CommonObjectID character, bool phase, float fraction);
+    void UpdateModeChallenge(SceneGraph* graph);
+    bool DifficultyScalingEnabled() const;
+    float ModeChallengeGeneralPressure() const;
+    float ModeChallengePressure() const;
+    // Cached read-only presentation data; no gameplay state is changed.
+    std::string DifficultyHUDSnapshot();
+    void DescribeChallengeHUD(Json::Value& result) const;
+    std::shared_ptr<DifficultyHUDState> difficulty_hud_state;
+    ObjectID ChallengeReferenceAvatar() const;
+    void ChallengeEncounterBegin(const std::string& key);
+    void ChallengeEncounterWin(const std::string& key);
+    void ChallengeEncounterWipe(const std::string& key);
+    void ChallengeCompletion(const std::string& key);
+    bool CampaignCharacterOnMainTeam(ObjectID avatar);
+    std::string CampaignWaitingText();
+    bool CampaignEncounterDefeated(ObjectID hotspot, int goal) const;
+    void ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions = -1, float base = -1, uint8_t throw_ranks = 0);
+    int AuthoredArmorRegions(ObjectID actor) const;
     bool CoopCampaign();                            // the level belongs to a linear (story) campaign
     vector<ObjectID> PlayerAvatarIDs();             // every player's character here
-    void CoopUpdate(SceneGraph* sg);                // host: everyone down for 5 s -> reset
+    void CoopUpdate(SceneGraph* sg);                // host: all main-team humans down for 5s -> checkpoint restart
+    int CoopRosterSize() const;                     // admitted humans/bots with actors, on any team
+    bool RequestCoopCheckpointRestart(ObjectID avatar = -1);  // a down local human requests an all-human-wipe retry
+    bool CanCoopCheckpointRestart(PeerID peer, ObjectID avatar);
+    ObjectID coop_restart_avatar = -1;
+    PeerID coop_restart_peer = 0;
+    void CoopResetRegroup(SceneGraph* sg);           // after authored checkpoint restoration, including living bots
+    bool coop_regroup_pending = false;
+    bool coop_regroup_ready = false;
+    ObjectID coop_regroup_anchor = -1;
+    std::set<ObjectID> coop_regroup_waiting;
+    double coop_regroup_next_ms = 0.0;
     // host: a checkpoint was reached (by that character, if one did). The
-    // downed get up beside them at once, before the next goal's steps run
+    // downed humans/bots get up beside an awake human before the next goal's steps run
     // (a dialogue there would stand them up where they lie)
     void CoopCheckpoint(ObjectID by = -1);
     // Every machine, its own player's character: killed where no teammate can
     // reach the body (a fall, lava, spikes, deep water, out of the world), it
-    // gets up beside one who is up after a moment
+    // gets up beside another human who is up after a moment
     void CoopZoneRespawn(SceneGraph* sg);
     double coop_lost_since_ms = -1.0;
     ObjectID HostAvatarID() const;                  // the host's player's character here, or -1
@@ -700,16 +813,29 @@ class Online {
     // dialogue plays; when it ends each guest stands up beside the host
     void CoopCutsceneUpdate(SceneGraph* sg);
     bool CoopCutscene() const { return coop_cutscene; }
+    bool RemoteCutsceneActive() const { return remote_cutscene_active_; }
+    bool remote_cutscene_active_ = false;
     bool coop_cutscene = false;
     vector<ObjectID> coop_hidden;
+    struct CutscenePlayerState {
+        bool visible = true;
+        bool dialogue_control = false;
+        bool hold = false;
+        vec3 position, dialogue_position;
+        float dialogue_rotation = 0.0f;
+        vector<mat4> bones;
+    };
+    std::map<ObjectID, CutscenePlayerState> coop_cutscene_players;
     // Spectating: our own character is down and another player's isn't, so the
-    // camera follows theirs (the nearest; attack picks the next, level.as)
+    // camera follows theirs (the nearest; previous/next controls cycle them)
     void CoopSpectateUpdate(SceneGraph* sg);
-    void SpectateNext() { spectate_next = true; }
+    void SpectateNext() { spectate_next = true; spectate_previous = false; }
+    void SpectatePrevious() { spectate_previous = true; spectate_next = false; }
     string SpectateName() const { return spectate_name; }  // whose we watch, "" none
     ObjectID spectate_target = -1;
     string spectate_name;
     bool spectate_next = false;
+    bool spectate_previous = false;
     vec3 spectate_center;
     float spectate_distance = 3.0f;
     // Where each player's character last stood safely (the fallback of the spot search)
@@ -719,6 +845,11 @@ class Online {
     // A client's connection to the host as it is being made (cancel closes it)
     NetConnectionID pending_connection = 0;
     bool has_pending_connection = false;
+    std::shared_ptr<HostDirectory::Lookup> direct_lookup_;
+    std::string direct_address_;
+    std::vector<std::string> direct_candidates_;
+    std::atomic<bool> direct_alternative_{false}, retry_direct_{false};
+    void UpdateDirectConnection();
     // Server browser (public games: SteamworksMatchmaking)
     void RequestPublicGames();
     string PublicGames();
@@ -726,13 +857,19 @@ class Online {
     string last_safe_level;
     void CoopReviveRequest(const string& msg);      // "ohg revive <common id> x y z [fx fz]" from the host
     void ReviveAvatar(MovementObject* mo, const vec3& pos, const vec3& facing = vec3(0.0f));
-    void PlaceAvatar(ObjectID id, const vec3& pos, const vec3& facing);  // host: up at pos, wherever it runs
+    struct SavedVitals {
+        int knocked_out = -1;
+        float temp_health = 1.0f, blood_health = 1.0f, permanent_health = 1.0f;
+    };
+    void PlaceAvatar(ObjectID id, const vec3& pos, const vec3& facing, ObjectID course_anchor = -1, const SavedVitals* vitals = nullptr);  // host: up at pos, wherever it runs
     double coop_all_down_ms = -1.0;
     struct PendingRevive {
         ObjectID id;
         vec3 pos;
         vec3 facing;
         double queued_ms;  // waits (3 s at most) while another machine still has it (a teammate's drag)
+        ObjectID course_anchor = -1;
+        SavedVitals vitals;
     };
     bool OwnPlayerCharacter(ObjectID id) const;  // our player's, whoever runs it now
     vector<PendingRevive> pending_revives;
@@ -753,9 +890,9 @@ class Online {
     // itself if it is safe): solid ground at about the same height, room to
     // stand, no drop beside it, not in deep water or a kill or fall-death volume.
     // FindSafeSpot says whether it found one; SafeSpotNear falls back to `base`
-    bool FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3* spot);
+    bool FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3* spot, ObjectID context = -1);
     vec3 SafeSpotNear(const vec3& base, const vec3& facing, int index);
-    bool GroundHazard(const vec3& ground) const;  // a point on the ground in water, a kill or a fall-death volume
+    bool GroundHazard(const vec3& ground, ObjectID context = -1) const;  // a point on the ground in water, a kill or a fall-death volume
     // Hits held until the defender shows its attacker landing them
     struct HeldHit {
         OnlineMessageRef ref;
@@ -777,11 +914,11 @@ class Online {
     // for late joiners): once the level has loaded, alone or not. (While it
     // loads the scripts of every machine make their own: Online_AnnounceObject.)
     bool SharesCreatedObjects() const { return IsHosting() && (host_started_level || !loading); }
-    void BroadcastOwnerOverride(CommonObjectID cid, PlayerID owner, bool active, float max_seconds, PeerID except, bool peers_locked);
+    void BroadcastOwnerOverride(CommonObjectID cid, PlayerID owner, bool active, float max_seconds, PeerID except, bool peers_locked, CommonObjectID choke_actor = -1);
     vector<ObjectID> GetLocalAvatarIDs() const;
     PlayerState GenerateHostPlayerState() const;
 
-    void OnConnectionChange(NetFrameworkConnectionStatusChanged* data);
+    void OnConnectionChange(NetFrameworkConnectionStatusChanged* data, bool greeted = false);
 
     void BroadcastChatMessage(const string& chat_message);
     void SendRawChatMessage(const string& raw_chat_entry);
@@ -789,7 +926,7 @@ class Online {
     void RemoveOldChatMessages(float threshold);
     const vector<ChatMessage>& GetChatMessages() const;
 
-    void AddPeer(NetFrameworkConnectionStatusChanged* data);
+    void AddPeer(NetFrameworkConnectionStatusChanged* data, bool greeted);
     Peer* GetPeerFromConnection(NetConnectionID conn_id);
     Peer* GetPeerFromID(PeerID peer_id);
 
@@ -805,6 +942,7 @@ class Online {
     void AddFreeAvatarId(uint32_t id);
     void CreateListenSocketIP(const string& localAddress);
     void ConnectByIPAddress(const string& address);
+    void CloseHostBrowser();
     void ConnectP2P(uint64_t steam_id);  // Steam: to the host of the lobby we joined
 
     bool NetFrameworkHasFriendInviteOverlay() const;
@@ -819,11 +957,180 @@ class Online {
     void ApplyPlayerInput();
 
     PlayerState GetOwnPlayerState();
+    std::vector<PlayerState> GetLocalPlayerStates() const;
+    PeerID LocalPeerID() const;
+    unsigned LocalLobbyPlayerCount() const;
+    bool HasMultipleLobbyHumans() const;
+    bool AllowsSoloCinematics() const;
+    bool BeginLobby(bool local_only = false);
+    // The offline game browser shares map and ruleset selections only.
+    bool BeginSinglePlayerSetup();
+    bool SinglePlayerSetup() const { return single_player_setup_; }
+    bool SinglePlayerRun() const { return single_player_run_; }
+    bool NetworkWorkerRunning() const { return socket_thread.joinable(); }
+    void ClearSinglePlayer();
+    void RestoreSinglePlayer(const Json::Value& save);
+    bool StartSinglePlayer(const std::string& level);
+    void PrepareSinglePlayerLevel();
+    bool EnsureLocalSession();
+    bool IsLocalOnlySession() const { return local_only_session_ && IsHosting(); }
+    bool OpenLobbyToNetwork(PlayerID actor = LobbyAuthority::InvalidPlayer);
+    ObjectID CampaignMainAvatarID() const;
+    bool LobbyWaiting() const { return lobby_waiting_; }
+    PlayerID AddLocalLobbyPlayer(const std::string& name);
+    bool HasSpaceForLobbySlot() const;
+    PlayerID AddLobbyBot(const std::string& name = "", PlayerID actor = LobbyAuthority::InvalidPlayer,
+                         BotDifficulty difficulty = BotDifficulty::Lobby);
+    std::vector<LobbySlot> GetLobbySlots() const;
+    const LobbySlot* GetLobbySlot(PlayerID id) const;
+    bool OpenLobbySlot(PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool LobbyAllowLatecomers() const { return lobby_allow_latecomers_; }
+    bool SetLobbyAllowLatecomers(bool allow, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool LobbyAutoAdmission() const { return lobby_auto_admission_; }
+    bool SetLobbyAutoAdmission(bool automatic, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool SetLobbySlotPlayer(PlayerID slot, bool player, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool SetLobbyBotDifficulty(PlayerID slot, int choice, PlayerID actor);
+    bool SetLobbyAIStyle(PlayerID slot, int choice, PlayerID actor);
+    int LobbyAIStyle() const { return int(lobby_ai_style_); }
+    bool LobbyBotUsesPvP(PlayerID slot) const;
+    float LobbyBotBaseDifficulty(PlayerID slot) const;
+    bool SwapLobbySlots(PlayerID first, PlayerID second, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    Json::Value SaveLobbySlots() const;
+    bool ValidateLobbySlots(const Json::Value& saved) const;
+    bool RestoreLobbySlots(const Json::Value& saved);
+    ObjectID CreateLobbyBot(PlayerID id);
+    void AssignLobbyBots();
+    PlayerID LobbyPlayerIDForLocalIndex(unsigned index) const;
+    PlayerID LocalLobbyLeaderPlayerID() const;
+    bool CanDriveLobbyMenu(int local_index) const;
+    void ResetLocalPartyForRole();
+    PlayerID LobbyHostPlayerID() const { return lobby_authority_.host; }
+    bool IsLobbyHost(PlayerID id) const;
+    bool IsLobbyLeader(PlayerID id) const;
+    void RefreshLobbyAuthorities();
+    std::string ExportLobbyForMigration() const;
+    bool RestoreLobbyForMigration(const std::string& payload, PeerID origin_local_peer, PlayerID target_host);
+    bool RestoreMigratedPeer(PeerID new_peer, PeerID old_peer);
+    bool BeginLobbyHostMigration(PlayerID target, PlayerID actor);
+    bool HandleLobbyMigrationControl(PeerID from, const std::string& payload);
+    void UpdateLobbyHostMigration();
+    bool AdmitMigratingPeer(PeerID new_peer, const std::string& token, PeerID old_peer);
+    void ConfigureClientMigrationHandshake(const std::string& token, PeerID origin_peer);
+    std::string MigrationJoinToken() const;
+    unsigned MigrationOriginPeer() const;
+    std::string LobbyMigrationStatus() const;
+    bool LobbyMigrationBusy() const;
+    void OnLobbySessionStopping();
+    bool CanPromoteLobbyHost(PlayerID target, PlayerID actor = LobbyAuthority::InvalidPlayer) const;
+    bool PromoteLobbyHost(PlayerID target, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool CanPromoteLobbyLeader(PlayerID target, PlayerID actor = LobbyAuthority::InvalidPlayer) const;
+    bool PromoteLobbyLeader(PlayerID target, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool RenameLobbyPlayer(PlayerID id, const std::string& name, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool CanRenameLobbyPlayer(PlayerID id, PlayerID actor = LobbyAuthority::InvalidPlayer) const;
+    bool CanSetLobbyTeam(PlayerID id, PlayerID actor = LobbyAuthority::InvalidPlayer) const;
+    bool SetLobbyTeam(PlayerID id, int team, PlayerID actor = LobbyAuthority::InvalidPlayer, bool next_life = false);
+    bool CommitRespawnTeam(PlayerID id);
+    void UpdateRespawnTeams(SceneGraph* graph);
+    bool SetLobbyScreen(PlayerID id, int screen, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool CanRemoveLobbyPlayer(PlayerID id, PlayerID actor = LobbyAuthority::InvalidPlayer) const;
+    bool RemoveLobbyPlayer(PlayerID id, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool EndLobbyGame(PlayerID actor = LobbyAuthority::InvalidPlayer);
+    void ApplyLobbyAppearances(SceneGraph* scenegraph);
+    static vec3 LobbyTeamColor(int team);
+    bool SetLobbySelection(const std::string& mode, const std::string& campaign, const std::string& map, bool build, PlayerID actor = LobbyAuthority::InvalidPlayer, int layout = 0);
+    bool SetLobbyHonourMode(bool enabled, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool LobbyHonourMode() const { return (IsActive() || SinglePlayerSetup() || SinglePlayerRun()) && lobby_honour_mode_; }
+    bool SetLobbyAllowAllPause(bool allow, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool SetCampaignMatchSetting(const std::string& key, const std::string& value, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool SetLobbyForceTeams(bool force, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool SetLobbyHostControlsTeams(bool controls, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool LobbyHostControlsTeams() const { return lobby_host_controls_teams_; }
+    bool LobbyForceTeams() const { return lobby_force_teams_; }
+    // Campaign affiliation is anchored to the persistent story player.
+    std::shared_ptr<CampaignFactionState> campaign_faction_state;
+    int CampaignMainLobbyTeam() const;
+    uint32_t CampaignFactionAnchorPlayer() const;
+    bool CampaignPlayerOnMainTeam(PlayerID player) const;
+    void RefreshCampaignFactions(const std::string& authored_main_tags = "", bool authored_tags_known = false);
+    void ResetCampaignFactions();
+    std::string CampaignTeamTags(int lobby_team) const;
+    std::string CampaignFactionMainTags() const;
+    std::vector<std::string> CampaignEnemyFactionProfiles() const;
+    std::string CampaignFactionPrefix() const;
+    std::string CampaignTeamAffiliation(int lobby_team) const;
+    void ReceiveCampaignFactions(const std::string& level, const std::string& main_tags,
+                                 const std::vector<std::string>& profiles, const std::string& prefix, int main_team, uint32_t anchor_player);
+    bool UsesLobbyTeams() const;
+    int AssignedModeTeam(ObjectID avatar) const;
+    bool AssignModeTeams(const std::vector<std::pair<ObjectID, int>>& assignments);
+    void ApplyAssignedTeam(ObjectID avatar);
+    bool RequestPause(unsigned local_index, bool paused, bool from_menu = false);
+    void ReleaseMenuPause(PlayerID player);
+    bool LobbyAllowAllPause() const { return lobby_allow_all_pause_; }
+    const std::string& LobbyMode() const { return lobby_mode_; }
+    int LobbySaveSlot() const;
+    bool IsFreeForAll() const;
+    bool IsDeathmatch() const { return lobby_mode_ == "deathmatch" || lobby_mode_ == "team_deathmatch"; }
+    bool IsCTF() const { return lobby_mode_ == "ctf"; }
+    bool IsCompetitive() const;
+    bool IsSurvivalMode() const { return lobby_mode_ == "survival"; }
+    const std::string& LobbyCampaign() const { return lobby_campaign_; }
+    enum MapLayout { Original, Bare, PvP, PvPWeapons };
+    MapLayout LobbyLayout() const { return lobby_layout_; }
+    const std::string& LobbyMap() const { return lobby_map_; }
+    bool LobbyBuild() const { return lobby_build_; }
+    bool StartLobbyGame(const std::string& level = "", const std::string& campaign = "", bool build = false, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    void ReceiveLobbyControl(PeerID from, const std::string& payload);
+    void BroadcastLobby();
+    bool EditLobbyProfile(PlayerID id, PlayerID actor, const std::string& op, const std::string& key, const std::string& value);
+    bool EstablishPeerPlayers(PeerID peer, const std::vector<std::string>& names, const std::vector<int>& screens = {});
+    void AssignPeerAvatars(PeerID peer);
+    std::vector<std::string> LocalLobbyNames() const;
+    std::vector<int> LocalLobbyScreens() const;
 
     // Host and Client use, used to convert a PlayerInput binding name to a shared integer representation.
     uint8_t GetBindID(string bind_name);
 
    private:
+    struct LocalLobbyProfile { std::string name; int screen = 1; };
+    std::vector<LocalLobbyProfile> local_lobby_profiles_;
+    bool lobby_waiting_ = false;
+    bool single_player_setup_ = false;
+    bool single_player_run_ = false;
+    void StartNetworkWorker();
+    bool local_only_session_ = false;
+    PlayerID campaign_main_player_id_ = LobbyAuthority::InvalidPlayer;
+    ObjectID campaign_main_avatar_id_ = static_cast<ObjectID>(-1);
+    bool lobby_start_pending_ = false;
+    bool lobby_allow_all_pause_ = false;
+    BotAIStyle lobby_ai_style_ = BotAIStyle::Mode;
+    bool lobby_honour_mode_ = false;
+    bool lobby_force_teams_ = false;
+    bool lobby_host_controls_teams_ = true;
+    std::atomic<bool> lobby_migration_transport_lost_{false};
+    LobbyAuthority::State lobby_authority_;
+    std::map<PlayerID, PlayerState> migration_saved_players_;
+    LobbyAuthority::State migration_saved_authority_;
+    std::unordered_map<CommonObjectID, int> mode_teams_;
+    bool lobby_build_ = false;
+    std::string lobby_mode_, lobby_campaign_, lobby_map_;
+    MapLayout lobby_layout_ = Original;
+    int remote_lobby_save_slot_ = -1;
+    PlayerID next_local_player_id_ = 256;
+    std::map<PlayerID, LobbySlot> lobby_slots_;
+    bool lobby_auto_admission_ = true, lobby_allow_latecomers_ = true;
+    void SyncLobbySlotDefinitions();
+    bool StageLobbySlots(const Json::Value& saved, std::map<PlayerID, LobbySlot>& slots,
+                         std::map<PlayerID, PlayerState>& players, LobbyAuthority::State& authority, PlayerID& next) const;
+    std::string LobbyPayload() const;
+    void SubmitLobbyRequest(const std::string& payload);
+    void PrepareReturnToLobby();
+    void RemoveLocalLobbyProfile(unsigned index);
+    std::vector<LobbyAuthority::Seat> LobbySeats(bool include_bots = false) const;
+    PlayerID ResolveLobbyActor(PlayerID actor) const;
+    void ApplyManualTeam(PlayerID id);
+    void RetireSlotBot(PlayerID id);
+    void ApplyLocalLobbyScreens();
     // Explicitally disable copy constructors and assignment to prevent misuse.
     Online(const Online&) = delete;
     Online& operator=(const Online&) = delete;
@@ -845,13 +1152,14 @@ class Online {
     void SendMessageObjects();
     void HandleConnectionsToBeClosed();
 
-    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush);
+    void SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane = 0);
 
     struct DelayedSend {
         NetConnectionID conn_id;
         std::vector<char> data;
         bool reliable;
         double release_ms;
+        int lane;
     };
     std::deque<DelayedSend> net_sim_queue;  // network thread only
     void FlushDelayedSends();

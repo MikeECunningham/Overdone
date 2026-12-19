@@ -71,9 +71,12 @@ if (-not $WriteDir -and -not (Test-Path $wd) -and (Test-Path $old_wd)) {
 $mods = Join-Path $wd "Data\Mods"
 New-Item -ItemType Directory -Force $mods | Out-Null
 $mod = Join-Path $mods "overhaul"
-if (Test-Path $mod) { Remove-Item $mod -Recurse -Force }
-Copy-Item (Join-Path $here "mod\overhaul") $mod -Recurse
-$version = ([xml](Get-Content (Join-Path $mod "mod.xml"))).Mod.Version
+# A previous installation may contain local maps, skins or script edits.
+if (-not (Test-Path $mod)) {
+    Copy-Item (Join-Path $here "mod\overhaul") $mod -Recurse
+} else {
+    Write-Host "  kept your existing Overhaul installation in $mod"
+}
 
 # Terrain maps earlier versions generated broken (striped normal maps: dark bands
 # over the ground); the game's own are used now, or they're made again correctly
@@ -100,8 +103,20 @@ $stock_mods = @(
     @("com-wolfire-arena", "0.0.1"), @("com-wolfire-drika", "1.0.0"), @("com-wolfire-lugaru-campaign", "1.0.0"),
     @("com-wolfire-machine-translations", "0.0.1"), @("com-wolfire-overgrowth-campaign", "1.0.0"),
     @("com-wolfire-overgrowth-core", "1.0.0"), @("com-wolfire-sandbox-levels", "0.0.1"),
-    @("com-wolfire-timbles-therium", "rc"), @("com-wolfire-versus", "0.0.1"), @("crxhvrd-overhaul", $version))
+    @("com-wolfire-timbles-therium", "rc"), @("com-wolfire-versus", "0.0.1"))
 $rows = @($stock_mods | ForEach-Object { "    <ModInstance id=""$($_[0])"" activated=""true"" modsource=""local"" version=""$($_[1])"" />" })
+
+# Preserve the player's choices for optional packaged and other local mods.
+# Newly shipped packages get their manifest defaults on their first discovery.
+$modconfig = Join-Path $wd "modconfig.xml"
+if (Test-Path $modconfig) {
+    $stock_ids = @($stock_mods | ForEach-Object { $_[0] })
+    foreach ($line in Get-Content $modconfig) {
+        if ($line -match '<ModInstance ' -and $line -match 'modsource="local"' -and $line -match 'id="([^"]+)"' -and $Matches[1] -notin $stock_ids) {
+            $rows += $line
+        }
+    }
+}
 
 # Steam Workshop mods: a mod the config doesn't list is switched on when the game
 # first sees it, so without these rows every subscription the player has would be
@@ -135,9 +150,8 @@ if (Test-Path $workshop_dir) {
 }
 $rows += @($workshop.Keys | Sort-Object | ForEach-Object { $workshop[$_] })
 $on = @($workshop.Values | Where-Object { $_ -match 'activated="true"' }).Count
-$modconfig = Join-Path $wd "modconfig.xml"
 [IO.File]::WriteAllText($modconfig, "<?xml version=""2.0"" ?>`n<ActiveMods>`n$($rows -join "`n")`n</ActiveMods>`n", (New-Object Text.UTF8Encoding $false))
-Write-Host "  Overgrowth Online $version installed, the Overhaul mod enabled ($wd)"
+Write-Host "  Overdone installed. Manage optional Overhaul scripts in Mods ($wd)"
 if ($workshop.Count -gt 0) {
     Write-Host "  $($workshop.Count) Workshop mods carried over as in your normal game ($on on). Online, everyone needs the same mods on."
 }

@@ -150,6 +150,14 @@ array<GUIElement@> gui_elements;
 array<GUIElement@> category_elements;
 array<BackgroundObject@> bgobjects;
 array<PopupData@> popup_queue;
+bool dismiss_popup = false;
+
+void FinishPopupClick() {
+    if(dismiss_popup) {
+        dismiss_popup = false;
+        RemovePopup();
+    }
+}
 
 class GUIElement{
     IMContainer@ container;
@@ -166,7 +174,9 @@ class GUIElement{
     void ToggleElement(){};
     void EnableElement(){};
     void DisableElement(){};
-    void CloseOptionMenu(){};
+    void CloseOptionMenu(){ if(element_open) { DisableElement(); element_open = false; } };
+    bool HasTextDraft(){ return false; };
+    void DiscardValue(){ PutCurrentValue(); };
     void SwitchOption(string value){};
     void SwitchOption(uint32 value){};
     void PutCurrentValue(){};
@@ -427,6 +437,8 @@ class Checkbox : GUIElement{
         ToggleElement();
         if(config_name.length() != 0) {
             SetConfigValueBool(config_name, option_state);
+            // Native settings tracking applies graphics once only when a
+            // graphics value changed. Controls/audio stay on their own paths.
             ReloadStaticValues();
             RefreshAllOptions();
         }
@@ -642,7 +654,6 @@ class DropdownMenu : GUIElement{
             choice.addMouseOverBehavior(text_color_mouse_over, "");
             choice.setClip(false);
             choice_holder.setElement(choice_extra);
-            choices_divider.append(choice_holder);
             choice_holder.setSizeX(restore_container.getSizeX());
             choice_holder.setSizeY(restore_container.getSizeY());
             
@@ -658,7 +669,17 @@ class DropdownMenu : GUIElement{
             AddControllerItem(choice_extra, onclick);
 
             if(i == uint(configuration.GetCurrentOptionIndex())){
-                current_index = i;
+                current_index = int(sub_controller_items.length()) - 1;
+            }
+
+            IMDivider@ extra = configuration.conf.OptionControl(i);
+            if (extra is null) choices_divider.append(choice_holder);
+            else {
+                IMDivider row(DOHorizontal);
+                row.append(choice_holder);
+                row.append(extra);
+                choices_divider.setSizeX(restore_container.getSizeX() + extra.getSizeX());
+                choices_divider.append(row);
             }
 
             choice.updateEngineTextObject();
@@ -708,6 +729,7 @@ class ResolutionDropdownMenu : DropdownMenu{
 }
 
 class DropdownConfigurationBaseClass{
+    IMDivider@ OptionControl(uint index) { return null; }
     string config_name;
     string display_name;
     array<string> config_names;
@@ -718,6 +740,19 @@ class DropdownConfigurationBaseClass{
     }
     void SetCurrentValue(IMText@ label){}
     void SetConfigValue(string value){}
+}
+class DifficultyModeConfiguration : DropdownConfigurationBaseClass {
+    DifficultyModeConfiguration() {
+        config_name = "difficulty_scaling";
+        @display_values = array<string>();
+        display_values.insertLast("Traditional");
+        display_values.insertLast("Scaling");
+    }
+    void SetCurrentValue(IMText@ label) {
+        current_option_index = GetConfigValueBool(config_name) ? 1 : 0;
+        label.setText(display_values[current_option_index]);
+    }
+    void SetConfigValue(string value) { SetConfigValueBool(config_name, value == "Scaling"); }
 }
 class DropdownConfigurationStringArray : DropdownConfigurationBaseClass{
     array<string>@ config_values;
@@ -859,6 +894,9 @@ class DropdownConfigurationMultival : DropdownConfigurationBaseClass{
 
 class DropdownConfiguration{
     DropdownConfigurationBaseClass@ conf;
+    DropdownConfiguration(DropdownConfigurationBaseClass@ configuration){
+        @conf = @configuration;
+    }
     
     DropdownConfiguration(array<string> config_values, array<string> display_values, string config_name){
         @conf = DropdownConfigurationStringArray(config_values, display_values);
@@ -932,10 +970,7 @@ void ResetAllKeyBindings(){
 
 void CloseAllOptionMenus(){
     for(uint i = 0; i < gui_elements.size(); i++){
-        if(gui_elements[i].element_open){
-            gui_elements[i].DisableElement();
-            gui_elements[i].element_open = false;
-        }
+        gui_elements[i].CloseOptionMenu();
     }
 }
 
@@ -1176,7 +1211,7 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
         level_container.addFloatingElement(text_holder_holder, "title_text", vec2(middle_x - (text_holder.getSizeX() / 2.0f), level_container.getSizeY() - text_holder.getSizeY()), 4);
 
         if( level.disabled == false ) {
-            uint star_count = 3;
+            uint star_count = GetConfigValueOptions("difficulty_preset").length();
             uint highest_star_index = level.highest_diff;
 
             if( show_stars && level.hide_stars == false ) {
@@ -1208,7 +1243,7 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
                         if( i == 1 ) {
                             used_image = head_faded;
                         }
-                        if( i == 2 ) {
+                        if( i >= 2 ) {
                             used_image = skull_faded;
                         }
 
@@ -1217,14 +1252,15 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
                             if( i == 1 ) {
                                 used_image = head_filled;
                             }
-                            if( i == 2 ) {
+                            if( i >= 2 ) {
                                 used_image = skull_filled;
                             }
                         }
                         IMImage level_star( used_image );
+                        if(i == 3) level_star.setColor(HexColor("#A765D9"));
 
                         if( fade_stars ) {
-                            level_star.setColor(vec4(1.0f,1.0f,1.0f,0.5f));
+                            level_star.setColor(i == 3 ? vec4(0.65f,0.40f,0.85f,0.5f) : vec4(1.0f,1.0f,1.0f,0.5f));
                             level_star.addMouseOverBehavior(mouseover_pulse_full, "");
                         }
                         if(kAnimateMenu){
@@ -1276,11 +1312,12 @@ void CreateMenuItem(IMDivider@ row, LevelInfo@ level, bool unlocked, bool last_p
                 if( level.highest_diff == 2 ) {
                     used_image = head_filled;
                 }
-                if( level.highest_diff == 3 ) {
+                if( level.highest_diff >= 3 ) {
                     used_image = skull_filled;
                 }
 
                 IMImage level_number( used_image );
+                if(level.highest_diff >= 4) level_number.setColor(HexColor("#A765D9"));
 
                 float number_width = level_item_width / 10.0f;
 
@@ -1587,7 +1624,7 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
         float width = 580.0f;
         string difficulty = GetConfigValueString("difficulty_preset");
         AddButton("Change Difficulty", right_panel, "null", button_background_diamond, animated, width, 40.0f, move_button_background, IMMessage("change_difficulty"), 30.0f);
-        uint star_count = 3;
+        uint star_count = GetConfigValueOptions("difficulty_preset").length();
         uint highest_star_index = GetCurrentDifficulty()-1;
 
         float star_width = 70.0f;
@@ -1617,7 +1654,7 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
                 if( i == 1 ) {
                     used_image = head_faded;
                 }
-                if( i == 2 ) {
+                if( i >= 2 ) {
                     used_image = skull_faded;
                 }
                 if( int(i) < GetCurrentDifficulty() ) {
@@ -1625,11 +1662,12 @@ void AddBackButton(bool change_diff = false, bool single_star = false, string cr
                     if( i == 1 ) {
                         used_image = head_filled;
                     }
-                    if( i == 2 ) {
+                    if( i >= 2 ) {
                         used_image = skull_filled;
                     }
                 }
                 IMImage level_star( used_image );
+                if(i == 3) level_star.setColor(HexColor("#A765D9"));
                 if(kAnimateMenu){
                     level_star.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
                 }
@@ -1885,8 +1923,9 @@ void AddTextboxNumeric(IMDivider@ parent, string textbox_name, string config_val
     
     IMText text("0", button_font_small);
 
-    IMContainer text_container(textbox_width, textbox_height);
+    IMContainer text_container("numeric_" + config_value, textbox_width, textbox_height);
     text_container.addLeftMouseClickBehavior(IMFixedMessageOnClick("enable_element", textbox_name), "");
+    AddControllerItem(text_container, IMMessage("enable_element", textbox_name));
 
     IMDivider text_divider(DOHorizontal);
     text_divider.setAlignment(CACenter, CACenter);
@@ -1898,8 +1937,10 @@ void AddTextboxNumeric(IMDivider@ parent, string textbox_name, string config_val
     parent.append(text_container);
 
     TextboxNumeric textbox(textbox_name, config_value, min_value, max_value);
+    @textbox.container = text_container;
     textbox.SetText(@text);
     textbox.PutCurrentValue();
+    RestoreNumericTextDraft(textbox);
 
     gui_elements.insertLast(@textbox);
 }
@@ -1994,7 +2035,7 @@ void AddKeyRebind(string text, IMDivider@ parent, string binding_category, strin
     IMText title(text, button_font_small);
     left_divider.append(title);
     
-    IMContainer rebind_holder(button_width, button_height + vertical_trailing_space);
+    IMContainer rebind_holder("rebind_" + binding_category + "_" + binding, button_width, button_height + vertical_trailing_space);
     rebind_holder.setAlignment(CACenter, CACenter);
     IMMessage rebind_message("rebind_activate", gui_elements.size());
     rebind_holder.addLeftMouseClickBehavior( IMFixedMessageOnClick(rebind_message), "");
@@ -2332,7 +2373,7 @@ class PopupData {
         float width = 100000; // We set the width really high to encapsulate the entire screen
 
         IMImage background(black_background);
-        background.setSize(vec2(width, 200 + CalculateLineCount(body) * 48));
+        background.setSize(vec2(width, 420 + CalculateLineCount(body) * 60));
 
         IMDivider left_panel("left_panel", DOVertical);
         left_panel.setAlignment(CALeft, CACenter);
@@ -2355,7 +2396,7 @@ class PopupData {
         // Add back button
         float button_trailing_space = 130.0f;
         float button_width = 400.0f;
-        AddFunctionButton("Ok!", buttons_holder, IMFuncOnClick(function() { RemovePopup(); }), "null", button_background_diamond, true, button_width, button_trailing_space, move_button_background, 30.0f, 60.0f, false, 15001);
+        AddFunctionButton("Ok!", buttons_holder, IMFuncOnClick(function() { dismiss_popup = true; }), "null", button_background_diamond, true, button_width, button_trailing_space, move_button_background, 30.0f, 60.0f, false, 15001);
 
         // Attach everything to main div
         IMContainer container("main");
@@ -2374,6 +2415,7 @@ class PopupData {
         for(uint i = 0; i < words.size(); i++) {
             if(words[i] == "\n" || line_chars + words[i].length() > max_chars_per_line) {
                 num_lines++;
+                line_chars = 0;
             }
 
             if(words[i] != "\n") {
@@ -2387,7 +2429,7 @@ class PopupData {
     /// TODO IMText doesn't fully support new lines. Preferably, we should add support for it through C++.
     /// We create a seperate method to generate a textblock with linebreaks instead
     IMContainer@ CreateTextBlock(string text, int max_chars_per_line = 45) {
-        IMContainer body_container(500, 0);
+        IMContainer body_container(1500, CalculateLineCount(text, max_chars_per_line) * 60.0f);
         body_container.setAlignment(CACenter, CACenter);
 
         IMDivider body_div("body_div", DOVertical);
@@ -2453,7 +2495,10 @@ bool TryQueueNextPopup() {
 
         // Create and attach the dequeued popup
         IMContainer@ popup_container = popup_data.CreatePopup();
-        imGUI.getMain().getContents().setPauseBehaviors(true);
+        IMElement@ contents = imGUI.getMain().getContents();
+        if(contents !is null) {
+            contents.setPauseBehaviors(true);
+        }
         imGUI.getMain().addFloatingElement(popup_container, "ingame_popup", vec2(UNDEFINEDSIZE, UNDEFINEDSIZE));
         return true;
     }
@@ -2461,10 +2506,12 @@ bool TryQueueNextPopup() {
 }
 
 void RemovePopup() {
-    imGUI.getMain().getContents().setPauseBehaviors(false);
-    if(!TryQueueNextPopup()) {
-        imGUI.getMain().removeElement("ingame_popup");
+    IMElement@ contents = imGUI.getMain().getContents();
+    if(contents !is null) {
+        contents.setPauseBehaviors(false);
     }
+    imGUI.getMain().removeElement("ingame_popup");
+    TryQueueNextPopup();
 }
 
 void AddNextPageArrow(IMDivider@ parent, int direction){
@@ -2785,6 +2832,23 @@ string ToLowerCase(string input){
     return output;
 }
 
+// SDL's keypad digits have different keycodes from their printable characters.
+uint32 TextEntryKeycode(uint32 keycode) {
+    if(keycode == uint32(SDLNumeric::KP_0)) return uint32(SDLNumeric::K_0);
+    if(keycode >= uint32(SDLNumeric::KP_1) && keycode <= uint32(SDLNumeric::KP_9)) {
+        return uint32(SDLNumeric::K_1) + (keycode - uint32(SDLNumeric::KP_1));
+    }
+    return keycode;
+}
+
+// Start with the oldest unconsumed key when multiple keys arrived in one frame.
+// SDL's sequence is a 16-bit counter and can wrap during a long session.
+uint NextTextEntryIndex(const array<KeyboardPress> &in inputs, int last_sequence) {
+    if(inputs.length() == 0) return 0;
+    uint pending = uint16(inputs[inputs.length() - 1].s_id - uint16(last_sequence));
+    return pending >= inputs.length() ? 0 : inputs.length() - pending;
+}
+
 class Search {
     bool active = false;
     bool pressed_return = false;
@@ -2838,20 +2902,20 @@ class Search {
     }
     void Update(){
         if(active){
-            if(GetInputPressed(0, "menu_left")){
+            if(GetInputPressed(controller_player, "menu_left")){
                 if((cursor_offset) < int(query.length())){
                     cursor_offset++;
                     SetCurrentSearchQuery();
                 }
             }
-            else if(GetInputPressed(0, "menu_right")){
+            else if(GetInputPressed(controller_player, "menu_right")){
                 if(cursor_offset > 0){
                     cursor_offset--;
                     SetCurrentSearchQuery();
                 }
             }
             if(long_press_timer > long_press_threshold){
-                if(GetInputDown(0, "backspace")){
+                if(GetInputDown(controller_player, "backspace")){
                     long_press_input_timer += time_step;
                     if(long_press_input_timer > long_press_interval){
                         long_press_input_timer = 0.0f;
@@ -2867,7 +2931,7 @@ class Search {
                             return;
                         }
                     }
-                }else if(GetInputDown(0, "delete")){
+                }else if(GetInputDown(controller_player, "delete")){
                     long_press_input_timer += time_step;
                     if(long_press_input_timer > long_press_interval){
                         long_press_input_timer = 0.0f;
@@ -2879,7 +2943,7 @@ class Search {
                         }
                         return;
                     }
-                }else if(GetInputDown(0, "menu_left")){
+                }else if(GetInputDown(controller_player, "menu_left")){
                     long_press_input_timer += time_step;
                     if(long_press_input_timer > long_press_interval){
                         long_press_input_timer = 0.0f;
@@ -2889,7 +2953,7 @@ class Search {
                         }
                     }
                     return;
-                }else if(GetInputDown(0, "menu_right")){
+                }else if(GetInputDown(controller_player, "menu_right")){
                     long_press_input_timer += time_step;
                     if(long_press_input_timer > long_press_interval){
                         long_press_input_timer = 0.0f;
@@ -2902,11 +2966,11 @@ class Search {
                 }else{
                     long_press_input_timer = 0.0f;
                 }
-                if(!GetInputDown(0, "delete") && !GetInputDown(0, "backspace") && !GetInputDown(0, "menu_left") && !GetInputDown(0, "menu_right")){
+                if(!GetInputDown(controller_player, "delete") && !GetInputDown(controller_player, "backspace") && !GetInputDown(controller_player, "menu_left") && !GetInputDown(controller_player, "menu_right")){
                     long_press_timer = 0.0f;
                 }
             }else{
-                if(GetInputDown(0, "delete") || GetInputDown(0, "backspace") || GetInputDown(0, "menu_left") || GetInputDown(0, "menu_right")){
+                if(GetInputDown(controller_player, "delete") || GetInputDown(controller_player, "backspace") || GetInputDown(controller_player, "menu_left") || GetInputDown(controller_player, "menu_right")){
                     long_press_timer += time_step;
                 }else{
                     long_press_timer = 0.0f;
@@ -2915,10 +2979,10 @@ class Search {
             
             array<KeyboardPress> inputs = GetRawKeyboardInputs();
             if(inputs.size() > 0){
-                uint16 possible_new_input = inputs[inputs.size()-1].s_id;
-                if(possible_new_input != uint16(initial_sequence_id)){
-                    uint32 keycode = inputs[inputs.size()-1].keycode;
-                    initial_sequence_id = inputs[inputs.size()-1].s_id;
+                uint next = NextTextEntryIndex(inputs, initial_sequence_id);
+                if(next < inputs.length()){
+                    uint32 keycode = TextEntryKeycode(inputs[next].keycode);
+                    initial_sequence_id = inputs[next].s_id;
                     //Print("new input = "+ keycode + "\n");
                     
                     array<int> ignore_keycodes = {27};
@@ -3117,9 +3181,9 @@ class TextBox {
     void Update() {
         if(active) {
             // Get immediate arrow key inputs based on key configurations
-            if(GetInputPressed(0, "menu_left")) {
+            if(GetInputPressed(controller_player, "menu_left")) {
                 InputArrowLeft();
-            } else if(GetInputPressed(0, "menu_right")) {
+            } else if(GetInputPressed(controller_player, "menu_right")) {
                 InputArrowRight();
             }
 
@@ -3210,7 +3274,7 @@ class TextBox {
         long_press_cooldown -= time_step;
 
         // Reset cooldown if no button was held
-        if(!(GetInputDown(0, "delete") || GetInputDown(0, "backspace") || GetInputDown(0, "menu_left") || GetInputDown(0, "menu_right"))){
+        if(!(GetInputDown(controller_player, "delete") || GetInputDown(controller_player, "backspace") || GetInputDown(controller_player, "menu_left") || GetInputDown(controller_player, "menu_right"))){
             long_press_cooldown = long_press_threshold;
         }
 
@@ -3220,13 +3284,13 @@ class TextBox {
             long_press_interval = long_press_interval;
             
             // Perform action
-            if(GetInputDown(0, "backspace")) {
+            if(GetInputDown(controller_player, "backspace")) {
                 InputBackspace();
-            } else if(GetInputDown(0, "delete")) {
+            } else if(GetInputDown(controller_player, "delete")) {
                 InputDelete();
-            } else if(GetInputDown(0, "menu_left")) {
+            } else if(GetInputDown(controller_player, "menu_left")) {
                 InputArrowLeft();
-            } else if(GetInputDown(0, "menu_right")) {
+            } else if(GetInputDown(controller_player, "menu_right")) {
                 InputArrowRight();
             }
         }
@@ -3239,11 +3303,11 @@ class TextBox {
     void UpdateRawKeyboardInputs() {
         array<KeyboardPress> inputs = GetRawKeyboardInputs();
         if(inputs.size() > 0){
-            uint16 possible_new_input = inputs[inputs.size()-1].s_id;
-            if(possible_new_input != uint16(initial_sequence_id)){
-                uint32 keycode = inputs[inputs.size()-1].keycode;
-                uint32 modifier = inputs[inputs.size()-1].mod;
-                initial_sequence_id = inputs[inputs.size()-1].s_id;
+            uint next = NextTextEntryIndex(inputs, initial_sequence_id);
+            if(next < inputs.length()){
+                uint32 keycode = TextEntryKeycode(inputs[next].keycode);
+                uint32 modifier = inputs[next].mod;
+                initial_sequence_id = inputs[next].s_id;
 
                 // Handle special keys
                 switch(keycode) {
@@ -3361,9 +3425,9 @@ void AddNoResults(IMDivider@ parent, bool fadein){
 }
 
 void UpdateKeyboardMouse(){
-    if(GetInputDown(0, "mousescrollup")){
+    if(GetInputDown(controller_player, "mousescrollup")){
         imGUI.receiveMessage(IMMessage( "shift_menu", -1));
-    } else if(GetInputDown(0, "mousescrolldown")){
+    } else if(GetInputDown(controller_player, "mousescrolldown")){
         imGUI.receiveMessage(IMMessage( "shift_menu", 1));
     }
 }
@@ -3441,7 +3505,9 @@ void AddTextInput(IMDivider@ parent, TextBox@ textbox, string on_click_message_n
 
 void UpdateMovingSlider(){
     if(active_slider != -1){
-        if(imGUI.guistate.leftMouseState == kMouseStillDown){
+        bool held = imGUI.guistate.leftMouseState == kMouseStillDown;
+        bool released = imGUI.guistate.leftMouseState == kMouseUp;
+        if(held || (checking_slider_movement && released)){
             vec2 current_mouse_pos = imGUI.guistate.mousePosition;
             checking_slider_movement = true;
             if(current_mouse_pos.x != old_mouse_pos.x){
@@ -3452,12 +3518,11 @@ void UpdateMovingSlider(){
                 gui_elements[active_slider].SlideY(int(current_mouse_pos.y - old_mouse_pos.y));
                 old_mouse_pos.y = current_mouse_pos.y;
             }
-        }else{
-            if(checking_slider_movement){
-                active_slider = -1;
-                checking_slider_movement = false;
-                imGUI.receiveMessage(IMMessage("refresh_options"));
-            }
+        }
+        if(!held && checking_slider_movement){
+            active_slider = -1;
+            checking_slider_movement = false;
+            imGUI.receiveMessage(IMMessage("refresh_options"));
         }
     }
 }
@@ -3468,6 +3533,7 @@ class TextboxNumeric : GUIElement {
     string old_query = "";
     string query = "";
     string config_value = "";
+    string original_value;
     int min_value;
     int max_value;
     float long_press_input_timer = 0.0f;
@@ -3477,6 +3543,7 @@ class TextboxNumeric : GUIElement {
     TextboxNumeric(string _name, string _config_value, int _min_value, int _max_value){
         name = _name;
         config_value = _config_value;
+        original_value = GetConfigValueString(config_value);
         min_value = _min_value;
         max_value = _max_value;
     }
@@ -3510,17 +3577,32 @@ class TextboxNumeric : GUIElement {
         @text = @_text;
     }
     void SaveValueToConfig() {
+        DisableElement();
         SetConfigValueString(config_value, query);
+        original_value = query;
         unsaved_values = false;
     }
-    void PutCurrentValue() {
-        query = GetConfigValueString(config_value);
+    // Slider hover and dropdown dismissal are not text-edit cancellation.
+    void CloseOptionMenu() {}
+    bool HasTextDraft() { return element_open || unsaved_values; }
+    void DiscardValue() {
+        element_open = false;
+        unsaved_values = false;
+        original_value = GetConfigValueString(config_value);
+        query = original_value;
+        old_query = query;
         text.setText(query);
     }
+    void PutCurrentValue() {
+        if(HasTextDraft() && original_value == GetConfigValueString(config_value)) return;
+        DiscardValue();
+    }
     void Update(){
+        // A real external edit wins over a draft of the previous value.
+        if(original_value != GetConfigValueString(config_value)) DiscardValue();
         if(element_open){
             if(long_press_timer > long_press_threshold){
-                if(GetInputDown(0, "backspace")){
+                if(GetInputDown(controller_player, "backspace")){
                     long_press_input_timer += time_step;
                     if(long_press_input_timer > long_press_interval){
                         long_press_input_timer = 0.0f;
@@ -3530,11 +3612,11 @@ class TextboxNumeric : GUIElement {
                 }else{
                     long_press_input_timer = 0.0f;
                 }
-                if(!GetInputDown(0, "backspace")){
+                if(!GetInputDown(controller_player, "backspace")){
                     long_press_timer = 0.0f;
                 }
             }else{
-                if(GetInputDown(0, "backspace")){
+                if(GetInputDown(controller_player, "backspace")){
                     long_press_timer += time_step;
                 }else{
                     long_press_timer = 0.0f;
@@ -3543,10 +3625,10 @@ class TextboxNumeric : GUIElement {
             
             array<KeyboardPress> inputs = GetRawKeyboardInputs();
             if(inputs.size() > 0){
-                uint16 possible_new_input = inputs[inputs.size()-1].s_id;
-                if(possible_new_input != uint16(initial_sequence_id)){
-                    uint32 keycode = inputs[inputs.size()-1].keycode;
-                    initial_sequence_id = inputs[inputs.size()-1].s_id;
+                uint next = NextTextEntryIndex(inputs, initial_sequence_id);
+                if(next < inputs.length()){
+                    uint32 keycode = TextEntryKeycode(inputs[next].keycode);
+                    initial_sequence_id = inputs[next].s_id;
                     
                     if(keycode == int(SDLNumeric::K_ENTER) || keycode == int(SDLNumeric::KP_ENTER)){
                         imGUI.receiveMessage( IMMessage("save_unsaved_changes") );
@@ -3569,52 +3651,10 @@ class TextboxNumeric : GUIElement {
                     else if(query.length() == 5)
                         return;
 
+                    if(keycode < uint32(SDLNumeric::K_0) || keycode > uint32(SDLNumeric::K_9)) return;
                     string new_character('0');
+                    new_character[0] = keycode;
 
-                    switch(keycode) {
-                        case SDLNumeric::K_0:
-                        case SDLNumeric::KP_0:
-                            break;
-                        case SDLNumeric::K_1:
-                        case SDLNumeric::KP_1:
-                            new_character[0] = int(SDLNumeric::K_1);
-                            break;
-                        case SDLNumeric::K_2:
-                        case SDLNumeric::KP_2:
-                            new_character[0] = int(SDLNumeric::K_2);
-                            break;
-                        case SDLNumeric::K_3:
-                        case SDLNumeric::KP_3:
-                            new_character[0] = int(SDLNumeric::K_3);
-                            break;
-                        case SDLNumeric::K_4:
-                        case SDLNumeric::KP_4:
-                            new_character[0] = int(SDLNumeric::K_4);
-                            break;
-                        case SDLNumeric::K_5:
-                        case SDLNumeric::KP_5:
-                            new_character[0] = int(SDLNumeric::K_5);
-                            break;
-                        case SDLNumeric::K_6:
-                        case SDLNumeric::KP_6:
-                            new_character[0] = int(SDLNumeric::K_6);
-                            break;
-                        case SDLNumeric::K_7:
-                        case SDLNumeric::KP_7:
-                            new_character[0] = int(SDLNumeric::K_7);
-                            break;
-                        case SDLNumeric::K_8:
-                        case SDLNumeric::KP_8:
-                            new_character[0] = int(SDLNumeric::K_8);
-                            break;
-                        case SDLNumeric::K_9:
-                        case SDLNumeric::KP_9:
-                            new_character[0] = int(SDLNumeric::K_9);
-                            break;
-                        default:
-                            return;
-                    }
-                    
                     unsaved_values = true;
                     query.insert(query.length(), new_character);
                     text.setText(query);
@@ -3626,6 +3666,7 @@ class TextboxNumeric : GUIElement {
     void Backspace() {
         if(query.length() > 0){
             query.erase(query.length() - 1, 1);
+            unsaved_values = true;
             text.setText(query);
         }
         return;
@@ -3639,6 +3680,53 @@ class TextboxNumeric : GUIElement {
             return "" + max_value;
         else
             return query;
+    }
+}
+
+class NumericTextDraft {
+    string config_value;
+    string original_value;
+    string query;
+    string old_query;
+    bool active;
+    bool unsaved;
+}
+array<NumericTextDraft> numeric_text_drafts;
+
+void CaptureNumericTextDrafts() {
+    for(uint i = 0; i < gui_elements.length(); ++i) {
+        TextboxNumeric@ field = cast<TextboxNumeric>(gui_elements[i]);
+        if(field is null) continue;
+        for(int j = int(numeric_text_drafts.length()) - 1; j >= 0; --j)
+            if(numeric_text_drafts[j].config_value == field.config_value) numeric_text_drafts.removeAt(j);
+        if(!field.HasTextDraft()) continue;
+        NumericTextDraft draft;
+        draft.config_value = field.config_value;
+        draft.original_value = field.original_value;
+        draft.query = field.query;
+        draft.old_query = field.old_query;
+        draft.active = field.element_open;
+        draft.unsaved = field.unsaved_values;
+        numeric_text_drafts.insertLast(draft);
+    }
+}
+
+void RestoreNumericTextDraft(TextboxNumeric@ field) {
+    for(int i = int(numeric_text_drafts.length()) - 1; i >= 0; --i) {
+        if(numeric_text_drafts[i].config_value != field.config_value) continue;
+        NumericTextDraft draft = numeric_text_drafts[i];
+        numeric_text_drafts.removeAt(i);
+        if(draft.original_value != GetConfigValueString(field.config_value)) return;
+        field.original_value = draft.original_value;
+        field.query = draft.query;
+        field.old_query = draft.old_query;
+        field.element_open = draft.active;
+        field.unsaved_values = draft.unsaved;
+        field.text.setText(field.query);
+        array<KeyboardPress> inputs = GetRawKeyboardInputs();
+        if(inputs.length() > 0) field.initial_sequence_id = int(inputs[inputs.length() - 1].s_id);
+        else field.initial_sequence_id = -1;
+        return;
     }
 }
 

@@ -6,15 +6,17 @@
 //                 engine runs it instead of multi_arena.as / arena_level.as
 //                 when the level is played online (Level::Initialize).
 //
-//                 The arena's rules without its AI: a match takes one of the
+//                 A match takes one of the
 //                 level's battle setups (spots, weapons, items, intro); a
 //                 weapon match is a fight to the death (one point), the others
-//                 are two points; the last one standing takes the round;
-//                 everyone for themselves. The crowd and the arena music.
+//                 are two points; the last team standing takes the round.
+//                 Battle templates supply teams, positions and equipment.
+//                 The host may instead force its manual lobby teams.
+//                 The crowd and the arena music.
 //
-//                 Bots (the host's AI fighters, config "oo_arena_bots": fill the
-//                 match up to that many fighters, 0 none; 2 if never set): a
-//                 player who joins takes a bot's place from the next round.
+//                 The host creates lobby bots. In automatic team mode this
+//                 script also fills open battle positions with temporary AI.
+//                 Humans and bots who join enter the next round together.
 //                 The randomizer (config "oo_arena_random"): every round each
 //                 fighter, players and bots, becomes a random species and look
 //                 with random gear; when it is switched off the players get
@@ -34,6 +36,7 @@
 //-----------------------------------------------------------------------------
 
 #include "threatcheck.as"
+#include "challenge_arena_events.as"
 #include "music_load.as"
 #include "multi_arena/multi_arena_music.as"
 
@@ -46,15 +49,18 @@ enum ArenaPhase {
     kIntro,      // players placed, the announcements
     kFighting,
     kRoundOver,
-    kMatchOver
+    kMatchOver,
+    kShoppingNextMatch = 6,  // saved match phases keep their numeric IDs
+    kLegacyRollingNextRound
 }
 
 ArenaPhase phase = kWaiting;
 float phase_time = 0.0f;   // the_time when the phase began
 int intro_step = 0;
 
-array<int> bots;           // the host's AI fighters
-int bot_serial = 0;
+array<int> bots;           // host-simulated fighters, including match opponents
+array<int> fill_bots;      // owned by this Arena only, never lobby seats
+int match_size = 2;
 
 // The randomizer: this round's (per roster place) character and gear
 bool random_round = false;
@@ -105,9 +111,19 @@ bool weapons_match = false;
 string intro = "";
 int round_number = 0;
 int round_winner = -1;
+array<int> round_winners;  // all members of the winning team, including fallen allies
+bool resume_challenge_round = false;
 
 array<vec3> spots;           // where players stand at a round start, in order
 array<string> spot_weapons;  // what each spot's player holds ("" nothing)
+array<int> spot_teams;       // template team for each position (0: extra marker)
+array<int> template_weights; // original team sizes, scaled to this roster
+array<int> fighter_teams;    // effective match teams; manual lobby choices stay intact
+array<int> fighter_spots;    // each fighter's matching template position/gear
+bool template_ffa = false;
+string battle_name = "";
+string last_battle_name = "";
+int setup_points = 0;
 array<string> item_paths;    // the setup's weapons on the ground
 array<vec3> item_spots;
 vec3 arena_center;
@@ -126,11 +142,15 @@ array<int> marker_types;     // character_spawn game_type, -1 none
 string shown_text = "";
 float text_visible = 0.0f;
 int text_id = -1;
+const float kTextInkTop = 256.0f - 48.0f;
+float text_ink_height = 0.0f;
 int score_id = -1;
 array<int> score_ids;        // the scoreboard: characters here
 array<int> score_points;
 int score_max = 2;
 bool score_dirty = true;
+const int kScoreLineHeight = 40;
+const int kMaxScoreRows = 8;
 
 // The crowd: each machine from what it sees
 float audience_excitement = 0.0f;
@@ -158,14 +178,14 @@ void Init(string str) {
         Object@ marker = ReadObjectFromID(marker_ids[0]);
         int id = CreateObject(level.GetPath("char_player"), true);
         Object@ obj = ReadObjectFromID(id);
-        obj.SetTranslation(marker.GetTranslation());
+        obj.SetTranslation(Online_SafeSpotNear(marker.GetTranslation(), vec3(0.0f, 0.0f, 1.0f), 0));
         vec4 r = marker.GetRotationVec4();
         obj.SetRotation(quaternion(r.x, r.y, r.z, r.a));
         obj.SetPlayer(true);
         Online_AnnounceObject(id, level.GetPath("char_player"));  // made while loading: guests get it now, before its team
         ScriptParams@ params = obj.GetScriptParams();
         params.AddIntCheckbox("No Save", true);
-        params.SetString("Teams", "player" + id);
+        params.SetString("Teams", DesiredTeamForAvatar(id));
     }
     SetPhase(kWaiting);
 }
@@ -175,22 +195,33 @@ bool HasFocus() {
 }
 
 void DrawGUI() {
-    {   // the announcement
-        HUDImage @image = hud.AddImage();
-        image.SetImageFromText(level.GetTextElement(text_id));
-        image.position.x = GetScreenWidth() / 2 - 256;
-        image.position.y = GetScreenHeight() - 500;
-        image.position.z = 4;
-        image.color = vec4(1, 1, 1, text_visible);
-    }
-
     if(score_ids.length() > 0) {  // the points
         HUDImage @image = hud.AddImage();
         image.SetImageFromText(level.GetTextElement(score_id));
-        image.position.x = 40;
-        image.position.y = GetScreenHeight() - 532;  // (bottom-left anchored: the canvas top 20 px down)
+        float top = 20.0f;
+        float left = 40.0f;
+        float height = (1 + min(int(score_ids.length()), kMaxScoreRows)) * kScoreLineHeight + 12;
+        vec2 placement = ProgressionLayoutArenaScore(left, top, 512.0f, height);
+        float scale = placement.y;
+        image.scale = vec3(scale, scale, 1.0f);
+        image.position.x = placement.x;
+        image.position.y = GetScreenHeight() - top - 512.0f * scale;
         image.position.z = 4;
         image.color = vec4(1, 1, 1, 0.9f);
+    }
+    if(text_visible > 0.0f) {
+        // Measure from the first line's top so changing scale keeps the
+        // original baseline and the position of wrapped announcements stable.
+        float original_top = 500.0f - 512.0f + kTextInkTop;
+        vec2 placement = ProgressionLayoutArenaAnnouncement(original_top, 512.0f, text_ink_height);
+        float scale = placement.y;
+        HUDImage @image = hud.AddImage();
+        image.SetImageFromText(level.GetTextElement(text_id));
+        image.scale = vec3(scale, scale, 1.0f);
+        image.position.x = (GetScreenWidth() - 512.0f * scale) / 2.0f;
+        image.position.y = GetScreenHeight() - placement.x - (512.0f - kTextInkTop) * scale;
+        image.position.z = 4;
+        image.color = vec4(1, 1, 1, text_visible);
     }
 }
 
@@ -301,18 +332,157 @@ void ReceiveMessage(string msg) {
 
 // ---- host: the match -------------------------------------------------------
 
+string ArenaSeatKey(int avatar) {
+    array<PlayerState>@ states = GetPlayerStates();
+    for(uint i = 0; i < states.length(); ++i)
+        if(states[i].avatar_id == avatar) return "seat" + states[i].id;
+    return "fill" + fill_bots.find(avatar);
+}
+
+JSONValue ArenaSavePos(vec3 position) {
+    JSONValue value(JSONarrayValue);
+    value.append(JSONValue(position.x)); value.append(JSONValue(position.y)); value.append(JSONValue(position.z));
+    return value;
+}
+
+vec3 ArenaLoadPos(JSONValue value) {
+    return vec3(value[0].asFloat(), value[1].asFloat(), value[2].asFloat());
+}
+
+// Save the selected battle itself: rerolling it on load changes points to win,
+// team assignments and starting weapons even when the score is retained.
+void PublishArenaState() {
+    if(Online_IsClient() || round_number < 1 || roster.length() == 0 ||
+       spots.length() == 0 || fighter_teams.length() != roster.length()) return;
+    JSON save;
+    JSONValue value;
+    value["version"] = JSONValue(1); value["round"] = JSONValue(round_number);
+    value["phase"] = JSONValue(int(phase)); value["max_points"] = JSONValue(max_points);
+    value["match_size"] = JSONValue(match_size); value["weapons"] = JSONValue(weapons_match);
+    value["ffa"] = JSONValue(template_ffa); value["battle"] = JSONValue(battle_name);
+    value["intro"] = JSONValue(intro);
+    value["challenge_match"] = JSONValue(challenge_arena_match_key);
+    value["challenge_round"] = JSONValue(challenge_arena_round_key);
+    value["challenge_serial"] = JSONValue(challenge_arena_round_serial);
+    value["spots"] = JSONValue(JSONarrayValue); value["weights"] = JSONValue(JSONarrayValue);
+    value["items"] = JSONValue(JSONarrayValue); value["fighters"] = JSONValue(JSONarrayValue);
+    for(uint i = 0; i < spots.length(); ++i) {
+        JSONValue row;
+        row["pos"] = ArenaSavePos(spots[i]);
+        row["weapon"] = JSONValue(i < spot_weapons.length() ? spot_weapons[i] : "");
+        row["team"] = JSONValue(i < spot_teams.length() ? spot_teams[i] : 0);
+        value["spots"].append(row);
+    }
+    for(uint i = 0; i < template_weights.length(); ++i) value["weights"].append(JSONValue(template_weights[i]));
+    for(uint i = 0; i < item_paths.length(); ++i) {
+        JSONValue row; row["path"] = JSONValue(item_paths[i]); row["pos"] = ArenaSavePos(item_spots[i]);
+        value["items"].append(row);
+    }
+    for(uint i = 0; i < roster.length(); ++i) {
+        JSONValue row;
+        row["key"] = JSONValue(ArenaSeatKey(roster[i])); row["points"] = JSONValue(points[i]);
+        row["team"] = JSONValue(fighter_teams[i]); row["spot"] = JSONValue(fighter_spots[i]);
+        row["winner"] = JSONValue(round_winners.find(roster[i]) >= 0);
+        value["fighters"].append(row);
+    }
+    save.getRoot() = value;
+    SessionArenaState(save.writeString());
+}
+
+bool RestoreArenaMatch() {
+    string state = SessionArenaRestore();
+    if(state == "") return false;
+    array<PlayerState>@ states = GetPlayerStates();
+    array<int> seats = RosterSeats();
+    if(seats.length() < states.length()) return true; // wait for native deployment
+    JSON save; if(!save.parseString(state)) return false;
+    JSONValue value = save.getRoot();
+    max_points = value["max_points"].asInt(); match_size = value["match_size"].asInt();
+    weapons_match = value["weapons"].asBool(); template_ffa = value["ffa"].asBool();
+    battle_name = value["battle"].asString(); last_battle_name = battle_name;
+    intro = value["intro"].asString(); setup_points = max_points;
+    challenge_arena_match_key = value["challenge_match"].asString();
+    challenge_arena_round_key = value["challenge_round"].asString();
+    challenge_arena_round_serial = value["challenge_serial"].asInt();
+    spots.resize(0); spot_weapons.resize(0); spot_teams.resize(0); template_weights.resize(0);
+    item_paths.resize(0); item_spots.resize(0); arena_center = vec3(0);
+    for(uint i = 0; i < value["spots"].size(); ++i) {
+        JSONValue row = value["spots"][i]; spots.insertLast(ArenaLoadPos(row["pos"]));
+        spot_weapons.insertLast(row["weapon"].asString()); spot_teams.insertLast(row["team"].asInt());
+        arena_center += spots[i];
+    }
+    arena_center /= float(spots.length());
+    for(uint i = 0; i < value["weights"].size(); ++i) template_weights.insertLast(value["weights"][i].asInt());
+    for(uint i = 0; i < value["items"].size(); ++i) {
+        item_paths.insertLast(value["items"][i]["path"].asString());
+        item_spots.insertLast(ArenaLoadPos(value["items"][i]["pos"]));
+    }
+    FillOpenSpots(int(seats.length())); SyncBots();
+    roster.resize(0); points.resize(0); fighter_teams.resize(0); fighter_spots.resize(0);
+    round_winners.resize(0); round_winner = -1;
+    array<int> fighters = Fighters();
+    // Match by durable unit slot, never by this world's transient object ID.
+    for(uint i = 0; i < value["fighters"].size(); ++i) {
+        JSONValue row = value["fighters"][i];
+        for(uint j = 0; j < fighters.length(); ++j) if(ArenaSeatKey(fighters[j]) == row["key"].asString()) {
+            int avatar = fighters[j]; roster.insertLast(avatar); points.insertLast(row["points"].asInt());
+            fighter_teams.insertLast(row["team"].asInt()); fighter_spots.insertLast(row["spot"].asInt());
+            if(row["winner"].asBool()) { round_winners.insertLast(avatar); round_winner = avatar; }
+        }
+    }
+    bool added = false;
+    for(uint i = 0; i < fighters.length(); ++i) if(roster.find(fighters[i]) < 0) {
+        roster.insertLast(fighters[i]); points.insertLast(0); added = true;
+    }
+    if(added) ConfigureMatchTeams();
+    else LobbyAssignModeTeams(roster, fighter_teams);
+    round_number = value["round"].asInt();
+    ArenaPhase saved_phase = ArenaPhase(value["phase"].asInt());
+    if(saved_phase == kIntro || saved_phase == kFighting || saved_phase == kWaiting) {
+        resume_challenge_round = saved_phase == kFighting;
+        --round_number;
+        StartRound(true); // redeploy this round, retaining the saved score/setup
+    } else {
+        // An awarded win stays awarded. Continue its delay/shop boundary and
+        // advance once, without calling challenge win/completion hooks again.
+        phase = saved_phase; phase_time = the_time; intro_step = 0;
+        SessionArenaRound(round_number);
+        PlaceFighters(); SendScore(); PublishArenaState();
+        Show(saved_phase == kShoppingNextMatch || saved_phase == kMatchOver ? "Match complete" : "Round complete");
+    }
+    return true;
+}
+
 void SetPhase(ArenaPhase p) {
+    if(p != phase) {
+        if(p == kFighting) {
+            if(!resume_challenge_round) ChallengeArenaRoundBegin();
+            resume_challenge_round = false;
+        }
+        else if(p == kRoundOver) {
+            ChallengeArenaRoundWin(round_winner);
+            ProgressionArenaRoundComplete(round_winners, roster);
+        }
+        else if(p == kMatchOver) {
+            ChallengeArenaMatchComplete();
+            ProgressionArenaWin(round_winners, true);
+        }
+    }
     phase = p;
     phase_time = the_time;
     intro_step = 0;
+    PublishArenaState();
 }
 
 void HostUpdate() {
+    if(round_number == 0 && RestoreArenaMatch()) return;
+    if(ProgressionShopOpen()) return;
     float t = the_time - phase_time;
     DropGonePlayers();
 
     if(phase == kWaiting) {
-        if(Players().length() + WantedBots() >= 2) {
+        array<int> fighters = RosterSeats();
+        if(LobbyGetForceTeams() ? TeamCount(fighters) >= 2 : fighters.length() > 0) {
             if(shown_text != "") {
                 Show("");
             }
@@ -321,12 +491,14 @@ void HostUpdate() {
             }
         } else {
             phase_time = the_time;
-            if(shown_text != "Waiting for another player") {
-                Show("Waiting for another player");
+            string waiting = fighters.length() >= 2 ?
+                "Waiting for another team" : "Waiting for another player";
+            if(shown_text != waiting) {
+                Show(waiting);
             }
         }
-    } else if(roster.length() < 2) {
-        // Someone left and one is alone: wait for the next
+    } else if(TeamCount(roster) < 2) {
+        // A team has nobody left in the match: wait for an opponent.
         roster.resize(0);
         points.resize(0);
         SendScore();
@@ -347,9 +519,10 @@ void HostUpdate() {
         if(arm_pending && t > arm_at) {
             arm_pending = false;
             ArmPlayers();
+            ProgressionArenaLoadouts();
         }
         if(round_number == 1 && intro_step == 0 && t > 2.0f) {
-            Show(weapons_match ? "This is a fight to the death!" : "Two points to win!");
+            Show(max_points == 1 ? "This is a fight to the death!" : max_points + " points to win!");
             intro_step = 1;
         }
         float fight_at = round_number == 1 ? 4.0f : 2.0f;
@@ -371,11 +544,18 @@ void HostUpdate() {
                 up.insertLast(roster[k]);
             }
         }
-        if(up.length() <= 1) {
-            round_winner = up.length() == 1 ? up[0] : -1;
+        if(TeamCount(up) <= 1) {
+            round_winner = up.length() > 0 ? up[0] : -1;
+            round_winners.resize(0);
             if(round_winner != -1) {
-                ++points[roster.find(round_winner)];
-                Show(PlayerName(round_winner) + " wins the round!");
+                string team = DesiredTeamForAvatar(round_winner);
+                for(uint k = 0; k < roster.length(); ++k) {
+                    if(DesiredTeamForAvatar(roster[k]) == team) {
+                        ++points[k];
+                        round_winners.insertLast(roster[k]);
+                    }
+                }
+                Show(RoundWinnerName() + " wins the round!");
             } else {
                 Show("Nobody wins the round!");
             }
@@ -386,18 +566,27 @@ void HostUpdate() {
         }
     } else if(phase == kRoundOver) {
         if(t > 3.0f) {
-            int at = roster.find(round_winner);
-            if(at >= 0 && points[at] >= max_points) {
-                Show(PlayerName(round_winner) + " wins the match!");
+            bool match_won = false;
+            for(uint k = 0; k < round_winners.length(); ++k) {
+                int at = roster.find(round_winners[k]);
+                if(at >= 0 && points[at] >= max_points) {
+                    match_won = true;
+                }
+            }
+            if(match_won) {
+                Show(RoundWinnerName() + " wins the match!");
                 SetPhase(kMatchOver);
             } else {
                 StartRound();
             }
         }
-    } else if(phase == kMatchOver) {
-        if(t > 4.0f) {
-            NewMatch();
-        }
+    } else if(phase == kMatchOver && t > 4.0f) {
+        if(ProgressionBeginShop(false)) SetPhase(kShoppingNextMatch);
+        else NewMatch();
+    } else if(phase == kShoppingNextMatch) {
+        NewMatch();
+    } else if(phase == kLegacyRollingNextRound) {
+        StartRound();
     }
 
     // Late joiners see where things stand
@@ -409,6 +598,7 @@ void HostUpdate() {
 }
 
 void NewMatch() {
+    ChallengeArenaNewMatch();
     SetUpMatch();
     roster.resize(0);
     points.resize(0);
@@ -416,23 +606,42 @@ void NewMatch() {
     StartRound();
 }
 
-void StartRound() {
+void StartRound(bool resume = false) {
+    // A resumed round already has its attempt and unbanked XP from the save.
+    if(!resume) ProgressionResetAttempt();
     ++round_number;
+    round_winner = -1;
+    round_winners.resize(0);
 
-    // Bots: as many as wanted now (a joined player takes one's place)
-    SyncBots();
-
-    // Everyone here plays (late joiners from the next round on), each for themselves
-    array<int> players = Players();
-    for(uint k = 0; k < bots.length(); ++k) {
-        players.insertLast(bots[k]);
+    array<int> seats = RosterSeats();
+    for(uint k = 0; round_number > 1 && k < seats.length(); ++k) {
+        if(roster.find(seats[k]) < 0) {
+            // A late seat takes part at a round boundary. Pick a new match
+            // before filling its open places so nobody inherits another score.
+            round_number = 1;
+            SetUpMatch();
+            roster.resize(0);
+            points.resize(0);
+        }
     }
+    FillOpenSpots(int(seats.length()));
+    DropGonePlayers();
+
+    // Everyone here plays (late joiners from the next round on), on their lobby teams.
+    array<int> players = Fighters();
     for(uint k = 0; k < players.length(); ++k) {
         if(roster.find(players[k]) < 0) {
             roster.insertLast(players[k]);
             points.insertLast(0);
         }
     }
+    if((round_number == 1 && !resume) || fighter_teams.length() != roster.length()) {
+        ConfigureMatchTeams();
+    }
+
+    round_number = SessionArenaRound(round_number);
+    for(uint i=0; i<roster.length(); ++i) points[i] = SessionArenaPoints(roster[i],points[i]);
+    SessionAutosave();
 
     // Every weapon from before goes, in hands and on the ground (this round's
     // are made new). First every machine empties the hands and sheaths of the
@@ -455,12 +664,21 @@ void StartRound() {
     arm_pending = true;  // (ArmPlayers, after the old weapons are gone everywhere)
 
     SendScore();
-    Show(round_number == 1 ? intro : "Round " + round_number);
+    Show(round_number == 1 ? intro + " " + MatchDescription() : "Round " + round_number);
     SetPhase(kIntro);
 }
 
 // Every fighter to its spot, stood up (and the bots held until "Fight!")
 void PlaceFighters() {
+    bool changed = false;
+    for(uint k = 0; k < roster.length() && k < fighter_teams.length(); ++k) {
+        int team = LobbyApplyRespawnTeam(roster[k]);
+        if(team > 0 && team != fighter_teams[k]) {
+            fighter_teams[k] = team;
+            changed = true;
+        }
+    }
+    if(changed) ConfigureFighterSpots();
     for(uint k = 0; k < roster.length(); ++k) {
         int id = roster[k];
         vec3 pos, facing;
@@ -479,7 +697,8 @@ void ArmPlayers() {
     for(uint k = 0; k < roster.length(); ++k) {
         int id = roster[k];
         bool random = random_round && k < rnd_hand.length();
-        string weapon = random ? rnd_hand[k] : (spot_weapons.length() > 0 ? spot_weapons[k % spot_weapons.length()] : "");
+        int setup = k < fighter_spots.length() ? fighter_spots[k] : int(k);
+        string weapon = random ? rnd_hand[k] : (spot_weapons.length() > 0 ? spot_weapons[setup % int(spot_weapons.length())] : "");
         if(!MovementObjectExists(id) || ReadCharacterID(id).GetIntVar("species") == 1 || (random && rnd_wolf[k])) {
             continue;  // (aschar.as _wolf: no hands)
         }
@@ -585,26 +804,27 @@ void SendBecome() {
     }
 }
 
-// A character this machine runs becomes `path` ("own": the player's own choice)
+// A character this machine runs becomes `path` ("own": its lobby appearance)
 void Become(int id, const string &in path) {
     string p = path;
     if(p == "own") {
-        p = GetConfigValueString("mp_character");
-        if(p == "" || !FileExists(p)) {
-            p = level.GetPath("char_player");
-        }
+        // char_player is an Actor object file, not a Character definition.
+        // Feeding it to SwitchCharacter can leave an invalid rig and hang
+        // asset loading on every peer when the randomizer is switched off.
+        p = "Data/Characters/turner.xml";
     }
     if(p == "" || !FileExists(p)) {
         return;
     }
     ReadCharacterID(id).Execute(kDisarm + "SwitchCharacter(\"" + p + "\"); FixDiscontinuity();");  // (SwitchCharacter detaches all but kept the sheaths named)
     if(path == "own") {
-        Online_RestoreOwnCharacter();  // (its colours, as the menu set them)
+        Online_RestoreOwnCharacter();  // restore the lobby's team colours
     }
 }
 
-// The players' characters here, in join order
-array<int> Players() {
+// Every ready seat gets exactly one fighter. Native owns creation/removal and
+// the mapping from a persistent lobby seat to this level's actor.
+array<int> RosterSeats() {
     array<int> ids;
     array<PlayerState>@ states = GetPlayerStates();
     for(uint k = 0; k < states.length(); ++k) {
@@ -616,19 +836,24 @@ array<int> Players() {
     return ids;
 }
 
-// Players who left drop out; one who just joined fights for themselves
-// (the engine gave them the host's team)
+array<int> Fighters() {
+    array<int> ids = RosterSeats();
+    for(uint i = 0; i < fill_bots.length(); ++i)
+        if(MovementObjectExists(fill_bots[i])) ids.insertLast(fill_bots[i]);
+    return ids;
+}
+
+// Players who left drop out; keep every avatar on its lobby team, including
+// newly possessed characters and characters replaced by the randomizer.
 void DropGonePlayers() {
-    array<int> players = Players();
-    for(int k = int(bots.length()) - 1; k >= 0; --k) {
-        if(!MovementObjectExists(bots[k])) {
-            bots.removeAt(k);
-        }
-    }
+    SyncBots();
+    array<int> players = Fighters();
     for(int k = int(roster.length()) - 1; k >= 0; --k) {
-        if(players.find(roster[k]) < 0 && bots.find(roster[k]) < 0) {
+        if(players.find(roster[k]) < 0) {
             roster.removeAt(k);
             points.removeAt(k);
+            if(k < int(fighter_teams.length())) fighter_teams.removeAt(k);
+            if(k < int(fighter_spots.length())) fighter_spots.removeAt(k);
             score_dirty = true;
         }
     }
@@ -640,10 +865,47 @@ void DropGonePlayers() {
 void OwnTeam(int id) {
     Object@ obj = ReadObjectFromID(id);
     ScriptParams@ params = obj.GetScriptParams();
-    if(params.GetString("Teams") != "player" + id) {
-        params.SetString("Teams", "player" + id);
+    string team = DesiredTeamForAvatar(id);
+    if(params.GetString("Teams") != team) {
+        params.SetString("Teams", team);
         obj.UpdateScriptParams();
     }
+}
+
+string DesiredTeamForAvatar(int id) {
+    int assigned = LobbyGetAssignedTeam(id);
+    if(assigned > 0) return "arena_team_" + assigned;
+    array<PlayerState>@ states = GetPlayerStates();
+    for(uint k = 0; k < states.length(); ++k) {
+        if(states[k].avatar_id == id) {
+            if(!LobbyGetForceTeams()) return "player" + id;
+            if(states[k].team > 1) return "lobby_team_" + states[k].team;
+            // Native Team1 preserves the map's friendly faction until the
+            // match publishes its arena teams. Avoid fighting that assignment.
+            ScriptParams@ params = ReadObjectFromID(id).GetScriptParams();
+            return params.HasParam("Teams") ? params.GetString("Teams") : "lobby_team_1";
+        }
+    }
+    return "player" + id;  // first spawn, before the engine possesses it
+}
+
+int TeamCount(const array<int> &in fighters) {
+    array<string> teams;
+    for(uint k = 0; k < fighters.length(); ++k) {
+        string team = DesiredTeamForAvatar(fighters[k]);
+        if(teams.find(team) < 0) {
+            teams.insertLast(team);
+        }
+    }
+    return int(teams.length());
+}
+
+string RoundWinnerName() {
+    if(round_winners.length() > 1) {
+        int team = LobbyGetAssignedTeam(round_winner);
+        if(team > 0) return "Team " + team;
+    }
+    return PlayerName(round_winner);
 }
 
 bool Up(int id) {
@@ -681,59 +943,49 @@ void HealOwn() {
 
 // ---- host: bots -----------------------------------------------------------
 
-// How many fighters the host wants the match filled up to (0: no bots)
-int ArenaFighters() {
-    return ConfigHasKey("oo_arena_bots") ? min(8, GetConfigValueInt("oo_arena_bots")) : 2;
-}
-
-int WantedBots() {
-    int fighters = ArenaFighters();
-    return fighters <= 0 ? 0 : max(0, fighters - int(Players().length()));
-}
-
-// Bots in or out (round starts): the newest leave first
+// Track the host-simulated actors without creating or deleting roster seats.
+// A late bot waits quietly until the next round, as a late human does.
 void SyncBots() {
-    int want = WantedBots();
-    while(int(bots.length()) > want) {
-        int id = bots[bots.length() - 1];
-        bots.removeLast();
-        int at = roster.find(id);
-        if(at >= 0) {
-            roster.removeAt(at);
-            points.removeAt(at);
+    bots = fill_bots;
+    array<PlayerState>@ states = GetPlayerStates();
+    for(uint k = 0; k < states.length(); ++k) {
+        int id = states[k].avatar_id;
+        if(states[k].is_bot && id >= 0 && MovementObjectExists(id) && bots.find(id) < 0) {
+            bots.insertLast(id);
+            if(!ReadObjectFromID(id).GetScriptParams().HasParam("Arena AI Initialized")) ConfigureBot(id);
         }
-        if(ObjectExists(id)) {
-            QueueDeleteObjectID(id);
-        }
-    }
-    while(int(bots.length()) < want) {
-        bots.insertLast(MakeBot());
     }
 }
 
-// An AI fighter of the arena's own kinds (multi_arena_enemy_spawn.as), middling
-int MakeBot() {
-    array<string> kinds = {"char_guard", "char_raider", "char_civ"};
-    array<int> fur_channels = {1, 0, -1};
-    int kind = rand() % 3;
-    string path = level.GetPath(kinds[kind]);
-    if(path == "") {
-        path = level.GetPath("char_player");
-        kind = 2;
+void FillOpenSpots(int seats) {
+    int wanted = LobbyGetForceTeams() || seats == 0 ? 0 : max(0, match_size - seats);
+    for(int i = int(fill_bots.length()) - 1; i >= 0; --i)
+        if(!MovementObjectExists(fill_bots[i])) fill_bots.removeAt(i);
+    while(int(fill_bots.length()) > wanted) {
+        QueueDeleteObjectID(fill_bots[fill_bots.length() - 1]);
+        fill_bots.removeLast();
     }
-    int id = CreateObject(path, true);
+    const array<string> paths = {"char_guard", "char_raider", "char_civ"};
+    while(int(fill_bots.length()) < wanted) {
+        string path = level.GetPath(paths[rand() % int(paths.length())]);
+        int id = CreateObject(path, true);
+        if(!MovementObjectExists(id)) break;
+        Object@ object = ReadObjectFromID(id);
+        object.SetPlayer(false);
+        if(spots.length() > 0) object.SetTranslation(spots[fill_bots.length() % spots.length()]);
+        object.GetScriptParams().AddIntCheckbox("No Save", true);
+        object.GetScriptParams().AddString("Bot Name", "Arena fighter " + (fill_bots.length() + 1));
+        ConfigureBot(id);
+        fill_bots.insertLast(id);
+    }
+}
+
+// Keep the arena's middling AI tuning, on the actor native assigned this seat.
+void ConfigureBot(int id) {
     Object@ obj = ReadObjectFromID(id);
-    obj.SetTranslation((spots.length() > 0 ? spots[0] : arena_center) + vec3(0.0f, 0.5f, 0.0f));
-    if(fur_channels[kind] >= 0) {
-        array<vec3> furs = {vec3(0.45f, 0.33f, 0.22f), vec3(0.3f, 0.3f, 0.3f), vec3(0.6f, 0.5f, 0.38f), vec3(0.18f, 0.14f, 0.1f), vec3(0.75f, 0.72f, 0.68f)};
-        obj.SetPaletteColor(fur_channels[kind], furs[rand() % int(furs.length())]);
-    }
-    ++bot_serial;
     ScriptParams@ params = obj.GetScriptParams();
-    params.AddIntCheckbox("No Save", true);
-    params.AddString("Bot Name", "Bot " + bot_serial);
-    params.AddInt("Knockout Shield", kArenaShields);
-    params.SetString("Teams", "bot" + id);  // everyone for themselves
+    params.AddIntCheckbox("Arena AI Initialized", true);
+    if(!params.HasParam("Knockout Shield")) params.AddInt("Knockout Shield", kArenaShields);
     float d = 0.5f;
     params.SetFloat("Character Scale", mix(RangedRandomFloat(0.9f, 1.0f), RangedRandomFloat(1.0f, 1.1f), d));
     params.SetFloat("Block Follow-up", mix(RangedRandomFloat(0.01f, 0.25f), RangedRandomFloat(0.75f, 1.0f), d));
@@ -747,14 +999,13 @@ int MakeBot() {
     params.SetFloat("Ground Aggression", d);
     params.SetFloat("Damage Resistance", mix(RangedRandomFloat(0.6f, 0.8f), RangedRandomFloat(0.9f, 1.1f), d));
     obj.UpdateScriptParams();
-    Log(info, "Overgrowth Online: arena bot " + id + " (" + path + ")");
-    return id;
+    ReadCharacterID(id).ReceiveScriptMessage("set_combat_allowed false");
 }
 
 // "Fight!": the bots may fight, and know everyone in the match
 void BotsFight() {
     for(uint k = 0; k < bots.length(); ++k) {
-        if(!MovementObjectExists(bots[k])) {
+        if(!MovementObjectExists(bots[k]) || roster.find(bots[k]) < 0) {
             continue;
         }
         MovementObject@ bot = ReadCharacterID(bots[k]);
@@ -814,6 +1065,8 @@ void SetUpMatch() {
     FindMarkers();
     spots.resize(0);
     spot_weapons.resize(0);
+    spot_teams.resize(0); template_weights.resize(0);
+    template_ffa = false; setup_points = 0; battle_name = "Courtyard";
     item_paths.resize(0);
     item_spots.resize(0);
     weapons_match = false;
@@ -825,6 +1078,11 @@ void SetUpMatch() {
         // matches everyone gets the same weapon (arena_level.as)
         intro = "Welcome to the arena!";
         int game_type = rand() % 3;
+        match_size = 2 + rand() % 3;
+        int fighters = max(match_size, int(RosterSeats().length()));
+        template_ffa = rand() % 3 == 0;
+        int teams = min(max(2, fighters), rand() % 2 == 0 ? 2 : 3);
+        for(int t = 0; t < teams; ++t) template_weights.insertLast(1);
         for(uint i = 0; i < marker_ids.length(); ++i) {
             if(marker_types[i] == game_type) {
                 used.insertLast(i);
@@ -835,6 +1093,8 @@ void SetUpMatch() {
             weapons_match = true;
         }
     }
+
+    string fallback_weapon = spot_teams.length() == 0 && spot_weapons.length() > 0 ? spot_weapons[0] : "";
 
     // The rest of the markers for more players (not on top of a used one)
     for(uint i = 0; i < marker_ids.length(); ++i) {
@@ -849,6 +1109,8 @@ void SetUpMatch() {
         }
     }
 
+    while(spot_teams.length() < used.length()) spot_teams.insertLast(0);
+    while(spot_weapons.length() < used.length()) spot_weapons.insertLast(fallback_weapon);
     arena_center = vec3(0.0f);
     for(uint k = 0; k < used.length(); ++k) {
         spots.insertLast(MarkerPos(used[k]));
@@ -857,76 +1119,160 @@ void SetUpMatch() {
     if(spots.length() > 0) {
         arena_center /= float(spots.length());
     }
-    max_points = weapons_match ? 1 : 2;
+    max_points = setup_points > 0 ? setup_points : weapons_match ? 1 : 2;
 }
 
 bool SetUpFromBattle(array<int> &inout used) {
+    array<JSONValue> choices;
     array<int> @ids = GetObjectIDs();
     for(uint i = 0; i < ids.length(); ++i) {
         ScriptParams@ params = ReadObjectFromID(ids[i]).GetScriptParams();
-        if(!params.HasParam("Name") || params.GetString("Name") != "arena_battle" || !params.HasParam("Battles")) {
-            continue;
-        }
-        JSON battles_json = params.GetJSON("Battles");
-        JSONValue battles = battles_json.getRoot()["data"]["battles"];
-        if(battles.size() == 0) {
-            return false;
-        }
-        JSONValue battle = battles[int(uint(rand()) % battles.size())];
-        JSONValue teams = battle["teams"];
-
-        // Its fighters' spots, a team's first, the next team's first, ...
-        int most = 0;
-        for(uint t = 0; t < teams.size(); ++t) {
-            most = max(most, int(teams[t]["members"].size()));
-        }
-        for(int m = 0; m < most; ++m) {
-            for(uint t = 0; t < teams.size(); ++t) {
-                JSONValue members = teams[t]["members"];
-                if(m >= int(members.size())) {
-                    continue;
-                }
-                JSONValue member = members[m];
-                int at = marker_names.find(member["location"].asString());
-                if(at < 0 || used.find(at) >= 0) {
-                    continue;
-                }
-                used.insertLast(at);
-                string weapon = member.isMember("weapon") ? WeaponPath(member["weapon"].asString()) : "";
-                spot_weapons.insertLast(weapon);
-                if(weapon != "") {
-                    weapons_match = true;
-                }
-            }
-        }
-        bool armed = false;
-        for(uint k = 0; k < spot_weapons.length(); ++k) {
-            armed = armed || spot_weapons[k] != "";
-        }
-        if(!armed) {
-            spot_weapons.resize(0);
-        }
-
-        // Its weapons on the ground
-        JSONValue items = battle["items"];
-        for(uint k = 0; k < items.size(); ++k) {
-            JSONValue item = items[k];
-            int at = marker_names.find(item["location"].asString());
-            string weapon = WeaponPath(item.isMember("type") ? item["type"].asString() : "any");
-            if(at >= 0 && weapon != "") {
-                item_paths.insertLast(weapon);
-                item_spots.insertLast(MarkerPos(at));
-                weapons_match = true;
-            }
-        }
-
-        JSONValue attributes = battle["attributes"];
-        if(attributes.isMember("intro") && attributes["intro"].asString() != "") {
-            intro = attributes["intro"].asString();
-        }
-        return true;
+        if(!params.HasParam("Name") || params.GetString("Name") != "arena_battle" || !params.HasParam("Battles")) continue;
+        JSON source = params.GetJSON("Battles");
+        JSONValue battles = source.getRoot()["data"]["battles"];
+        for(uint j = 0; j < battles.size(); ++j) if(battles[j]["teams"].size() >= 2) choices.insertLast(battles[j]);
     }
-    return false;
+    if(choices.length() == 0) return false;
+    array<int> eligible;
+    for(uint i = 0; i < choices.length(); ++i)
+        if(choices.length() == 1 || choices[i]["name"].asString() != last_battle_name) eligible.insertLast(i);
+    if(eligible.length() == 0) eligible.insertLast(0);
+    JSONValue battle = choices[eligible[rand() % int(eligible.length())]];
+    battle_name = battle["name"].asString();
+    last_battle_name = battle_name;
+    JSONValue teams = battle["teams"];
+    template_ffa = true;
+    for(uint t = 0; t < teams.size(); ++t) {
+        int members = int(teams[t]["members"].size());
+        template_weights.insertLast(max(1, members));
+        template_ffa = template_ffa && members <= 1;
+    }
+    int authored_size = 0;
+    for(uint t = 0; t < template_weights.length(); ++t) authored_size += template_weights[t];
+    match_size = min(4, max(2, authored_size));
+    // Interleave the authored teams while retaining each position's team and
+    // equipment. Larger rosters reuse safe neighbouring positions on that side.
+    int most = 0;
+    for(uint t = 0; t < teams.size(); ++t) most = max(most, int(teams[t]["members"].size()));
+    for(int m = 0; m < most; ++m) {
+        for(uint t = 0; t < teams.size(); ++t) {
+            JSONValue members = teams[t]["members"];
+            if(m >= int(members.size())) continue;
+            JSONValue member = members[m];
+            int at = marker_names.find(member["location"].asString());
+            if(at < 0 || used.find(at) >= 0) continue;
+            used.insertLast(at);
+            spot_teams.insertLast(int(t + 1));
+            string weapon = member.isMember("weapon") ? WeaponPath(member["weapon"].asString()) : "";
+            spot_weapons.insertLast(weapon);
+            weapons_match = weapons_match || weapon != "";
+        }
+    }
+    JSONValue items = battle["items"];
+    for(uint k = 0; k < items.size(); ++k) {
+        JSONValue item = items[k];
+        int at = marker_names.find(item["location"].asString());
+        string weapon = WeaponPath(item.isMember("type") ? item["type"].asString() : "any");
+        if(at >= 0 && weapon != "") {
+            item_paths.insertLast(weapon); item_spots.insertLast(MarkerPos(at)); weapons_match = true;
+        }
+    }
+    JSONValue attributes = battle["attributes"];
+    if(attributes.isMember("intro") && attributes["intro"].asString() != "") intro = attributes["intro"].asString();
+    if(attributes.isMember("rounds")) setup_points = min(10, max(1, atoi(attributes["rounds"].asString())));
+    return true;
+}
+
+// The mode owns effective teams; the lobby remains a saved manual plan. Teams
+// stay fixed through a match, then a new authored setup reshuffles the roster.
+void ConfigureMatchTeams() {
+    int n = int(roster.length());
+    fighter_teams.resize(n);
+    fighter_spots.resize(n);
+    if(n == 0) return;
+    array<int> order;
+    for(int k = 0; k < n; ++k) order.insertLast(k);
+    for(int k = n - 1; k > 0; --k) {
+        int other = rand() % (k + 1), saved = order[k]; order[k] = order[other]; order[other] = saved;
+    }
+    if(LobbyGetForceTeams()) {
+        int highest = 0;
+        array<PlayerState>@ states = GetPlayerStates();
+        for(uint k = 0; k < states.length(); ++k) highest = max(highest, states[k].team);
+        int next_bot = highest + 1;
+        for(int k = 0; k < n; ++k) {
+            fighter_teams[k] = 0;
+            for(uint j = 0; j < states.length(); ++j)
+                if(states[j].avatar_id == roster[k]) fighter_teams[k] = states[j].team;
+            if(fighter_teams[k] == 0) fighter_teams[k] = next_bot++;
+        }
+    } else if(template_ffa) {
+        for(int k = 0; k < n; ++k) fighter_teams[order[k]] = k + 1;
+    } else {
+        int count = min(n, max(2, int(template_weights.length())));
+        array<int> quota(count, 1);
+        // Weighted apportionment preserves asymmetric authored battles while
+        // ensuring every team has a fighter, even with fewer people than slots.
+        for(int placed = count; placed < n; ++placed) {
+            int best = rand() % count;
+            float value = float(quota[best] + 1) / float(max(1, template_weights[best % int(template_weights.length())]));
+            for(int t = 0; t < count; ++t) {
+                float candidate = float(quota[t] + 1) / float(max(1, template_weights[t % int(template_weights.length())]));
+                if(candidate < value) { best = t; value = candidate; }
+            }
+            ++quota[best];
+        }
+        int at = 0;
+        for(int t = 0; t < count; ++t)
+            for(int member = 0; member < quota[t]; ++member) fighter_teams[order[at++]] = t + 1;
+    }
+    // Pick spawn points using the teams accepted by the host, including reserved slots.
+    if(LobbyAssignModeTeams(roster, fighter_teams)) {
+        for(int k = 0; k < n; ++k) fighter_teams[k] = LobbyGetAssignedTeam(roster[k]);
+    }
+    ConfigureFighterSpots();
+}
+
+void ConfigureFighterSpots() {
+    int n = int(roster.length());
+    array<int> distinct;
+    for(int k = 0; k < n; ++k) if(distinct.find(fighter_teams[k]) < 0) distinct.insertLast(fighter_teams[k]);
+    array<int> occupied(distinct.length(), 0);
+    for(int k = 0; k < n; ++k) {
+        int rank = distinct.find(fighter_teams[k]);
+        array<int> candidates;
+        if(!template_ffa && distinct.length() <= template_weights.length()) {
+            int template_team = (LobbyGetForceTeams() ? rank : fighter_teams[k] - 1) % max(1, int(template_weights.length())) + 1;
+            for(uint slot = 0; slot < spot_teams.length(); ++slot)
+                if(spot_teams[slot] == template_team) candidates.insertLast(int(slot));
+        }
+        bool authored = candidates.length() > 0;
+        if(!authored) for(uint slot = 0; slot < spots.length(); ++slot) candidates.insertLast(int(slot));
+        int ordinal = occupied[rank]++;
+        if(candidates.length() > 0) {
+            int offset = authored ? ordinal : rank + ordinal * int(distinct.length());
+            // Encodes overflow separately so SpotFor can find a clear neighbour.
+            fighter_spots[k] = candidates[offset % int(candidates.length())] +
+                (offset / int(candidates.length())) * int(spots.length());
+        } else fighter_spots[k] = 0;
+    }
+    string report = "ohl arena teams " + battle_name;
+    for(int k = 0; k < n; ++k) report += " #" + roster[k] + " " + fighter_teams[k];
+    level.SendMessage(report);
+}
+
+string MatchDescription() {
+    if(fighter_teams.length() == 0) return "";
+    array<int> labels, counts;
+    for(uint k = 0; k < fighter_teams.length(); ++k) {
+        int at = labels.find(fighter_teams[k]);
+        if(at < 0) { labels.insertLast(fighter_teams[k]); counts.insertLast(1); }
+        else ++counts[at];
+    }
+    if(labels.length() == fighter_teams.length()) return "Free-for-all: " + fighter_teams.length() + " fighters.";
+    string format = "Teams: ";
+    for(uint k = 0; k < counts.length(); ++k) format += (k > 0 ? " vs " : "") + counts[k];
+    return format + ".";
 }
 
 // Player k's spot, facing the middle; more players than spots: beside them
@@ -936,11 +1282,16 @@ void SpotFor(uint k, vec3 &out pos, vec3 &out facing) {
         facing = vec3(0.0f, 0.0f, 1.0f);
         return;
     }
-    vec3 base = spots[k % spots.length()];
+    uint slot = k < fighter_spots.length() ? uint(fighter_spots[k]) : k;
+    vec3 base = spots[slot % spots.length()];
     vec3 to_middle = arena_center - base;
     to_middle.y = 0.0f;
     facing = length(to_middle) > 0.1f ? normalize(to_middle) : vec3(0.0f, 0.0f, 1.0f);
-    pos = k < spots.length() ? base : Online_SafeSpotNear(base, facing, int(k / spots.length()));
+    // Some authored markers are feet-level, embedded in the arena's rock
+    // floor (Rock Cave also has a second terrain surface underneath it).
+    // Resolve the original spots too: raw teleports can put a character
+    // through that upper collision surface.
+    pos = Online_SafeSpotNear(base, facing, int(slot / spots.length()));
 }
 
 // ---- shown ----------------------------------------------------------------
@@ -961,6 +1312,7 @@ void ShowLocal(const string &in text) {
 }
 
 void SendScore() {
+    SetScoreboardObjective("Arena round " + round_number + "    First to " + max_points + " points");
     string msg = "ohl arena score " + max_points;
     for(uint k = 0; k < roster.length(); ++k) {
         msg += " #" + roster[k] + " " + points[k];
@@ -1014,12 +1366,13 @@ void DrawScoreboard() {
     int own = GetPlayerCharacterID();
     int own_id = own != -1 ? ReadCharacter(own).GetID() : -1;
     int line = 0;
-    text.SetPenPosition(vec2(0, 40));
+    text.SetPenPosition(vec2(0, kScoreLineHeight));
     text.AddText(score_max == 1 ? "First to 1 point" : "First to " + score_max + " points", style, UINT32MAX);
-    for(uint k = 0; k < score_ids.length() && k < 8; ++k) {
+    for(uint k = 0; k < score_ids.length() && k < kMaxScoreRows; ++k) {
         ++line;
-        text.SetPenPosition(vec2(0, 40 + line * 40));
-        text.AddText(PlayerName(score_ids[k]) + (score_ids[k] == own_id ? " (you)" : "") + ":  " + score_points[k], style, UINT32MAX);
+        text.SetPenPosition(vec2(0, (1 + line) * kScoreLineHeight));
+        int team = LobbyGetAssignedTeam(score_ids[k]);
+        text.AddText((team > 0 ? "T" + team + " " : "") + PlayerName(score_ids[k]) + (score_ids[k] == own_id ? " (you)" : "") + ":  " + score_points[k], style, UINT32MAX);
     }
     text.UploadTextCanvasToTexture();
 }
@@ -1040,7 +1393,8 @@ void DrawText(int id, const string &in str, int size) {
     text.SetPenPosition(vec2(0, 256));
     text.SetPenColor(255, 255, 255, 255);
     text.SetPenRotation(0.0f);
-    text.AddText(str, style, UINT32MAX);
+    text.AddTextMultiline(str, style, UINT32MAX);
+    text_ink_height = min(512.0f, text.GetPenPosition().y + size * 0.25f) - kTextInkTop;
     text.UploadTextCanvasToTexture();
 }
 

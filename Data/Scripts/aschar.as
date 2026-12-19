@@ -40,8 +40,13 @@ JumpInfo jump_info;
 LedgeInfo ledge_info;
 
 bool omniscient = false;
+bool lobby_pvp_ai = false;
+int pvp_choke_target = -1;
 bool left_handed = true;
 bool dialogue_control = false;
+// Native co-op cutscenes hold extra humans without changing their health,
+// ragdoll state, or the authored dialogue choreography.
+bool coop_cutscene_hold = false;
 vec3 dialogue_position;
 float dialogue_rotation;
 string tutorial = "";
@@ -156,6 +161,43 @@ float camera_shake = 0.0f;
 float plant_rustle_delay = 0.0f;
 float in_plant = 0.0f;
 
+// Delayed wounds may outlive a newer attack from a different fighter.
+#include "combat_credit.as"
+
+class ProgressionWound {
+    int attacker;
+    float remaining;
+    float applied;
+}
+array<ProgressionWound> progression_wounds;
+int progression_bleed_defeater = -1;
+
+void FlushWoundXP(ProgressionWound@ wound) {
+    if(wound.applied > 0.0f) {
+        ProgressionReportHit(this_mo.GetID(), wound.attacker, wound.applied, false);
+        wound.applied = 0.0f;
+    }
+}
+
+void RecordBleeding(float damage, float available_health) {
+    while(damage > 0.0f && progression_wounds.size() > 0) {
+        ProgressionWound@ wound = progression_wounds[0];
+        float taken = min(damage, wound.remaining);
+        float applied = min(taken, available_health);
+        wound.remaining -= taken;
+        damage -= taken;
+        available_health -= applied;
+        if(knocked_out == _awake && applied > 0.0f) {
+            ScoreDamage(wound.attacker,true,applied,available_health+applied);
+            wound.applied += applied;
+            if(available_health <= 0.0f) progression_bleed_defeater = wound.attacker;
+        }
+        // Send a single hit for small wounds, including the final fraction.
+        if(wound.remaining <= 0.00001f || wound.applied >= 0.1f || available_health <= 0.0f) FlushWoundXP(wound);
+        if(wound.remaining <= 0.00001f) progression_wounds.removeAt(0);
+    }
+}
+
 float blood_damage = 0.0f;  // How much blood damage remains to be dealt
 float blood_health = 1.0f;  // How much blood remaining before passing out
 float block_health = 1.0f;  // How strong is auto-block? Similar to ssb shield
@@ -199,6 +241,45 @@ float p_attack_knockback_mult;
 float p_fat;
 float p_muscle;
 float p_ear_size;
+
+// Campaign scaling stays separate from authored stats. Health remains in its
+// normal 0..1 range; vitality changes damage received without healing an actor
+// when another player joins, or when difficulty is changed during a fight.
+int progression_throw_distance = 0, progression_throw_speed = 0;
+float scaling_throw_distance = 1.0f, scaling_throw_speed = 1.0f;
+int progression_health = 0, progression_flesh_health = 0, progression_damage = 0, progression_fall_resistance = 0, progression_speed = 0;
+int progression_stealth_passive = 0, progression_stealth_active = 0;
+int progression_ai = -1;
+float lobby_bot_difficulty = -1.0f;
+int progression_armor_regions = 0;
+bool coop_story_loadout_ready = false;
+float equipped_damage_factor = 1.0f;
+
+float ArmorImpactFactor() {
+    if(GetConfigValueInt("armor_localized") != 2) return 1.0f;
+    return 1.0f / (1.0f + Online_WornArmorRating(this_mo.GetID()));
+}
+
+float campaign_vitality_mult = 1.0f;
+float campaign_damage_mult = 1.0f;
+float campaign_perception_mult = 1.0f;
+float campaign_armor_mult = 1.0f;
+int campaign_armor_regions = 0;  // generated physical gear coverage, replicated by host
+int campaign_authored_armor_regions = -1;  // refreshed from worn gear
+float campaign_authored_armor_check_time = -1.0f;
+float campaign_ai_bonus = 0.0f;
+float campaign_base_difficulty = -1.0f;
+int campaign_ai_tweak = 0;  // 0: authored AI, 1/2/3: one small offensive variation
+bool campaign_authored_valid = false;
+float campaign_authored_resistance = 1.0f;
+float campaign_authored_damage = 1.0f;
+float campaign_authored_aggression = 0.5f;
+float campaign_authored_ground_aggression = 0.5f;
+float campaign_authored_block_skill = 0.5f;
+float campaign_authored_block_followup = 0.5f;
+float campaign_authored_attack_speed = 1.0f;
+float campaign_authored_throw_counter = 0.4f;
+float campaign_authored_weapon_catch = 1.0f;
 
 bool g_stick_to_nav_mesh;
 float g_weapon_catch_skill;
@@ -251,6 +332,7 @@ vec3 target_tilt(0.0f);
 vec3 tilt(0.0f);
 
 float queue_impact_damage = 0.0f;
+int queued_throw_source = -1;
 float stance_move_fade = 0.0f;
 float stance_move_fade_val = 0.0f;
 
@@ -333,6 +415,8 @@ const float _bumper_size = 0.5f;
 
 const float _base_run_speed = 8.0f;  // used to calculate movement and jump velocities, change this instead of max_speed
 const float _base_true_max_speed = 12.0f;  // speed can never exceed this amount
+float objective_run_multiplier = 1.0f;
+float objective_jump_multiplier = 1.0f;
 float run_speed = _base_run_speed;
 float true_max_speed = _base_true_max_speed;
 float max_speed = run_speed;  // this is recalculated constantly because actual max speed is affected by slopes
@@ -535,6 +619,15 @@ float GetAndUpdateCurrentFov() {
 // falling damage
 const float _shock_damage_threshold = 30.0f;
 const float _shock_damage_multiplier = 0.1f;
+float ragdoll_descent_speed = 0.0f;
+
+float LongFallDamageScale(float downward_speed) {
+    if(progression_fall_resistance <= 0 || fall_death) return 1.0f;
+    // Ordinary knockdowns receive no protection. A ragdoll landing gains the
+    // full reduction at the same descent speed that injures an upright fighter.
+    float severity = min(1.0f, max(0.0f, 2.0f * downward_speed * fall_damage_mult / _shock_damage_threshold - 1.0f));
+    return mix(1.0f, ProgressionFallDamageMultiplier(progression_fall_resistance), severity);
+}
 
 bool _draw_predict_path = true;
 bool throw_anim;
@@ -581,6 +674,7 @@ int sheathe_layer_id = -1;
 float _pick_up_range = 2.0f;
 
 vec3 old_cam_pos;
+bool has_camera_history = false;
 float target_rotation = 0.0f;
 float target_rotation2 = 0.0f;
 float cam_rotation = 0.0f;
@@ -1012,11 +1106,14 @@ void FireUpdate() {
     LeaveTelemetryZone();
 }
 
+#include "pvp_traits.as"
+
 int AboutToBeHitByItem(int id) {
+    if(PvPProtectedAlly(ReadItemID(id).last_held_char_id_)) return -1;
     if(DeflectWeapon() && on_ground && state == _movement_state) {
         ItemObject@ io = ReadItemID(id);
 
-        if(io.GetNumHands() > GetNumHandsFree()) {
+        if(!PvPCanPickUp(id) || io.GetNumHands() > GetNumHandsFree()) {
             HandleWeaponWeaponCollision(id);
             ParryItem(id);
         } else {
@@ -1034,7 +1131,13 @@ void ParryItem(int id) {
     vec3 item_pos = io.GetPhysicsPosition();
 
     vec3 char_to_item = io.GetPhysicsPosition() - this_mo.position;
-    vec3 dir_char_to_item = normalize(char_to_item);
+    // A swept blade can cross the character's center exactly. Keep the block
+    // direction finite even when its center coincides with the body origin.
+    vec3 dir_char_to_item = char_to_item;
+    if(length_squared(dir_char_to_item) < 0.000001f) dir_char_to_item = io.GetLinearVelocity() * -1.0f;
+    if(length_squared(dir_char_to_item) < 0.000001f) dir_char_to_item = this_mo.GetFacing();
+    if(length_squared(dir_char_to_item) < 0.000001f) dir_char_to_item = vec3(0,0,1);
+    dir_char_to_item = normalize(dir_char_to_item);
     vec3 vel = io.GetLinearVelocity();
     vel -= 1.2f * dot(vel, dir_char_to_item) * dir_char_to_item;
     // io.SetLinearVelocity(char_to_item * 5.0f);
@@ -1150,6 +1253,22 @@ int CanPlayDialogue() {
 }
 
 void HitByItem(string material, vec3 point, int id, int type) {
+    int origin = ReadItemID(id).last_held_char_id_;
+    if(PvPProtectedAlly(origin)) return;
+    float previous = equipped_damage_factor;
+    equipped_damage_factor = ArmorImpactFactor();
+    if(PvPActive() && MovementObjectExists(origin))
+        equipped_damage_factor *= .01f * PvPTrait(origin, "damage");
+    score_hit_kind = 4;
+    ResolveItemImpact(material, point, id, type);
+    score_hit_kind = 0;
+    equipped_damage_factor = previous;
+}
+
+void ResolveItemImpact(string material, vec3 point, int id, int type) {
+    // Native thrown collisions ask before stabbing/sticking. Keep direct and
+    // replicated impact callbacks consistent with that same actual hit point.
+    if(!Online_IsClient() && CampaignArmorDeflectItem(id, point)) return;
     // Get force of object movement
     ItemObject@ io = ReadItemID(id);
     vec3 lin_vel = io.GetLinearVelocity();
@@ -1160,7 +1279,12 @@ void HitByItem(string material, vec3 point, int id, int type) {
     float force_len = length(force);
     level.SendMessage("item_hit " + this_mo.getID());
 
-	attacked_by_id = io.last_held_char_id_;
+    // A thrown item can outlive its owner after a disconnect or respawn.
+    // Its impact still applies, but stale ownership must not become an AI
+    // notice or damage attribution to a deleted/non-character object.
+    int item_attacker = io.last_held_char_id_;
+    if(!MovementObjectExists(item_attacker)) item_attacker = -1;
+    attacked_by_id = item_attacker;
 
     if(this_mo.controlled) {
         if(tutorial == "stealth") {
@@ -1177,8 +1301,8 @@ void HitByItem(string material, vec3 point, int id, int type) {
         AISound(this_mo.position, VERY_LOUD_SOUND_RADIUS, _sound_type_voice);
         Startle();
 
-        if(io.last_held_char_id_ != -1) {
-            ReceiveMessage("notice " + io.last_held_char_id_);
+        if(item_attacker != -1) {
+            ReceiveMessage("notice " + item_attacker);
         }
 
         if(species == _dog && type == 2) {
@@ -1195,22 +1319,22 @@ void HitByItem(string material, vec3 point, int id, int type) {
     if(species != _dog || io.GetLabel() == "spear" || io.GetLabel() == "big_sword") {
         if(type == 2) {
             if(IsAggro() == 0 || io.GetLabel() != "knife") {
-                TakeBloodDamage(2.0);
+                TakeBloodDamage(2.0f, item_attacker);
             } else {
-                TakeBloodDamage(RangedRandomFloat(0.6, 1.4));
+                TakeBloodDamage(RangedRandomFloat(0.6, 1.4), item_attacker);
                 ko_shield = max(0, ko_shield - 2);
             }
         } else {
-            TakeDamage(force_len / 30.0f);
+            TakeDamage(force_len / 30.0f, item_attacker);
 
             if(type == 1) {
-                TakeBloodDamage(force_len / 50.0f);
+                TakeBloodDamage(force_len / 50.0f, item_attacker);
             }
         }
 
         if(old_knocked_out == _awake) {
-            if(io.last_held_char_id_ != -1) {
-                ReceiveMessage("notice " + io.last_held_char_id_);
+            if(item_attacker != -1) {
+                ReceiveMessage("notice " + item_attacker);
             }
 
             AISound(this_mo.position, VERY_LOUD_SOUND_RADIUS, _sound_type_voice);
@@ -1266,12 +1390,13 @@ void HitByItem(string material, vec3 point, int id, int type) {
     }
 }
 
-vec3 GetVelocityForTarget(const vec3 &in start, const vec3 &in end, float max_horz, float max_vert, float arc, float &out time) {
+vec3 GetVelocityForTarget(const vec3 &in start, const vec3 &in end, float max_horz, float max_vert, float arc, float &out time, bool projectile = false) {
+    if(max_horz <= 0 || max_vert <= 0) return vec3(0);
     vec3 rel_vec = end - start;
     vec3 rel_vec_flat = vec3(rel_vec.x, 0.0f, rel_vec.z);
     vec3 flat = vec3(xz_distance(start, end), rel_vec.y, 0.0f);
     float min_x_time = flat.x / max_horz;
-    float grav = physics.gravity_vector.y;
+    float grav = physics.gravity_vector.y * (projectile ? 1.0f : max(.01f, PvPFactor("gravity")));
 
     if(2 * grav * flat.y + max_vert * max_vert <= 0.0f) {
         return vec3(0.0f);
@@ -1285,7 +1410,7 @@ vec3 GetVelocityForTarget(const vec3 &in start, const vec3 &in end, float max_ho
 
     time = mix(min_x_time, max_y_time, arc);
     vec3 flat_vel(flat.x / time,
-                  flat.y / time - physics.gravity_vector.y * time * 0.5f,
+                  flat.y / time - grav * time * 0.5f,
                   0.0f);
     // Print("Flat vel: " + flat_vel.x + " " + flat_vel.y + "\n");
     vec3 vel = flat_vel.x * normalize(rel_vec_flat) + vec3(0.0f, flat_vel.y, 0.0f);
@@ -1312,7 +1437,8 @@ void Collided(float posx, float posy, float posz, float impulse, float hardness)
     if(impulse_hardness > 5.0f) {
         const float _impact_damage_mult = 0.005f;
         int old_knocked_out = knocked_out;
-        float damage = impulse * _impact_damage_mult * fall_damage_mult;
+        float fall_scale = LongFallDamageScale(ragdoll_descent_speed);
+        float damage = impulse * _impact_damage_mult * fall_damage_mult * fall_scale;
 
         if(fall_death) {
             damage *= 4.0f;
@@ -1325,11 +1451,13 @@ void Collided(float posx, float posy, float posz, float impulse, float hardness)
         PossibleHeadBleed(damage);
 
         if(!this_mo.controlled || game_difficulty >= 0.5) {
-            ko_shield = max(0, ko_shield - int((time - ragdoll_air_start) * 2.0 * fall_damage_mult));
+            ko_shield = max(0, ko_shield - int((time - ragdoll_air_start) * 2.0 * fall_damage_mult * fall_scale));
         }
 
         ragdoll_air_start = time;
-        TakeDamage(damage);
+        score_hit_kind = 5;
+        TakeDamage(damage, queue_impact_damage > 0.0f ? queued_throw_source : -1);
+        score_hit_kind = 0;
 
         if(old_knocked_out == _awake && knocked_out == _unconscious) {
             string sound = "Data/Sounds/hit/hit_medium_juicy.xml";
@@ -1352,7 +1480,9 @@ void Collided(float posx, float posy, float posz, float impulse, float hardness)
         vec3 pos(posx, posy, posz);
 
         if(queue_impact_damage > 0.0f) {
-            TakeDamage(queue_impact_damage);
+            score_hit_kind = 5;
+            TakeDamage(queue_impact_damage, queued_throw_source);
+            score_hit_kind = 0;
             queue_impact_damage = 0.0f;
 
             if(g_is_throw_trainer) {
@@ -1670,6 +1800,18 @@ void SetTargetID(int id) {
 }
 
 void MovementObjectDeleted(int id) {
+    if (queued_throw_source == id) queued_throw_source = -1;
+    for (uint i = 0; i < progression_wounds.length(); ++i) {
+        if (progression_wounds[i].attacker == id) progression_wounds[i].attacker = -1;
+    }
+    for (uint i = 0; i < score_wounds.length(); ++i) {
+        if (score_wounds[i].source == id) score_wounds[i].source = -1;
+    }
+    if(id == tether_id) {
+        SetTetherID(-1);
+        UnTether();
+    }
+
     if(id == target_id) {
         SetTargetID(-1);
     }
@@ -2332,7 +2474,7 @@ void Breathe(const Timestep& in ts) {
             max_speed = true_max_speed;
         }
 
-        float speed_ratio = length(this_mo.velocity) / max_speed;
+        float speed_ratio = max_speed > 0 ? length(this_mo.velocity) / max_speed : 0.0f;
 
         if(idle_type == _combat) {
             speed_ratio = mix(speed_ratio, 1.0f, 0.5f);
@@ -2462,6 +2604,15 @@ void UpdateMouth(const Timestep &in ts) {
 bool was_controlled = false;
 bool was_editor_mode = false; 
 void Update(int num_frames) {   
+    UpdatePvPTraits(time_step * num_frames);
+    if(score_wounds.length()>0) {
+        ObserveScoreHealth(false, temp_health);
+        ObserveScoreHealth(true, blood_health);
+    }
+    if(coop_cutscene_hold) {
+        this_mo.velocity = vec3(0.0f);
+        return;
+    }
     if(frozen && !this_mo.controlled) {
         if(knocked_out != _dead) {
             Timestep ts(time_step, num_frames);
@@ -2676,7 +2827,7 @@ void Update(int num_frames) {
 
     updated++;
     UpdateMovementDebugSettings();
-    game_difficulty = GetConfigValueFloat("game_difficulty");
+    game_difficulty = ActorBaseDifficulty();
 
     EnterTelemetryZone("A");
 
@@ -3119,10 +3270,17 @@ void Update(int num_frames) {
 
     if(being_executed == FINISHING_THROAT_CUT) {
         int other_id = tether_id;
-        CutThroat();
-        vec3 impulse = this_mo.GetFacing() * 1000.0f;
-        this_mo.rigged_object().ApplyForceToRagdoll(impulse, this_mo.rigged_object().GetIKChainPos("head", 1));
-        ReadCharacterID(other_id).Execute("ChokedOut(" + this_mo.getID() + ", " + CHOKE_KNIFE_CUT + ");");
+        if(!PvPActive() || PvPTrait(this_mo.GetID(), "assassinate") != 0) {
+            float vulnerability = PvPActive() ? PvPFactor("assassination") : 0.0f;
+            if(vulnerability == 0) CutThroat(other_id);
+            else TakeBloodDamage(vulnerability, other_id);
+        }
+        if(knocked_out != _awake) {
+            vec3 impulse = this_mo.GetFacing() * 1000.0f;
+            this_mo.rigged_object().ApplyForceToRagdoll(impulse, this_mo.rigged_object().GetIKChainPos("head", 1));
+            if(MovementObjectExists(other_id))
+                ReadCharacterID(other_id).Execute("ChokedOut(" + this_mo.getID() + ", " + CHOKE_KNIFE_CUT + ");");
+        } else UnTether();
         being_executed = NO_EXECUTION;
     }
 
@@ -3267,14 +3425,36 @@ void EndAnim() {
     this_mo.rigged_object().anim_client().SetAnimatedItemID(1, -1);
 }
 
+void RecoverPartialHealth(float fraction) {
+    if (knocked_out != _awake) {
+        RecoverHealth();
+        cut_throat = false;
+        permanent_health = temp_health = blood_health = block_health = fraction;
+        blood_amount = _max_blood_amount * fraction;
+        return;
+    }
+    permanent_health = mix(permanent_health, 1.0f, fraction);
+    temp_health = mix(temp_health, 1.0f, fraction);
+    blood_health = mix(blood_health, 1.0f, fraction);
+    block_health = mix(block_health, 1.0f, fraction);
+    blood_damage *= 1.0f - fraction;
+    for (uint i = 0; i < progression_wounds.length(); ++i)
+        progression_wounds[i].remaining *= 1.0f - fraction;
+    blood_amount = mix(blood_amount, _max_blood_amount, fraction);
+}
+
 void RecoverHealth() {
+    score_wounds.resize(0);
     if(knocked_out != _awake) {
         fall_death = false;  // (a fall death zone's: up again, the next landing would kill. A level reset clears it offline)
     }
-    SetKnockedOut(_awake);
     blood_health = 1.0f;
+    SetKnockedOut(_awake);
     block_health = 1.0f;
     blood_damage = 0.0f;
+    if(progression_wounds.size() > 0) FlushWoundXP(progression_wounds[0]);
+    progression_wounds.resize(0);
+    progression_bleed_defeater = -1;
     temp_health = 1.0f;
     permanent_health = 1.0f;
     SetOnFire(false);
@@ -3300,13 +3480,16 @@ void Recover() {
     ClearTemporaryDecals();
 }
 
-void CutThroat() {
+void CutThroat(int source = -1) {
     if(!cut_throat) {
         string sound = "Data/Sounds/weapon_foley/cut/flesh_hit.xml";
         PlaySoundGroup(sound, this_mo.position, _sound_priority_very_high);
 
         spurt_sound_delay = _spurt_delay_amount * 0.24f;
         cut_throat = true;
+        score_hit_kind = 3;
+        ScoreDamage(source, true, max(0.0f, blood_health), blood_health);
+        score_hit_kind = 0;
         blood_amount = _max_blood_amount;
         last_blood_particle_id = 0;
         SetKnockedOut(_dead);
@@ -3798,7 +3981,7 @@ vec3 CheckTerminalVelocity(const vec3 &in velocity, const Timestep &in ts) {
 }
 
 void UnTether() {
-    if(tether_id != -1) {
+    if(tether_id != -1 && MovementObjectExists(tether_id)) {
         MovementObject @char = ReadCharacterID(tether_id);
         char.Execute("SetTetherID(-1); UnTether();");
     }
@@ -3937,6 +4120,7 @@ void UpdateState(const Timestep &in ts) {
     trying_to_get_weapon = max(0, trying_to_get_weapon - 1);
 
     if(state == _ragdoll_state) {  // This is not part of the else chain because
+        if(progression_fall_resistance > 0) ragdoll_descent_speed = -this_mo.rigged_object().GetAvgVelocity().y;
         UpdateRagDoll(ts);         // the character may wake up and need other
         HandlePickUp();          // state updates
         // HandleImpalement(ts);
@@ -4136,14 +4320,15 @@ void HandleTethering(const Timestep &in ts) {
                 this_mo.velocity += (this_mo.position - old_pos0) / (ts.step());
                 char.velocity += (char.position - old_pos1) / (ts.step());
 
-                float max_speed = 2.0;
+                float carry = PvPFactor("carry_speed");
+                float max_speed = 2.0f * carry;
 
                 if(length(this_mo.velocity) > max_speed) {
-                    this_mo.velocity = normalize(this_mo.velocity);
+                    this_mo.velocity = normalize(this_mo.velocity) * carry;
                 }
 
                 if(length(char.velocity) > max_speed) {
-                    char.velocity = normalize(char.velocity);
+                    char.velocity = normalize(char.velocity) * carry;
                 }
 
                 char.SetRotationFromFacing(tether_rel);
@@ -4169,16 +4354,22 @@ void HandleTethering(const Timestep &in ts) {
         DropWeapon();
 
         // Choking
+        if(PvPActive() && PvPTrait(this_mo.GetID(), "assassinate") == 0) return;
         MovementObject@ char = ReadCharacterID(tether_id);
         int weap_id = GetCharPrimaryWeapon(char);
 
         if(weap_id == -1 || ReadItemID(weap_id).GetLabel() == "staff") {
-            ko_shield = 0;
-            TakeDamage(ts.step() * mix(0.7f, 0.3f, game_difficulty));
-
-            if(species == _rat) {
-                TakeDamage(ts.step() * 0.4f);
+            // The victim's durability is applied by TakeDamage; the holder's
+            // attack damage supplies the opposing side of the choke contest.
+            float choke_rate = mix(0.7f, 0.3f, game_difficulty) + (species == _rat ? 0.4f : 0.0f);
+            float strength = char.HasVar("p_attack_damage_mult") ? char.GetFloatVar("p_attack_damage_mult") : 1.0f;
+            if(PvPActive()) {
+                strength *= .0001f * PvPTrait(tether_id, "damage") * PvPTrait(tether_id, "choke_damage");
+                if(strength <= 0) return;
+                attacked_by_id = tether_id;
             }
+            ko_shield = 0;
+            TakeDamage(ts.step() * choke_rate * strength,tether_id);
 
             if(knocked_out != _awake) {
                 this_mo.MaterialEvent("choke_fall", this_mo.position);
@@ -4849,6 +5040,7 @@ void RegenerateHealth(const Timestep &in ts) {
     if(blood_damage > 0.0f) {
         float damage = min(time_step, blood_damage);
         blood_damage -= damage;
+        if(progression_wounds.size() > 0) RecordBleeding(damage, max(0.0f, blood_health));
         blood_health -= damage;
 
         if(blood_health <= 0.0f && knocked_out == _awake) {
@@ -5099,6 +5291,7 @@ void Ragdoll(int type) {
 
     if(state != _ragdoll_state) {
         ragdoll_air_start = time;
+        ragdoll_descent_speed = -this_mo.velocity.y;
         HandleAIEvent(_ragdolled);
         ledge_info.on_ledge = false;
         this_mo.Ragdoll();
@@ -5149,6 +5342,8 @@ void LayerRemoved(int id) {
 // Handles what happens if a character was hit.  Includes blocking enemies' attacks, hit reactions, taking damage, going ragdoll and applying forces to ragdoll.
 // Type is a string that identifies the action and thus the reaction, dir is the vector from the attacker to the defender, and pos is the impact position.
 int WasHit(string type, string attack_path, vec3 dir, vec3 pos, int attacker_id, float attack_damage_mult, float attack_knockback_mult) {
+    if(PvPProtectedAlly(attacker_id)) return _miss;
+    if(PvPActive() && MovementObjectExists(attacker_id)) attack_damage_mult *= .01f * PvPTrait(attacker_id, "damage");
     if(attack_path == "") {
         return _invalid;
     }
@@ -5216,7 +5411,8 @@ int WasGrabbed(const vec3 &in dir, const vec3 &in pos, int attacker_id) {
     SetState(_hit_reaction_state);
     hit_reaction_anim_set = true;
     hit_reaction_thrown = true;
-    queue_impact_damage += 0.25;
+    queue_impact_damage += 0.25f;
+    queued_throw_source = attacker_id;
     flip_info.EndFlip();
 
     if(tethered == _TETHERED_REARCHOKED) {
@@ -5576,7 +5772,7 @@ void TakeSharpDamage(float sharp_damage, vec3 pos, int attacker_id, bool allow_h
 
     this_mo.rigged_object().anim_client().AddLayer("Data/Animations/r_painflinch.anm", 8.0f, 0);
     int old_knocked_out = knocked_out;
-    TakeBloodDamage(sharp_damage);
+    TakeBloodDamage(sharp_damage,attacker_id);
 
     if(attack_getter2.HasCutPlane()) {
         vec3 cut_plane_local = attack_getter2.GetCutPlane();
@@ -5657,6 +5853,81 @@ void TakeSharpDamage(float sharp_damage, vec3 pos, int attacker_id, bool allow_h
     }
 }
 
+// Coverage follows body regions, not an invisible global defense multiplier.
+// Recognized authored and added pieces use current-pose body capsules. The
+// legacy host option restores whole-body protection, not mesh-exact collision.
+void CampaignArmorNearest(const vec3 &in point, const vec3 &in a, const vec3 &in b,
+                          float radius, int region, float &inout best, int &inout selected) {
+    vec3 ab = b - a;
+    float len2 = dot(ab, ab);
+    float t = len2 > 0.000001f ? min(1.0f, max(0.0f, dot(point - a, ab) / len2)) : 0.0f;
+    float score = distance_squared(point, a + ab * t) / (radius * radius);
+    if(score < best) { best = score; selected = region; }
+}
+
+bool CampaignArmorProtectsAt(const vec3 &in point) {
+    if(GetConfigValueInt("armor_localized") == 2) return false;
+    if(!GetConfigValueBool("armor_localized")) return g_wearing_metal_armor || campaign_armor_regions != 0 || progression_armor_regions != 0;
+    campaign_authored_armor_regions = Online_AuthoredArmorRegions(this_mo.GetID());
+    if(g_wearing_metal_armor && campaign_authored_armor_regions == 0) return true;
+    int armor_regions = campaign_armor_regions | progression_armor_regions | max(0, campaign_authored_armor_regions);
+    if(armor_regions == 0) return false;
+    float scale = max(0.1f, this_mo.rigged_object().GetCharScale());
+    float best = 1.0f;
+    int region = 0;
+    vec3 head = this_mo.rigged_object().GetAvgIKChainPos("head");
+    vec3 torso = this_mo.rigged_object().GetAvgIKChainPos("torso");
+    CampaignArmorNearest(point, head, head, 0.25f * scale, 4, best, region);
+    int side = dot(point - torso, this_mo.GetFacing()) >= 0 ? 1 : 2;
+    CampaignArmorNearest(point, this_mo.rigged_object().GetIKChainPos("torso", 0),
+        this_mo.rigged_object().GetIKChainPos("torso", 1), 0.28f * scale, side, best, region);
+    CampaignArmorNearest(point, this_mo.rigged_object().GetIKChainPos("leftarm", 0),
+        this_mo.rigged_object().GetIKChainPos("leftarm", 1), 0.15f * scale, 8, best, region);
+    CampaignArmorNearest(point, this_mo.rigged_object().GetIKChainPos("rightarm", 0),
+        this_mo.rigged_object().GetIKChainPos("rightarm", 1), 0.15f * scale, 16, best, region);
+    vec3 left_shoulder = this_mo.rigged_object().GetIKChainPos("leftarm", 2);
+    vec3 right_shoulder = this_mo.rigged_object().GetIKChainPos("rightarm", 2);
+    CampaignArmorNearest(point, left_shoulder, left_shoulder, 0.19f * scale, 32, best, region);
+    CampaignArmorNearest(point, right_shoulder, right_shoulder, 0.19f * scale, 64, best, region);
+    vec3 left_thigh = this_mo.rigged_object().GetIKChainPos("left_leg", 2);
+    vec3 right_thigh = this_mo.rigged_object().GetIKChainPos("right_leg", 2);
+    CampaignArmorNearest(point, left_thigh, left_thigh, 0.21f * scale, 128, best, region);
+    CampaignArmorNearest(point, right_thigh, right_thigh, 0.21f * scale, 256, best, region);
+    return (armor_regions & region) != 0;
+}
+
+void CampaignArmorParryItem(int id, const vec3 &in point) {
+    HandleAIEvent(_damaged);
+    MakeMetalSparks(point);
+    PlaySoundGroup("Data/Sounds/weapon_foley/impact/weapon_metal_hit_metal_strong.xml", point, _sound_priority_high);
+    if(this_mo.network_proxy) {
+        // The host owns the thrown item, while this human's controller owns
+        // their animation. Reflect the blade without replacing their state.
+        ItemObject@ item = ReadItemID(id);
+        item.SetLinearVelocity(this_mo.velocity);
+        item.SetSafe();
+        item.SetAngularVelocity(vec3(RangedRandomFloat(-1,1),RangedRandomFloat(-1,1),RangedRandomFloat(-1,1))*20.0f);
+    } else {
+        // Proxy actors do not run the regular update that expires these lights.
+        int flash_obj_id = CreateObject("Data/Objects/default_light.xml", true);
+        Object@ obj = ReadObjectFromID(flash_obj_id);
+        flash_obj_ids.push_back(flash_obj_id);
+        obj.SetTranslation(point);
+        obj.SetTint(vec3(0.5));
+        ParryItem(id);
+    }
+}
+
+// Optional native callback, evaluated before a thrown blade cuts or embeds.
+// Legacy mode retains the game's original whole-body proximity parry.
+bool CampaignArmorDeflectItem(int id, const vec3 &in point) {
+    if(!GetConfigValueBool("armor_localized") || !ItemExists(id)) return false;
+    ItemObject@ item = ReadItemID(id);
+    if(item.last_held_char_id_ == this_mo.GetID() || !CampaignArmorProtectsAt(point)) return false;
+    CampaignArmorParryItem(id, point);
+    return true;
+}
+
 void MakeMetalSparks(vec3 pos) {
     int num_sparks = rand() % 20;
 
@@ -5672,6 +5943,15 @@ void MakeMetalSparks(vec3 pos) {
 }
 
 int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float attack_damage_mult, float attack_knockback_mult) {
+    float previous = equipped_damage_factor;
+    equipped_damage_factor = ArmorImpactFactor();
+    int result = ResolveAttackImpact(dir, pos, attacker_id, attack_damage_mult, attack_knockback_mult);
+    equipped_damage_factor = previous;
+    return result;
+}
+
+int ResolveAttackImpact(const vec3 &in dir, const vec3 &in pos, int attacker_id, float attack_damage_mult, float attack_knockback_mult) {
+    const bool armor_at_hit = CampaignArmorProtectsAt(pos);
     bool was_unaware = (IsUnaware() == 1);
 
     if(!situation.KnowsAbout(attacker_id) && species == _wolf) {
@@ -5776,7 +6056,8 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
     }
 
     // Apply damage to passive block health
-    float block_damage = attack_getter2.GetBlockDamage() * max(1.0, p_damage_multiplier) * max(1.0, attack_damage_mult);
+    const float blunt_mult = attack_damage_mult;
+    float block_damage = attack_getter2.GetBlockDamage() * max(1.0, p_damage_multiplier) * max(1.0, blunt_mult);
     block_health -= block_damage;
 
     if(char.GetIntVar("species") == _dog && (species != _dog && species != _wolf)) {
@@ -5822,9 +6103,9 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
 
     if(species != _wolf || attacker_is_wolf == 1) {
         if((startled && !this_mo.controlled && species != _dog) ||
-                (state == _attack_state && (!blockable_weapon_attack || (!has_blocking_weapon && !g_wearing_metal_armor)) && species != _dog && RangedRandomFloat(0.0, 0.99) < defender_difficulty) ||
+                (state == _attack_state && (!blockable_weapon_attack || (!has_blocking_weapon && !armor_at_hit)) && species != _dog && RangedRandomFloat(0.0, 0.99) < defender_difficulty) ||
                 (dot(dir, this_mo.GetFacing()) > angle_tolerance && species != _dog) ||
-                (sharp_damage > 0.0f && (!blockable_weapon_attack || (!has_blocking_weapon && !g_wearing_metal_armor)))) {
+                (sharp_damage > 0.0f && (!blockable_weapon_attack || (!has_blocking_weapon && !armor_at_hit)))) {
             can_gameplay_passive_block = false;
         }
     }
@@ -5872,7 +6153,7 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
         }
 
         if(sharp_damage > 0.0f) {
-            if(g_wearing_metal_armor && attacking_with_knife) {
+            if(armor_at_hit && attacking_with_knife) {
                 if(rand() % 2 == 0) {
                     PlaySoundGroup("Data/Sounds/weapon_foley/impact/weapon_metal_hit_metal.xml", pos, _sound_priority_high);
                     MakeMetalSparks(pos);
@@ -5884,7 +6165,7 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
                 }
 
                 TakeSharpDamage(sharp_damage * attack_damage_mult * 0.5, pos, attacker_id, true);
-            } else if(g_wearing_metal_armor && !attacking_with_knife) {
+            } else if(armor_at_hit && !attacking_with_knife) {
                 PlaySoundGroup("Data/Sounds/weapon_foley/cut/flesh_hit.xml", pos, _sound_priority_high);
                 level.SendMessage("cut " + this_mo.getID() + " " + attacker_id);
 
@@ -5935,7 +6216,7 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
             }
 
             float force = attack_getter2.GetForce() * (1.0f - max(0.0f, temp_health * 0.5f)) * attack_knockback_mult;
-            float damage = attack_getter2.GetDamage() * attack_damage_mult;
+            float damage = attack_getter2.GetDamage() * blunt_mult;
 
             if(enemy_primary_weapon_id != -1) {
                 ItemObject@ weap = ReadItemID(enemy_primary_weapon_id);
@@ -6031,7 +6312,7 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
             PlaySoundGroup("Data/Sounds/hit/hit_normal.xml", pos, sound_priority);
         }
 
-        if(g_wearing_metal_armor && rand() % 3 != 0) {
+        if(armor_at_hit && rand() % 3 != 0) {
             PlaySoundGroup("Data/Sounds/weapon_foley/impact/weapon_staff_hit_metal_strong.xml", pos, sound_priority);
         }
 
@@ -6049,7 +6330,7 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
             }
         }
 
-        if((weapon_slots[primary_weapon_slot] != -1 || g_wearing_metal_armor) && can_passive_block) {
+        if((weapon_slots[primary_weapon_slot] != -1 || armor_at_hit) && can_passive_block) {
             level.SendMessage("passive_blocked " + this_mo.getID() + " " + attacker_id);
 
             if(weapon_slots[primary_weapon_slot] != -1) {
@@ -6085,7 +6366,7 @@ int HitByAttack(const vec3 &in dir, const vec3 &in pos, int attacker_id, float a
             }
         }
 
-        if(can_passive_block && g_wearing_metal_armor && weapon_slots[primary_weapon_slot] == -1) {
+        if(can_passive_block && armor_at_hit && weapon_slots[primary_weapon_slot] == -1) {
             PlaySoundGroup("Data/Sounds/weapon_foley/impact/weapon_metal_hit_metal_strong.xml", pos, sound_priority);
             MakeMetalSparks(pos);
             int flash_obj_id = CreateObject("Data/Objects/default_light.xml", true);
@@ -6151,11 +6432,11 @@ void HandleRagdollImpactImpulse(const vec3 &in impulse, const vec3 &in pos, floa
     this_mo.rigged_object().ApplyForceToRagdoll(impulse, pos);
     block_health = 0.0f;
     PossibleHeadBleed(damage);
-    TakeDamage(damage);
+    TakeDamage(damage,attacked_by_id);
 
     if(startled && knocked_out == _awake) {
         PossibleHeadBleed(damage);
-        TakeDamage(damage);
+        TakeDamage(damage,attacked_by_id);
     }
 
     temp_health = max(0.0f, temp_health);
@@ -6167,11 +6448,11 @@ void HandleRagdollImpactImpulseLine(const vec3 &in impulse, const vec3 &in pos, 
     this_mo.rigged_object().ApplyForceLineToRagdoll(impulse, pos, line_dir);
     block_health = 0.0f;
     PossibleHeadBleed(damage);
-    TakeDamage(damage);
+    TakeDamage(damage,attacked_by_id);
 
     if(startled && knocked_out == _awake) {
         PossibleHeadBleed(damage);
-        TakeDamage(damage);
+        TakeDamage(damage,attacked_by_id);
     }
 
     temp_health = max(0.0f, temp_health);
@@ -6302,9 +6583,21 @@ void AchievementEventFloat(string event_str, float val) {
 
 void SetKnockedOut(int val) {
     if(val != _awake && knocked_out == _awake) {
+        if(progression_wounds.size() > 0) FlushWoundXP(progression_wounds[0]);
+        int attacker = progression_bleed_defeater >= 0 ? progression_bleed_defeater : attacked_by_id;
+        bool competitive = CompetitiveRoundLive();
+        int credited = RecordScoreDefeat();
+        if(competitive) attacker = credited;
+        ProgressionReportHit(this_mo.GetID(), attacker, 0.0f, true);
+        Online_DropSurvivalWeapons(this_mo.GetID());
+        progression_bleed_defeater = -1;
         knocked_out_time = the_time;
     }
 
+    if(val == _awake && knocked_out != _awake) {
+        ReportMatchRecovery(this_mo.GetID());
+        ProgressionReportRecovery(this_mo.GetID());
+    }
     knocked_out = val;
 
     if(val == _dead || blood_health <= 0.0f ) {
@@ -6325,9 +6618,6 @@ void SetKnockedOut(int val) {
         }
     }
 
-    if (Online_IsHosting() && (val == _unconscious || val == _dead)) {
-        Online_SendKillMessage(this_mo.GetID(), attacked_by_id);
-    }
 }
 
 int on_fire_loop_handle = -1;
@@ -6466,7 +6756,8 @@ void ReceiveMessage(string msg) {
         token_iter.FindNextToken(msg);
         token = token_iter.GetToken(msg);
 
-        if(token == "true") {
+        // Scripted guard awareness must not seed a lobby bot's team sight reports.
+        if(token == "true" && !lobby_pvp_ai) {
             omniscient = true;
             int num_chars = GetNumCharacters();
 
@@ -6479,7 +6770,7 @@ void ReceiveMessage(string msg) {
                      }
                  }
              }
-        } else if(token == "false") {
+        } else if(token == "false" || token == "true") {
             omniscient = false;
         }
     } else if(token == "set_head_target") {  // params: vec3 pos, float control
@@ -6725,6 +7016,7 @@ void SendDamageToPeer() {
 }
 
 void CharacterDefeated() {
+    if(!AllowsSoloCinematics() || zone_killed != 0) return;
     array<int> player_ids = GetPlayerCharacterIDs();
 
     if(player_ids.size() != 0) {
@@ -6749,17 +7041,15 @@ void CharacterDefeated() {
         Log(info, "Num_threats: " + num_threats);
         const float kDistanceThreshold = 10.0 * 10.0;
 
-        if(zone_killed == 0) {
-            if(this_mo.controlled || (IsAggro() == 1 && num_threats == 0 && distance_squared(this_mo.position, player_char.position) < kDistanceThreshold)) {
-                TimedSlowMotion(0.1f, 0.7f, 0.05f);
-            }
+        if(this_mo.controlled || (IsAggro() == 1 && num_threats == 0 && distance_squared(this_mo.position, player_char.position) < kDistanceThreshold)) {
+            TimedSlowMotion(0.1f, 0.7f, 0.05f);
         }
     }
 }
 
 float last_damaged_time = 0.0;
 
-void TakeDamage(float how_much) {
+void TakeDamage(float how_much, int score_source = -1) {
     last_damaged_time = time;
 
 
@@ -6773,14 +7063,19 @@ void TakeDamage(float how_much) {
     const float _permananent_damage_mult = 0.4f;
 
     if(invincible == false) {
-        how_much *= p_damage_multiplier;
+        how_much *= p_damage_multiplier * equipped_damage_factor / ProgressionDurabilityMultiplier(progression_health);
+        if(!fall_death && zone_killed == 0) how_much /= max(.01f, PvPFactor("bone"));
 
         if(ko_shield > 0) {
             how_much = 0.0;
         }
 
+        float effective_damage = min(max(0.0f, temp_health), max(0.0f, how_much));
+        ScoreDamage(score_source,false,effective_damage,temp_health);
         temp_health -= how_much;
         permanent_health -= how_much * _permananent_damage_mult;
+        if(knocked_out == _awake && effective_damage > 0.0f)
+            ProgressionReportHit(this_mo.GetID(), score_source >= 0 ? score_source : attacked_by_id, effective_damage, false);
     }
 
     if(temp_health <= 0.0f && knocked_out == _awake) {
@@ -6804,7 +7099,7 @@ void TakeDamage(float how_much) {
 
 }
 
-void TakeBloodDamage(float how_much) {
+void TakeBloodDamage(float how_much, int score_source = -1) {
     last_damaged_time = time;
 
     if(this_mo.controlled) {
@@ -6812,10 +7107,15 @@ void TakeBloodDamage(float how_much) {
     }
 
     HandleAIEvent(_damaged);
-    how_much *= p_damage_multiplier;
+    how_much *= p_damage_multiplier * equipped_damage_factor / ProgressionDurabilityMultiplier(progression_flesh_health);
+    how_much /= max(.01f, PvPFactor("bleed"));
 
     if(invincible == false) {
+        float effective_damage = min(max(0.0f, blood_health), max(0.0f, how_much));
+        ScoreDamage(score_source,true,effective_damage,blood_health);
         blood_health -= how_much;
+        if(knocked_out == _awake && effective_damage > 0.0f)
+            ProgressionReportHit(this_mo.GetID(), score_source >= 0 ? score_source : attacked_by_id, effective_damage, false);
 
         if(permanent_health > blood_health) {
             permanent_health -= how_much * 0.5f;
@@ -6831,8 +7131,22 @@ void TakeBloodDamage(float how_much) {
 }
 
 void TakeDelayedBloodDamage(float how_much) {
-    how_much *= p_damage_multiplier;
+    // Scale the wound at impact. Later ticks keep the same damage and owner
+    // even if the attacker leaves or the victim is struck by someone else.
+    how_much *= p_damage_multiplier * equipped_damage_factor / ProgressionDurabilityMultiplier(progression_flesh_health);
+    how_much /= max(.01f, PvPFactor("bleed"));
     blood_damage += how_much;
+    if(how_much > 0.0f) {
+        uint count = progression_wounds.size();
+        if(count > 0 && progression_wounds[count - 1].attacker == attacked_by_id) {
+            progression_wounds[count - 1].remaining += how_much;
+        } else {
+            ProgressionWound wound;
+            wound.attacker = attacked_by_id;
+            wound.remaining = how_much;
+            progression_wounds.insertLast(wound);
+        }
+    }
 }
 
 // Animation events are created by the animation files themselves. For example, when the run animation is played, it calls HandleAnimationEvent( "leftrunstep", left_foot_pos ) when the left foot hits the ground.
@@ -6911,6 +7225,13 @@ void HandleEditorAttachment(int which, int attachment_type, bool mirror) {
         weapon_slots[weap_slot] = -1;  // (Overgrowth Online: it was deleted under us)
     }
 
+    // Replayed/reset attachment messages must not put one object in both a
+    // hand and a sheath, or try to fit an item inside itself.
+    for(int i = 0; i < int(weapon_slots.length()); ++i) {
+        if(i != weap_slot && weapon_slots[i] == which) weapon_slots[i] = -1;
+    }
+    if(weapon_slots[weap_slot] == which) return;
+
     if(weapon_slots[weap_slot] != -1) {
         Log(info, "Slot already has item " + weapon_slots[weap_slot]);
         bool new_goes_in_old = DoesItemFitInItem(which, weapon_slots[weap_slot]);
@@ -6923,11 +7244,7 @@ void HandleEditorAttachment(int which, int attachment_type, bool mirror) {
         } else if(old_goes_in_new) {
             Log(info, "Item " + weapon_slots[weap_slot] + " could fit in item " + which);
 
-            if(which < int(weapon_slots.length())) {
-                weapon_slots[weap_slot + 2] = weapon_slots[which];
-            } else {
-                Log(error, "Tried to reference weapon_slots out of array bounds");
-            }
+            weapon_slots[weap_slot + 2] = which;
         } else {
             Log(info, "Neither item can fit in the other");
         }
@@ -6972,10 +7289,10 @@ void WeaponRemovedFromBody(int weapon_id, int remover_id) {
 
     if(knocked_out != _dead) {
         if((species == _wolf || species == _dog) && ko_shield > 1) {
-            TakeBloodDamage(0.1);
+            TakeBloodDamage(0.1f, remover_id);
             ko_shield = max(0, ko_shield - 1);
         } else {
-            TakeBloodDamage(100.0);
+            TakeBloodDamage(100.0f, remover_id);
             ko_shield = 0;
 
             if(remover_id != -1 && ObjectExists(remover_id) && ReadCharacterID(remover_id).controlled) {
@@ -7121,10 +7438,12 @@ void HandleAnimationMiscEvent(const string &in event, const vec3 &in world_pos) 
 }
 
 void AISound(vec3 pos, float max_range, SoundType type) {
+    max_range *= StealthRangeMultiplier(this_mo);
     // DebugDrawWireSphere(pos, max_range, vec3(1.0f), _fade);
     string msg = "nearby_sound " + pos.x + " " + pos.y + " " + pos.z + " " + max_range + " " + this_mo.getID() + " " + type;
     array<int> nearby_characters;
-    GetCharactersInSphere(pos, max_range * 2.0, nearby_characters);
+    // Rabbits hear twice as far, and sampled perception can add up to 50%.
+    GetCharactersInSphere(pos, max_range * 3.0f, nearby_characters);
     int num_chars = nearby_characters.size();
 
     for(int i = 0; i < num_chars; ++i) {
@@ -7503,7 +7822,8 @@ void UpdateGroundMovementControls(const Timestep &in ts) {
 
         // If the characters has been touching the ground for longer than kJUMP_THRESHOLD_TIME and isn't already jumping, update variables
         // Actual jump is activated after the if(pre_jump) clause below.
-        if(WantsToJump() && on_ground_time > kJUMP_THRESHOLD_TIME && !pre_jump) {
+        if(p_jump_initial_velocity <= 0.0f) pre_jump = false;
+        else if(WantsToJump() && on_ground_time > kJUMP_THRESHOLD_TIME && !pre_jump) {
             int jump_arm_layer = this_mo.rigged_object().anim_client().AddLayer("Data/Animations/r_jump_arms.anm", 2.0f, 0);
             this_mo.rigged_object().anim_client().SetLayerOpacity(jump_arm_layer, 0.5f);
             pre_jump = true;
@@ -7528,7 +7848,7 @@ void UpdateGroundMovementControls(const Timestep &in ts) {
                     jump_info.StartJump(GetTargetJumpVelocity(), true);
                     breath_speed += 2.0f;
                 } else {
-                    float speed_mult = min(1.0f, length(this_mo.velocity) / max_speed + 0.2f);
+                    float speed_mult = max_speed > 0 ? min(1.0f, length(this_mo.velocity) / max_speed + 0.2f) : 0.0f;
                     jump_info.StartJump(target_velocity * speed_mult, false);
                     breath_speed += 2.0f;
                 }
@@ -7588,10 +7908,13 @@ void UpdateGroundMovementControls(const Timestep &in ts) {
 
     float curr_speed = length(this_mo.velocity);
 
+    if(tethered == _TETHERED_REARCHOKE) max_speed *= PvPFactor("carry_speed");
+    // Keep thrust tangent to the ground even with very large slope modifiers.
+    float slope_cost = adjusted_vel.y * PvPFactor(adjusted_vel.y > 0 ? "incline" : "decline");
     if(this_mo.controlled) {
-        max_speed *= 1.0 - adjusted_vel.y;
+        max_speed *= 1.0 - slope_cost;
     } else {
-        max_speed *= mix(1.0, 1.0 - adjusted_vel.y, 0.7);  // AI characters are less affected by slopes
+        max_speed *= mix(1.0, 1.0 - slope_cost, 0.7);  // AI characters are less affected by slopes
     }
 
     max_speed = max(curr_speed * 0.98f, max_speed);
@@ -7679,6 +8002,12 @@ float GetCloseAttackRange() {
     return (_close_attack_range + range_extender * 0.5f) * this_mo.rigged_object().GetCharScale();
 }
 
+bool CanRearChoke(MovementObject@ victim) {
+    int kind = victim.GetIntVar("species");
+    return kind != _dog && kind != _wolf &&
+           (victim.GetBoolVar("asleep") || dot(victim.GetFacing(), this_mo.position - victim.position) < 0.0f);
+}
+
 // Executed only when the  character is in _movement_state. Called by UpdateGroundControls()
 void UpdateGroundAttackControls(const Timestep &in ts) {
     if(IsLayerAttacking()) {
@@ -7714,6 +8043,17 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
             }
         }
 
+        // A melee strike needs a target to start. Keep hostile targets first
+        // and only let a player intentionally facing a teammate strike them.
+        if(attack_id < 0 && this_mo.controlled && PvPActive() && PvPRule("friendly_fire") != 0) {
+            int ally = GetAttackTarget(range, _TC_ALLY | _TC_CONSCIOUS | _TC_NON_STATIC);
+            if(ally >= 0) {
+                vec3 towards = ReadCharacterID(ally).position - this_mo.position;
+                towards.y = 0.0f;
+                if(dot(towards, camera.GetFlatFacing()) > 0.8f * length(towards)) attack_id = ally;
+            }
+        }
+
         // If no conscious targets, check for unconscious
         if(attack_id == -1) {
             int closest_id = GetClosestCharacterID(max(range, 10.0), _TC_ENEMY | _TC_CONSCIOUS);
@@ -7738,7 +8078,18 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
         }
 
         throw_id = GetClosestCharacterID(temp_range, _TC_ENEMY | _TC_CONSCIOUS | _TC_NON_RAGDOLL | _TC_THROWABLE);
-        sneak_throw_id = GetClosestCharacterID(range, _TC_ENEMY | _TC_CONSCIOUS | _TC_NON_RAGDOLL | _TC_UNAWARE);
+        if(!lobby_pvp_ai) {
+            sneak_throw_id = GetClosestCharacterID(range, _TC_ENEMY | _TC_CONSCIOUS | _TC_NON_RAGDOLL | _TC_UNAWARE);
+        }
+    }
+
+    // A PvP bot closes on one specific opponent. A nearer bystander must
+    // never replace that opponent when the bot reaches grab range.
+    if(lobby_pvp_ai && MovementObjectExists(pvp_choke_target) &&
+       Online_UnawareOf(pvp_choke_target, this_mo.GetID())) {
+        float reach = range + _leg_sphere_size;
+        if(distance_squared(this_mo.position, ReadCharacterID(pvp_choke_target).position) <= reach * reach)
+            sneak_throw_id = pvp_choke_target;
     }
 
     if(throw_id != -1) {
@@ -7760,7 +8111,7 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
     {
         MovementObject @char = ReadCharacterID(sneak_throw_id);
 
-        if((char.GetBoolVar("asleep") || dot(char.GetFacing(), this_mo.position - char.position) < 0.0) && (char.GetIntVar("species") != _dog && char.GetIntVar("species") != _wolf)) {
+        if(CanRearChoke(char)) {
             if(this_mo.controlled) {
                 AchievementEvent("player_sneak_attacked");
             }
@@ -7910,6 +8261,7 @@ void UpdateGroundControls(const Timestep &in ts) {
         UpdateGroundAttackControls(ts);
     } else if(tethered == _TETHERED_REARCHOKE &&
             (WantsToThroatCut()) &&
+            (!PvPActive() || PvPTrait(tether_id, "assassinate") != 0) &&
             !executing &&
             (weapon_slots[primary_weapon_slot] != -1 && ReadItemID(weapon_slots[primary_weapon_slot]).GetLabel() != "staff")) {
         // Cut victim's throat
@@ -8097,7 +8449,15 @@ void SetOnGround(bool _on_ground) {
 float GetVisionDistance(const vec3 &in target_pos) {
     float direct_vision = dot(this_mo.GetFacing(), normalize(target_pos - this_mo.position));
     direct_vision = max(0.0f, direct_vision);
-    return direct_vision * vision_threshold;
+    return direct_vision * vision_threshold * campaign_perception_mult;
+}
+
+float StealthRangeMultiplier(MovementObject@ character) {
+    bool crouched = character.HasVar("duck_amount") && character.GetFloatVar("duck_amount") >= 0.5f;
+    string stat = crouched ? "progression_stealth_active" : "progression_stealth_passive";
+    int rank = character.HasVar(stat) ? character.GetIntVar(stat) : 0;
+    const float active_range = ProgressionStealthRange(rank);
+    return crouched ? active_range : mix(1.0f, active_range, 0.5f);
 }
 
 void GetMatchingCharactersInArray(array<int> &in characters, array<int> &out matching_characters, uint16 flags) {
@@ -8156,8 +8516,11 @@ void GetMatchingCharactersInArray(array<int> &in characters, array<int> &out mat
             continue;
         }
 
-        if(flags & _TC_UNAWARE != 0 && char.QueryIntFunction("int IsUnaware()")!=1) {
-            continue;
+        if(flags & _TC_UNAWARE != 0) {
+            // A player looking away only qualifies for the rear grab, never
+            // the fallback frontal throw against a startled guard.
+            if((char.controlled && !CanRearChoke(char)) || !Online_UnawareOf(char.GetID(), this_mo.GetID()))
+                continue;
         }
 
         if(flags & _TC_ON_LEDGE != 0 && char.QueryIntFunction("int IsOnLedge()")!=1) {
@@ -8316,7 +8679,7 @@ void GetVisibleCharacters(uint16 flags, array<int> &visible_characters) {
         GetFOVMesh(fov_peripheral[0], fov_peripheral[1], points);
 
         for(int i = 0, len = points.size(); i < len; ++i) {
-            points[i] *= fov_peripheral[2];
+            points[i] *= fov_peripheral[2] * campaign_perception_mult;
         }
 
         CreateCustomHull(fov_path, points);
@@ -8336,7 +8699,7 @@ void GetVisibleCharacters(uint16 flags, array<int> &visible_characters) {
         GetFOVMesh(fov_focus[0], fov_focus[1], points);
 
         for(int i = 0, len = points.size(); i < len; ++i) {
-            points[i] *= fov_focus[2];
+            points[i] *= fov_focus[2] * campaign_perception_mult;
         }
 
         CreateCustomHull(fov_path, points);
@@ -8383,11 +8746,20 @@ void GetVisibleCharacters(uint16 flags, array<int> &visible_characters) {
     vec3 head_pos = this_mo.rigged_object().GetAvgIKChainPos(head_string);
 
     for(uint i = 0; i < nearby_characters.size(); ++i) {
-        if(this_mo.getID() != nearby_characters[i] &&
-                !ReadCharacterID(nearby_characters[i]).static_char &&
-                VisibilityCheck(head_pos, ReadCharacterID(nearby_characters[i]))) {
-            visible_characters.push_back(nearby_characters[i]);
+        int id = nearby_characters[i];
+        if(this_mo.getID() == id) continue;
+        MovementObject@ candidate = ReadCharacterID(id);
+        if(candidate.static_char) continue;
+        float concealment = this_mo.OnSameTeam(candidate) ? 1.0f : StealthRangeMultiplier(candidate);
+        if(concealment < 1.0f) {
+            // Preserve the authored focus/peripheral angles and walls. A
+            // target's stance reduces only the ranges of cones containing it.
+            float range = nearby_characters_peripheral.find(id) >= 0 ? fov_peripheral[2] : 0.0f;
+            if(nearby_characters_focus.find(id) >= 0) range = max(range, fov_focus[2]);
+            range *= campaign_perception_mult * concealment;
+            if(distance_squared(head_pos, candidate.position) > range * range) continue;
         }
+        if(VisibilityCheck(head_pos, candidate)) visible_characters.push_back(id);
     }
 
     LeaveTelemetryZone();  // GetVisibleCharacters
@@ -9018,7 +9390,9 @@ void HandleAirCollisions(const Timestep &in ts) {
             if(shock > temp_shock_damage_threshold || fall_death) {
                 int old_ko_shield = ko_shield;
                 ko_shield = 0;
-                TakeDamage((shock - temp_shock_damage_threshold) * _shock_damage_multiplier * fall_damage_mult);
+                score_hit_kind = 5;
+                TakeDamage((shock - temp_shock_damage_threshold) * _shock_damage_multiplier * fall_damage_mult * LongFallDamageScale(shock));
+                score_hit_kind = 0;
                 ko_shield = old_ko_shield;
 
                 if(knocked_out == _unconscious) {
@@ -10074,6 +10448,12 @@ void Execute(ExecutionType type) {
 }
 
 void HandleCollisionsBetweenTwoCharacters(MovementObject @other) {
+    // Hidden cinematic companions are held by the session, not participants in
+    // physical separation. Do not accumulate pushes for their eventual release.
+    if(coop_cutscene_hold ||
+       (other.HasVar("coop_cutscene_hold") && other.GetBoolVar("coop_cutscene_hold"))) {
+        return;
+    }
     if(state == _ragdoll_state ||
             reset_no_collide > the_time - 0.2f ||
             other.GetIntVar("state") == _ragdoll_state ||
@@ -10093,7 +10473,23 @@ void HandleCollisionsBetweenTwoCharacters(MovementObject @other) {
         if(distance_squared(this_com, other_com) < distance_threshold * distance_threshold) {
             vec3 dir = other_com - this_com;
             float dist = length(dir);
-            dir /= dist;
+            if(dist > 0.0001f) {
+                dir /= dist;
+            } else {
+                // Freshly placed players can have exactly coincident centers.
+                // Dividing by zero poisoned BOTH characters' position and push
+                // velocity. Prefer their actual horizontal separation; if they
+                // coincide too, choose opposite directions from stable IDs.
+                dir = other.position - this_mo.position;
+                dir.y = 0.0f;
+                if(length_squared(dir) > 0.00000001f) {
+                    dir = normalize(dir);
+                } else {
+                    int mine = Online_ToSharedID(this_mo.GetID());
+                    int theirs = Online_ToSharedID(other.GetID());
+                    dir = vec3(mine < theirs ? 1.0f : -1.0f, 0.0f, 0.0f);
+                }
+            }
             dir *= distance_threshold - dist;
             vec3 other_push = dir * 0.5f / (time_step) * 0.15f;
 
@@ -10218,19 +10614,38 @@ int DropWeapon() {
     return dropped_item;
 }
 
-vec3 CalcLaunchVel(vec3 start, vec3 end, float mass, vec3 vel, vec3 targ_vel, float &out time) {
-    vec3 dir = normalize(end - start);
-    vec3 flat_dir = normalize(vec3(dir.x, 0.0f, dir.z));
-    float flat_launch_speed = _base_launch_speed / max(1.0f, mass) +
-                                dot(flat_dir, this_mo.velocity);
-    float max_up_speed = this_mo.velocity.y + _base_up_speed / max(1.0f, mass);
-    float arc = 0.0f;
-    vec3 launch_vel = GetVelocityForTarget(start, end, flat_launch_speed, max_up_speed, arc, time);
-    launch_vel = GetVelocityForTarget(start, end + targ_vel * time, flat_launch_speed, max_up_speed, arc, time);
-    launch_vel = GetVelocityForTarget(start, end + targ_vel * time, flat_launch_speed, max_up_speed, arc, time);
+float ThrowRangeFactor() {
+    return scaling_throw_distance * ProgressionThrowDistance(progression_throw_distance) * PvPFactor("throw_distance");
+}
 
-    if(launch_vel == vec3(0.0f)) {
-        launch_vel = flat_launch_speed * flat_dir + vec3(0.0f, max_up_speed, 0.0f);
+float ThrowLaunchFactor() {
+    // The PvP targeting distance is independent of physical launch speed.
+    return sqrt(scaling_throw_distance * ProgressionThrowDistance(progression_throw_distance)) *
+           scaling_throw_speed * ProgressionThrowSpeed(progression_throw_speed) * PvPFactor("throw_speed");
+}
+
+vec3 CalcLaunchVel(vec3 start, vec3 end, float mass, vec3 vel, vec3 targ_vel, float &out time) {
+    vec3 flat_delta(end.x-start.x, 0, end.z-start.z);
+    float distance_flat = length(flat_delta);
+    float strength = ThrowLaunchFactor() / max(1.0f, mass);
+    float max_up_speed = max(0.1f, vel.y + _base_up_speed * strength);
+    if(distance_flat < 0.001f) {
+        time = max(0.05f, abs(end.y-start.y) / max_up_speed);
+        return vec3(0, end.y >= start.y ? max_up_speed : -max_up_speed, 0);
+    }
+    vec3 flat_dir = flat_delta / distance_flat;
+    float flat_launch_speed = max(0.1f, _base_launch_speed * strength + dot(flat_dir, vel));
+    vec3 launch_vel;
+    time = 0;
+    for(int i = 0; i < 3; ++i) {
+        vec3 aim = end + targ_vel * time;
+        launch_vel = GetVelocityForTarget(start, aim, flat_launch_speed, max_up_speed, 0, time, true);
+        if(launch_vel == vec3(0)) {
+            // Free aim and unreachable targets still need a finite spin interval.
+            time = max(0.05f, distance_flat / flat_launch_speed);
+            launch_vel = flat_launch_speed * flat_dir + vec3(0, max_up_speed, 0);
+            break;
+        }
     }
 
     if(length(launch_vel) > flat_launch_speed + max_up_speed) {
@@ -10257,7 +10672,7 @@ void ThrowWeapon(int slot) {
             vec3 end = this_mo.position + this_mo.GetFacing() * 100.0f;
             vec3 target_vel;
 
-            if(target_id != -1) {
+            if(MovementObjectExists(target)) {
                 MovementObject@ char = ReadCharacterID(target);
                 end = char.rigged_object().GetAvgIKChainPos("torso");
                 target_vel = char.velocity;
@@ -10276,7 +10691,7 @@ void ThrowWeapon(int slot) {
             vec3 launch_vel = CalcLaunchVel(start, end, effective_mass, this_mo.velocity, target_vel, time);
 
             if(ThrowTargeting()) {
-                float flat_launch_speed = _base_launch_speed / max(1.0f, effective_mass) +
+                float flat_launch_speed = _base_launch_speed * ThrowLaunchFactor() / max(1.0f, effective_mass) +
                                             dot(camera.GetFlatFacing(), this_mo.velocity);
                 launch_vel = camera.GetFacing() * flat_launch_speed;
             }
@@ -10293,7 +10708,8 @@ void ThrowWeapon(int slot) {
             if((io.GetLabel() == "spear" || io.GetLabel() == "staff") && throw_anim) {
                 io.SetThrownStraight();
             } else {
-                io.SetAngularVelocity((normalize(ang_vel)* 6.28318f * num_turns) / time + twist_ang_vel);
+                if(length_squared(ang_vel) > 0.000001f)
+                    io.SetAngularVelocity((normalize(ang_vel)* 6.28318f * num_turns) / time + twist_ang_vel);
 
                 mat4 mat = io.GetPhysicsTransform();
                 int num_lines = io.GetNumLines();
@@ -10303,9 +10719,11 @@ void ThrowWeapon(int slot) {
                     vec3 blade_end = mat * io.GetLineEnd(num_lines - 1);
                     vec3 blade_dir = normalize(blade_end - blade_start);
                     vec3 target_dir = normalize(end - start);
-                    vec3 axis = normalize(cross(blade_dir, target_dir));
-                    float angle = acos(dot(blade_dir, target_dir));
-                    io.SetAngularVelocity(axis * (angle + 6.28318f * num_turns) / time);
+                    vec3 axis = cross(blade_dir, target_dir);
+                    if(length_squared(axis) > 0.000001f) {
+                        float angle = acos(max(-1.0f, min(1.0f, dot(blade_dir, target_dir))));
+                        io.SetAngularVelocity(normalize(axis) * (angle + 6.28318f * num_turns) / time);
+                    }
                 }
 
                 io.SetLinearVelocity(launch_vel);
@@ -10337,6 +10755,7 @@ int GetNumHandsFree() {
 
 bool IsItemPickupable(ItemObject@ item_obj) {
     int item_obj_id = item_obj.GetID();
+    if(!PvPCanPickUp(item_obj_id)) return false;
 
     if(ObjectExists(item_obj_id) && !ReadObjectFromID(item_obj.GetID()).GetEnabled()) {
         return false;
@@ -10477,7 +10896,7 @@ void StartSheathing(int slot) {
 }
 
 int GetThrowTarget() {
-    float max_throw_range = 10.0f;
+    float max_throw_range = 10.0f * ThrowRangeFactor();
 
     if(weapon_slots[primary_weapon_slot] != -1 && ReadItemID(weapon_slots[primary_weapon_slot]).GetLabel() == "spear") {
         max_throw_range *= 2.0f;
@@ -10497,8 +10916,9 @@ int GetThrowTarget() {
                 situation.known_chars[known_id].last_seen_time > time - 1.0 &&
                 !this_mo.OnSameTeam(mo) && mo.GetIntVar("state") != _ragdoll_state &&
                 distance_squared(this_mo.position, mo.position) > min_throw_range_squared) {
-            vec3 cam_dir = normalize(mo.position - camera.GetPos());
-            float cam_dot_val = dot(cam_dir, camera.GetFacing());
+            vec3 aim_origin = this_mo.controlled ? camera.GetPos() : this_mo.position;
+            vec3 aim_direction = this_mo.controlled ? camera.GetFacing() : this_mo.GetFacing();
+            float cam_dot_val = dot(normalize(mo.position - aim_origin), aim_direction);
 
             if(cam_dot_val > 0.4 && cam_dot_val > best_dot) {
                 best_dot = cam_dot_val;
@@ -10638,6 +11058,12 @@ bool CanGrabWeaponFromBody(ItemObject@ item_obj) {
 }
 
 void HandlePickUp() {
+    // Authored partial armor also catches thrown blades before its first melee
+    // hit. Recheck at a bounded rate as equipment is attached or removed.
+    if(time >= campaign_authored_armor_check_time) {
+        campaign_authored_armor_regions = Online_AuthoredArmorRegions(this_mo.GetID());
+        campaign_authored_armor_check_time = time + 1.0f;
+    }
     if((WantsToDropItem() && throw_knife_layer_id == -1) || knocked_out != _awake) {
         DropWeapon();
     }
@@ -10655,7 +11081,7 @@ void HandlePickUp() {
                 vec3 vel = io.GetLinearVelocity();
 
                 if(length_squared(vel) > 5.0f && dot(this_mo.GetFacing(), vel) < 0.0f) {
-                    if(io.GetNumHands() > GetNumHandsFree()) {
+                    if(!PvPCanPickUp(nearest_thrown_id) || io.GetNumHands() > GetNumHandsFree()) {
                         HandleWeaponWeaponCollision(nearest_thrown_id);
                         ParryItem(nearest_thrown_id);
                     } else {
@@ -10665,24 +11091,15 @@ void HandlePickUp() {
             }
         }
 
-        if(g_wearing_metal_armor) {
+        if(g_wearing_metal_armor || campaign_armor_regions != 0 || progression_armor_regions != 0 || campaign_authored_armor_regions > 0) {
             int nearest_thrown_id = GetNearestThrownWeapon(this_mo.position, 2.0f);
 
             if(nearest_thrown_id != -1) {
                 ItemObject@ io = ReadItemID(nearest_thrown_id);
                 vec3 vel = io.GetLinearVelocity();
 
-                if(io.last_held_char_id_ != this_mo.GetID() && length_squared(vel) > 5.0f) {
-                    HandleAIEvent(_damaged);
-                    vec3 point = io.GetPhysicsPosition();
-                    MakeMetalSparks(point);
-                    PlaySoundGroup("Data/Sounds/weapon_foley/impact/weapon_metal_hit_metal_strong.xml", point, _sound_priority_high);
-                    int flash_obj_id = CreateObject("Data/Objects/default_light.xml", true);
-                    Object@ obj = ReadObjectFromID(flash_obj_id);
-                    flash_obj_ids.push_back(flash_obj_id);
-                    obj.SetTranslation(point);
-                    obj.SetTint(vec3(0.5));
-                    ParryItem(nearest_thrown_id);
+                if(io.last_held_char_id_ != this_mo.GetID() && length_squared(vel) > 5.0f && CampaignArmorProtectsAt(io.GetPhysicsPosition())) {
+                    CampaignArmorParryItem(nearest_thrown_id, io.GetPhysicsPosition());
                 }
             }
         }
@@ -10847,6 +11264,11 @@ float level_control_time = -10.0;
 bool enablePrototypeFirstPersonMode = false;
 
 void ApplyCameraControls(const Timestep &in ts) {
+    // A campaign retry can delete a generated enemy between Update and Draw.
+    if(target_id != -1 && !MovementObjectExists(target_id)) {
+        target_id = -1;
+        autocam.target_weight = 0.0f;
+    }
     if(!level.HasFocus()) {
         SetGrabMouse(true);
     }
@@ -10930,7 +11352,7 @@ void ApplyCameraControls(const Timestep &in ts) {
     }
 
     if(!camera.GetAutoCamera()) {
-        if(!level.HasFocus() && cam_input) {
+        if(!PlayerMenuHasFocus(this_mo.controller_id) && cam_input) {
             // Handle direct camera rotation control
             target_rotation -= GetLookXAxis(this_mo.controller_id);
             target_rotation2 -= GetLookYAxis(this_mo.controller_id);
@@ -11030,7 +11452,7 @@ void ApplyCameraControls(const Timestep &in ts) {
         target_rotation2 = mix(target_rotation2, old_tr2, min(1.0f, auto_cam_override));
 
         // Apply manual camera rotation input
-        if(!level.HasFocus() && cam_input) {
+        if(!PlayerMenuHasFocus(this_mo.controller_id) && cam_input) {
             target_rotation -= GetLookXAxis(this_mo.controller_id);
             target_rotation2 -= GetLookYAxis(this_mo.controller_id);
         }
@@ -11127,14 +11549,6 @@ void ApplyCameraControls(const Timestep &in ts) {
     cam_rotation2 = cam_rotation2 * inertia +
         target_rotation2 * (1.0f - inertia);
 
-    if(old_cam_pos == vec3(0.0f)) {
-        old_cam_pos = camera.GetPos();
-    }
-
-    if(!shared_cam) {
-        old_cam_pos += this_mo.velocity * ts.step();
-    }
-
     // Transition from ragdoll camera back to normal camera
     if(ragdoll_cam_recover_time > 0.0f) {
         cam_pos = mix(cam_pos, ragdoll_cam_pos, ragdoll_cam_recover_time);
@@ -11142,7 +11556,10 @@ void ApplyCameraControls(const Timestep &in ts) {
     }
 
     // Apply camera position inertia
-    cam_pos = mix(cam_pos, old_cam_pos, pow(0.8f, ts.frames()));
+    if(has_camera_history) {
+        if(!shared_cam) old_cam_pos += this_mo.velocity * ts.step();
+        cam_pos = mix(cam_pos, old_cam_pos, pow(0.8f, ts.frames()));
+    }
 
     camera.SetVelocity(this_mo.velocity);
 
@@ -11254,6 +11671,10 @@ void ApplyCameraControls(const Timestep &in ts) {
     camera.SetFOV(mix(current_fov, level_cam_fov, level_cam_weight));
     camera.SetPos(mix(cam_pos, level_cam_pos, level_cam_weight));
     camera.SetDistance(mix(cam_distance, 0.0f, level_cam_weight));
+    if(!has_camera_history) {
+        camera.FixDiscontinuity();
+        has_camera_history = true;
+    }
 
     if(this_mo.focused_character) {
         UpdateListener(camera.GetPos(), vec3(0, 0, 0), camera.GetFacing(), camera.GetUpVector());
@@ -12673,7 +13094,7 @@ void DrawArms(const BoneTransform &in chest_transform, const BoneTransform &in l
                 max_speed = true_max_speed;
             }
 
-            float arm_loose = 1.0f - length(this_mo.velocity) / max_speed;
+            float arm_loose = max_speed > 0 ? 1.0f - length(this_mo.velocity) / max_speed : 1.0f;
 
             if(idle_type == _combat) {
                 arm_loose = 0.0f;
@@ -15431,7 +15852,7 @@ void DoHipIK(BoneTransform &inout hip_offset, quaternion &inout hip_rotate, int 
 
 void ApplyPhysics(const Timestep &in ts) {
     if(!on_ground) {
-        this_mo.velocity += physics.gravity_vector * ts.step();
+        this_mo.velocity += physics.gravity_vector * ts.step() * PvPFactor("gravity");
     }
 
     if(on_ground) {
@@ -15446,11 +15867,88 @@ void ApplyPhysics(const Timestep &in ts) {
                 max_speed = true_max_speed;
             }
 
-            float exp = _walk_accel * time_step * -1 / max_speed;
+            float exp = _walk_accel * time_step * -1 / max(.001f, max_speed);
             float current_movement_friction = pow(e, exp);
             this_mo.velocity *= pow(current_movement_friction, ts.frames());
         }
     }
+}
+
+void CampaignRememberAuthoredParameters() {
+    campaign_authored_resistance = p_damage_multiplier;
+    campaign_authored_damage = p_attack_damage_mult;
+    campaign_authored_aggression = p_aggression;
+    campaign_authored_ground_aggression = p_ground_aggression;
+    campaign_authored_block_skill = p_block_skill;
+    campaign_authored_block_followup = p_block_followup;
+    campaign_authored_attack_speed = p_attack_speed_mult;
+    campaign_authored_throw_counter = g_throw_counter_probability;
+    campaign_authored_weapon_catch = g_weapon_catch_skill;
+    campaign_authored_valid = true;
+}
+
+void CampaignApplyAuthoredScaling() {
+    if(!campaign_authored_valid) CampaignRememberAuthoredParameters();
+    p_damage_multiplier = campaign_authored_resistance / campaign_vitality_mult;
+    p_attack_damage_mult = campaign_authored_damage * campaign_damage_mult * ProgressionDamageMultiplier(progression_damage);
+    float movement_multiplier = pvp_speed * objective_run_multiplier * p_speed_mult * ProgressionSpeedMultiplier(progression_speed) * (1.0f + 3.0f * campaign_ai_bonus);
+    run_speed = _base_run_speed * movement_multiplier;
+    true_max_speed = _base_true_max_speed * movement_multiplier;
+    // Restore all authored values first. AI scaling does not stack defense,
+    // counters, catching and faster animations across the entire encounter.
+    p_aggression = campaign_authored_aggression;
+    p_ground_aggression = campaign_authored_ground_aggression;
+    p_block_skill = campaign_authored_block_skill;
+    p_block_followup = campaign_authored_block_followup;
+    p_attack_speed_mult = campaign_authored_attack_speed;
+    g_throw_counter_probability = campaign_authored_throw_counter;
+    g_weapon_catch_skill = campaign_authored_weapon_catch;
+    campaign_ai_tweak = 0;
+    if(campaign_ai_bonus <= 0.0f) return;
+    uint seed = uint(Online_ToSharedID(this_mo.GetID()));
+    if (params.HasParam("Survival Loadout Seed")) seed = uint(params.GetInt("Survival Loadout Seed"));
+    else if (params.HasParam("Campaign Scaling Seed")) seed = uint(params.GetInt("Campaign Scaling Seed"));
+    uint identity = seed * uint(1664525) + uint(1013904223);
+    int trait = 1 + int((identity >> 3) % uint(3));
+    // An explicit authored zero/one remains exact, including training actors.
+    if(trait == 1 && p_aggression > 0.0f && p_aggression < 1.0f) {
+        p_aggression += (1.0f - p_aggression) * campaign_ai_bonus;
+        campaign_ai_tweak = trait;
+    } else if(trait == 2 && p_ground_aggression > 0.0f && p_ground_aggression < 1.0f) {
+        p_ground_aggression += (1.0f - p_ground_aggression) * campaign_ai_bonus;
+        campaign_ai_tweak = trait;
+    } else if(trait == 3 && p_block_followup > 0.0f && p_block_followup < 1.0f) {
+        p_block_followup += (1.0f - p_block_followup) * campaign_ai_bonus;
+        campaign_ai_tweak = trait;
+    }
+}
+
+float ActorBaseDifficulty() {
+    if(lobby_bot_difficulty >= 0.0f) return lobby_bot_difficulty;
+    if(progression_ai >= 0) return min(1.0f, progression_ai * 0.5f);
+    if(campaign_base_difficulty >= 0.0f) return campaign_base_difficulty;
+    return GetConfigValueFloat("game_difficulty");
+}
+
+void SetObjectiveMovement(float run_multiplier, float jump_multiplier) {
+    objective_run_multiplier = run_multiplier;
+    objective_jump_multiplier = jump_multiplier;
+    p_jump_initial_velocity = params.GetFloat("Jump - Initial Velocity") * jump_multiplier * pvp_jump;
+    p_jump_fuel = params.GetFloat("Jump - Jump Sustain") * jump_multiplier * pvp_jump;
+    CampaignApplyAuthoredScaling();
+}
+
+void SetCampaignScaling(float vitality, float damage, float armor, float ai) {
+    game_difficulty = ActorBaseDifficulty();
+    campaign_vitality_mult = max(0.75f, min(6.0f, vitality));
+    campaign_damage_mult = max(0.9625f, min(2.0f, damage));
+    float perception = max(0.9f, min(1.5f, 1.0f + 0.10f * (campaign_vitality_mult - 1.0f) +
+                                                      0.25f * (campaign_damage_mult - 1.0f)));
+    if(perception != campaign_perception_mult) fov_hulls_calculated = false;
+    campaign_perception_mult = perception;
+    campaign_armor_mult = 1.0f;  // defense follows actual equipped regions
+    campaign_ai_bonus = max(0.0f, min(0.06f, ai));
+    CampaignApplyAuthoredScaling();
 }
 
 void SetParameters() {
@@ -15547,9 +16045,9 @@ void SetParameters() {
     params.AddFloatSlider("Jump - Jump Sustain", 5.0, "min:0.0,max:50.0,step:0.01,text_mult:1");
     params.AddFloatSlider("Jump - Jump Sustain Boost", 10.0, "min:0.0,max:100.0,step:0.01,text_mult:1");
 
-    p_jump_initial_velocity = params.GetFloat("Jump - Initial Velocity");
+    p_jump_initial_velocity = params.GetFloat("Jump - Initial Velocity") * objective_jump_multiplier * pvp_jump;
     p_jump_air_control = params.GetFloat("Jump - Air Control");
-    p_jump_fuel = params.GetFloat("Jump - Jump Sustain");
+    p_jump_fuel = params.GetFloat("Jump - Jump Sustain") * objective_jump_multiplier * pvp_jump;
     p_jump_fuel_burn = params.GetFloat("Jump - Jump Sustain Boost");
     // -- End jump parameters
 
@@ -15635,6 +16133,8 @@ void SetParameters() {
     g_weapon_catch_skill = min(1.0f, max(0.0f, params.GetFloat("Weapon Catch Skill")));
 
     ApplyBoneInflation();
+    CampaignRememberAuthoredParameters();
+    CampaignApplyAuthoredScaling();
 }
 
 //pose animation for when the player types some emote command in the chatt

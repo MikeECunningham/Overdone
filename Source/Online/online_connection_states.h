@@ -31,17 +31,22 @@ struct PendingConnection {
     // Request replies
     int build_id = 0;
     std::string oo_version;  // Overgrowth Online: the client's package version
+    bool version_requested = false;
     bool received_version = false;
 
     bool received_client_params = false;
     std::string player_name;
+    std::vector<std::string> local_names;
+    std::vector<int> local_screens;
+    std::string migration_token;
+    PeerID migration_origin_peer = 0;
     std::string active_mods_string;
     PlayerID player_id;
 
     bool finished_loading = false;
     bool finished_sending_persistent_queue = false;
 
-    PendingConnection(NetConnectionID net_connection_id) : net_connection_id(net_connection_id) {}
+    PendingConnection(NetConnectionID id, bool greeted = false) : net_connection_id(id), version_requested(greeted) {}
     PendingConnection() {}
 };
 
@@ -71,5 +76,9 @@ class StateWaiting : public BaseState<PendingConnection> {
 
 class StateEstablished : public BaseState<PendingConnection> {
     void OnEnter() override;
+    BaseState<PendingConnection>* OnUpdate() override;
+};
+
+class StateLobbyWaiting : public BaseState<PendingConnection> {
     BaseState<PendingConnection>* OnUpdate() override;
 };

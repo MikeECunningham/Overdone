@@ -20,6 +20,8 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Online/match_score.h>
+#include <Online/competitive_spawn.h>
 #include "asfuncs.h"
 
 #include <unordered_map>
@@ -36,6 +38,12 @@
 
 #include <Scripting/angelscript/asfuncs.h>
 #include <Scripting/angelscript/ascontext.h>
+#include <Online/campaign_difficulty.h>
+#include <Online/friendly_progression.h>
+#include <Online/progression_economy.h>
+#include <Online/session_saves.h>
+#include <Online/survival_equipment.h>
+#include <Scripting/angelscript/lobby_bindings.h>
 #include <Scripting/angelscript/add_on/scriptarray/scriptarray.h>
 
 #include <UserInput/keyTranslator.h>
@@ -71,6 +79,7 @@
 #include <Internal/varstring.h>
 
 #include <Online/online.h>
+#include <Online/difficulty_director.h>
 #include <Online/online_utility.h>
 #include <Online/online_datastructures.h>
 
@@ -78,11 +87,15 @@
 #include <Scripting/angelscript/add_on/scriptarray/scriptarray.h>
 
 #include <Main/scenegraph.h>
+#include <Game/level.h>
 #include <Main/engine.h>
 
 #include <GUI/dimgui/settings_screen.h>
+#include <GUI/progression_ui.h>
 #include <GUI/IMUI/im_image.h>
 #include <GUI/gui.h>
+#include <GUI/player_menu_context.h>
+#include <Internal/settings_changes.h>
 
 #include <Utility/strings.h>
 #include <Utility/assert.h>
@@ -99,6 +112,7 @@
 
 #include <angelscript.h>
 #include <imgui.h>
+#include <GUI/dimgui/imgui_impl_sdl_gl3.h>
 
 #include <cmath>
 #include <iostream>
@@ -184,12 +198,25 @@ static void PlayerStateDefaultConstructor(PlayerState* self) {
     new (self) PlayerState();
 }
 
+static void PlayerStateCopyConstructor(const PlayerState& other, PlayerState* self) { new (self) PlayerState(other); }
+static void PlayerStateDestructor(PlayerState* self) { self->~PlayerState(); }
+static PlayerState& PlayerStateAssign(const PlayerState& other, PlayerState* self) { return *self = other; }
+static int PlayerStatePing(const PlayerState* self) { return self->ping; }
+
 void AttachASNetwork(ASContext* context) {
-    context->RegisterObjectType("PlayerState", sizeof(PlayerState), asOBJ_VALUE | asOBJ_POD);
+    context->RegisterObjectType("PlayerState", sizeof(PlayerState), asOBJ_VALUE | asGetTypeTraits<PlayerState>());
     context->RegisterObjectProperty("PlayerState", "string playername", asOFFSET(PlayerState, playername));
     context->RegisterObjectProperty("PlayerState", "int avatar_id", asOFFSET(PlayerState, object_id));
-    context->RegisterObjectProperty("PlayerState", "int ping", asOFFSET(PlayerState, ping));
+    context->RegisterObjectProperty("PlayerState", "int team", asOFFSET(PlayerState, team));
+    context->RegisterObjectProperty("PlayerState", "uint id", asOFFSET(PlayerState, player_id));
+    context->RegisterObjectProperty("PlayerState", "uint local_index", asOFFSET(PlayerState, local_index));
+    context->RegisterObjectProperty("PlayerState", "int screen", asOFFSET(PlayerState, screen));
+    context->RegisterObjectProperty("PlayerState", "bool is_bot", asOFFSET(PlayerState, is_bot));
+    context->RegisterObjectMethod("PlayerState", "int get_ping() const", asFUNCTION(PlayerStatePing), asCALL_CDECL_OBJLAST);
     context->RegisterObjectBehaviour("PlayerState", asBEHAVE_CONSTRUCT, "void f()", asFUNCTION(PlayerStateDefaultConstructor), asCALL_CDECL_OBJLAST);
+    context->RegisterObjectBehaviour("PlayerState", asBEHAVE_CONSTRUCT, "void f(const PlayerState &in)", asFUNCTION(PlayerStateCopyConstructor), asCALL_CDECL_OBJLAST);
+    context->RegisterObjectBehaviour("PlayerState", asBEHAVE_DESTRUCT, "void f()", asFUNCTION(PlayerStateDestructor), asCALL_CDECL_OBJLAST);
+    context->RegisterObjectMethod("PlayerState", "PlayerState &opAssign(const PlayerState &in)", asFUNCTION(PlayerStateAssign), asCALL_CDECL_OBJLAST);
 
     context->RegisterGlobalFunction("array<PlayerState>@ GetPlayerStates()", asFUNCTION(AS_GetPlayerStates), asCALL_CDECL);
 
@@ -214,10 +241,27 @@ void PrintString(std::string& str) {
     // LogSystem::LogData( LogSystem::info,"us","Print()",0) << " " << str;
 }
 
+static bool AS_PlayerMenuHasFocus(int controller_id) {
+    Engine* engine = Engine::Instance();
+    if (engine->PlayerHasMenu(controller_id)) return true;
+    SceneGraph* scene = engine->GetSceneGraph();
+    return scene != nullptr && scene->level != nullptr && scene->level->HasScriptFocus() &&
+           (engine->current_menu_player < 0 || engine->current_menu_player == controller_id);
+}
+
+static bool AS_CutsceneCharacterInputBlocked() {
+    if (PlayerMenuUI::Current() || !Online::Instance()->CoopCutscene()) return false;
+    asIScriptContext* active = asGetActiveContext();
+    ASContext* context = active ? static_cast<ASContext*>(active->GetUserData(0)) : nullptr;
+    // Character scripts consume gameplay bindings; the level's dialogue
+    // controller must still receive attack/skip to advance the scene.
+    return context != nullptr && context->GetVarPtr("dialogue_control") != nullptr;
+}
+
 float AS_GetMoveXAxis(int controller_id) {
     PlayerInput* controller = Input::Instance()->GetController(controller_id);
 
-    if (controller == NULL) {
+    if (controller == NULL || AS_PlayerMenuHasFocus(controller_id) || AS_CutsceneCharacterInputBlocked()) {
         return 0.0f;
     }
 
@@ -229,7 +273,7 @@ float AS_GetMoveXAxis(int controller_id) {
 float AS_GetMoveYAxis(int controller_id) {
     PlayerInput* controller = Input::Instance()->GetController(controller_id);
 
-    if (controller == NULL) {
+    if (controller == NULL || AS_PlayerMenuHasFocus(controller_id) || AS_CutsceneCharacterInputBlocked()) {
         return 0.0f;
     }
 
@@ -239,9 +283,11 @@ float AS_GetMoveYAxis(int controller_id) {
 }
 
 static bool AS_GetInputDownFiltered(int controller_id, const std::string& which_key, uint32_t filter) {
+    if (const auto* menu = PlayerMenuUI::Current()) if (menu->input_id != controller_id) return false;
     PlayerInput* controller = Input::Instance()->GetController(controller_id);
 
-    if (controller == NULL) {
+    if (controller == NULL || (filter == KIMF_PLAYING && which_key != "quit" &&
+        which_key.compare(0, 5, "menu_") != 0 && (AS_PlayerMenuHasFocus(controller_id) || AS_CutsceneCharacterInputBlocked()))) {
         return false;
     }
 
@@ -287,9 +333,11 @@ static bool AS_GetInputDown(int controller_id, const std::string& which_key) {
 }
 
 static bool AS_GetInputPressedFiltered(int controller_id, const std::string& which_key, uint32_t filter) {
+    if (const auto* menu = PlayerMenuUI::Current()) if (menu->input_id != controller_id) return false;
     PlayerInput* controller = Input::Instance()->GetController(controller_id);
 
-    if (controller == NULL) {
+    if (controller == NULL || (filter == KIMF_PLAYING && which_key != "quit" &&
+        which_key.compare(0, 5, "menu_") != 0 && (AS_PlayerMenuHasFocus(controller_id) || AS_CutsceneCharacterInputBlocked()))) {
         return false;
     }
 
@@ -325,6 +373,7 @@ static bool AS_GetInputPressed(int controller_id, const std::string& which_key) 
 }
 
 void AS_ActivateKeyboardEvents() {
+    if (!PlayerMenuUI::AllowsKeyboard()) return;
     ASContext* ctx = GetActiveASContext();
 
     if (ctx) {
@@ -333,6 +382,7 @@ void AS_ActivateKeyboardEvents() {
 }
 
 void AS_DeactivateKeyboardEvents() {
+    if (!PlayerMenuUI::AllowsKeyboard()) return;
     ASContext* ctx = GetActiveASContext();
 
     if (ctx) {
@@ -349,10 +399,12 @@ void AS_SetClipboard(const std::string& text) {
 }
 
 void AS_StartTextInput() {
+    if (!PlayerMenuUI::AllowsKeyboard()) return;
     Input::Instance()->StartTextInput();
 }
 
 void AS_StopTextInput() {
+    if (!PlayerMenuUI::AllowsKeyboard()) return;
     Input::Instance()->StopTextInput();
 }
 
@@ -376,18 +428,23 @@ static std::string AS_GetStringForMouseString(const std::string& text) {
     return StringFromMouseString(text);
 }
 
+static Input::MenuInputSource AS_GetMenuInputSource(int input_id) {
+    return Input::Instance()->GetMenuInputSource(input_id);
+}
+
 static uint32_t AS_GetInputMode() {
     return Input::Instance()->getKeyboard().GetModes();
 }
 
 static bool AS_IsKeyDown(int which_key) {
+    if (!PlayerMenuUI::AllowsKeyboard()) return false;
     return Input::Instance()->getKeyboard().isScancodeDown((SDL_Scancode)which_key, KIMF_PLAYING);
 }
 
 float AS_GetLookXAxis(int controller_id) {
     PlayerInput* controller = Input::Instance()->GetController(controller_id);
 
-    if (controller == NULL) {
+    if (controller == NULL || AS_PlayerMenuHasFocus(controller_id)) {
         return 0.0f;
     }
 
@@ -399,7 +456,7 @@ float AS_GetLookXAxis(int controller_id) {
 float AS_GetLookYAxis(int controller_id) {
     PlayerInput* controller = Input::Instance()->GetController(controller_id);
 
-    if (controller == NULL) {
+    if (controller == NULL || AS_PlayerMenuHasFocus(controller_id)) {
         return 0.0f;
     }
 
@@ -409,7 +466,19 @@ float AS_GetLookYAxis(int controller_id) {
 }
 
 void AS_SetGrabMouse(bool grab) {
-    return Input::Instance()->SetGrabMouse(grab);
+    if (!PlayerMenuUI::AllowsMouse()) return;
+    Input* input = Input::Instance();
+    Engine* engine = Engine::Instance();
+    if (grab) {
+        // Character and dialogue updates also run behind menus. Only change
+        // capture when the keyboard player's gameplay actually owns the pointer.
+        if (input->GetGrabMouse() || PlayerMenuUI::Current() || !engine->GameplayOwnsMouse()) return;
+    } else if (input->GetGrabMouse() && !PlayerMenuUI::Current() && engine->HasPlayerMenus() && engine->GameplayOwnsMouse()) {
+        // Level scripts release when any seat has focus. A pad-only menu must
+        // leave the mouse captured for the keyboard player who is still moving.
+        return;
+    }
+    input->SetGrabMouse(grab);
 }
 
 bool AS_GetDebugKeysEnabled() {
@@ -438,7 +507,8 @@ static CScriptArray* AS_GetRawKeyboardInputs() {
     asITypeInfo* arrayType = engine->GetTypeInfoById(engine->GetTypeIdByDecl("array<KeyboardPress>"));
     CScriptArray* array = CScriptArray::Create(arrayType, (asUINT)0);
 
-    std::vector<Keyboard::KeyboardPress> vals = Input::Instance()->GetKeyboardInputs();
+    const std::vector<Keyboard::KeyboardPress> vals = PlayerMenuUI::AllowsKeyboard() ?
+        Input::Instance()->GetKeyboardInputs() : std::vector<Keyboard::KeyboardPress>();
 
     array->Reserve(vals.size());
 
@@ -455,7 +525,8 @@ static CScriptArray* AS_GetRawMouseInputs() {
     asITypeInfo* arrayType = engine->GetTypeInfoById(engine->GetTypeIdByDecl("array<MousePress>"));
     CScriptArray* array = CScriptArray::Create(arrayType, (asUINT)0);
 
-    std::vector<Mouse::MousePress> vals = Input::Instance()->GetMouseInputs();
+    const std::vector<Mouse::MousePress> vals = PlayerMenuUI::AllowsMouse() ?
+        Input::Instance()->GetMouseInputs() : std::vector<Mouse::MousePress>();
 
     array->Reserve(vals.size());
 
@@ -472,7 +543,10 @@ static CScriptArray* AS_GetRawJoystickInputs(int which) {
     asITypeInfo* arrayType = engine->GetTypeInfoById(engine->GetTypeIdByDecl("array<ControllerPress>"));
     CScriptArray* array = CScriptArray::Create(arrayType, (asUINT)0);
 
-    std::vector<Joystick::JoystickPress> vals = Input::Instance()->GetJoystickInputs(which);
+    const int logical = Input::Instance()->LocalPlayerIndexForInputID(which);
+    const auto* menu = PlayerMenuUI::Current();
+    const std::vector<Joystick::JoystickPress> vals = logical >= 0 && (!menu || menu->input_id == which) ?
+        Input::Instance()->GetJoystickInputs(logical) : std::vector<Joystick::JoystickPress>();
 
     array->Reserve(vals.size());
 
@@ -484,10 +558,21 @@ static CScriptArray* AS_GetRawJoystickInputs(int which) {
 }
 
 static bool AS_IsControllerConnected() {
+    if (const auto* menu = PlayerMenuUI::Current()) {
+        for (const auto& entry : Input::Instance()->GetOpenJoysticks()) {
+            if (entry.second.GetConst().player_input == menu->input_id) return true;
+        }
+        return false;
+    }
     return Input::Instance()->IsControllerConnected();
 }
 
 void AttachUIQueries(ASContext* context) {
+    context->RegisterEnum("MenuInputSource");
+    context->RegisterEnumValue("MenuInputSource", "MenuMouse", static_cast<int>(Input::MenuInputSource::Mouse));
+    context->RegisterEnumValue("MenuInputSource", "MenuKeyboard", static_cast<int>(Input::MenuInputSource::Keyboard));
+    context->RegisterEnumValue("MenuInputSource", "MenuController", static_cast<int>(Input::MenuInputSource::Controller));
+    context->RegisterGlobalFunction("MenuInputSource GetMenuInputSource(int input_id)", asFUNCTION(AS_GetMenuInputSource), asCALL_CDECL);
     context->RegisterGlobalFunction("bool GetInputDown(int controller_id, const string &in input_label)",
                                     asFUNCTION(AS_GetInputDown),
                                     asCALL_CDECL);
@@ -1597,6 +1682,8 @@ void Attach3DMathFuncs(ASContext* context) {
 }
 
 #include "Graphics/camera.h"
+#include <Graphics/local_viewport.h>
+#include <Physics/bulletworld.h>
 
 Camera* GetCamera(int* id) { return (*id == -1 ? ActiveCameras::Get() : ActiveCameras::GetCamera(*id)); }
 
@@ -1675,11 +1762,49 @@ static bool GetSplitscreen() {
 }
 
 static int GetScreenWidth() {
-    return Graphics::Instance()->window_dims[0];
+    return PlayerMenuUI::Width();
 }
 
 static int GetScreenHeight() {
-    return Graphics::Instance()->window_dims[1];
+    return PlayerMenuUI::Height();
+}
+
+// Lobby screens are one-based. HUD images use bottom-left window pixels,
+// even when a split view renders at a different internal resolution.
+bool ProjectToLocalScreen(int screen, const vec3& point, float inset, vec2& pixel, bool check_occlusion, bool edge_marker) {
+    Engine* engine = Engine::Instance();
+    const int views = static_cast<int>(engine->RenderedViewCount());
+    if (screen < 1 || screen > views || screen > ActiveCameras::NumCameras() || ActiveCameras::GetID() == ActiveCameras::kPreviewCameraId) return false;
+    Camera* cam = ActiveCameras::GetCamera(screen - 1);
+    const vec3 eye = cam->GetPos(), delta = point - eye;
+    const auto rect = LocalViewports::ForPlayer(screen - 1, views);
+    const auto& dims = Graphics::Instance()->window_dims;
+    const vec2 center((rect.left + rect.right) * dims[0] * .5f, (rect.bottom + rect.top) * dims[1] * .5f);
+    const vec2 extent((rect.right - rect.left) * dims[0] * .5f - inset, (rect.top - rect.bottom) * dims[1] * .5f - inset);
+    if (extent.x() <= 0 || extent.y() <= 0) return false;
+    if (dot(delta, cam->GetFacing()) > 0) {
+        const vec3 projected = cam->ProjectPoint(point);
+        // Edge markers track a direction even beyond the camera's depth range.
+        if (!std::isfinite(projected.x()) || !std::isfinite(projected.y())) return false;
+        if (!edge_marker && !(projected.z() > 0 && projected.z() <= 1)) return false;
+        pixel = vec2(rect.left * dims[0] + projected.x() * (rect.right - rect.left),
+                     rect.bottom * dims[1] + projected.y() * (rect.top - rect.bottom));
+        const vec2 offset = pixel - center;
+        const float outside = std::max(std::abs(offset.x()) / extent.x(), std::abs(offset.y()) / extent.y());
+        if (outside > 1) {
+            if (!edge_marker) return false;
+            pixel = center + offset / outside;
+        }
+    } else {
+        if (!edge_marker) return false;
+        const float side = dot(delta, cross(cam->GetFacing(), cam->GetUpVector()));
+        // Behind the viewer reads as down. Blend toward a side as the target moves around them.
+        const float behind = std::min(-.001f, dot(delta, cam->GetFacing()));
+        const vec2 direction(side, behind);
+        pixel = center + direction / std::max(std::abs(side) / extent.x(), -behind / extent.y());
+    }
+    SceneGraph* scene = engine->GetSceneGraph();
+    return !check_occlusion || (scene && scene->bullet_world_ && !scene->bullet_world_->CheckRayCollision(eye, point));
 }
 
 static int GetBloodLevel() {
@@ -1691,6 +1816,7 @@ static const vec3& GetBloodTint() {
 }
 
 void AttachScreenWidth(ASContext* context) {
+    context->RegisterGlobalFunction("bool ProjectToLocalScreen(int screen, const vec3 &in point, float inset, vec2 &out pixel, bool check_occlusion = false, bool edge_marker = false)", asFUNCTION(ProjectToLocalScreen), asCALL_CDECL);
     context->RegisterGlobalFunction("int GetScreenWidth()", asFUNCTION(GetScreenWidth), asCALL_CDECL);
     context->RegisterGlobalFunction("int GetScreenHeight()", asFUNCTION(GetScreenHeight), asCALL_CDECL);
 }
@@ -1748,11 +1874,11 @@ void AttachActiveCamera(ASContext* context) {
 }
 
 #include "Internal/timer.h"
+static bool ASAllowsSoloCinematics() {
+    return Online::Instance()->AllowsSoloCinematics();
+}
 static void ASTimedSlowMotion(float target_time_scale, float how_long, float delay) {
-    Online* online = Online::Instance();
-    if (online->IsActive()) {
-        return;  // Overgrowth Online: no slow motion online (it slowed everyone's game for one kill)
-    }
+    if (!ASAllowsSoloCinematics()) return;
     game_timer.AddTimedSlowMotionLayer(target_time_scale, how_long, delay);
 }
 
@@ -1769,6 +1895,7 @@ static bool GetMenuPaused() {
 }
 
 void AttachTimer(ASContext* context) {
+    context->RegisterGlobalFunction("bool AllowsSoloCinematics()", asFUNCTION(ASAllowsSoloCinematics), asCALL_CDECL);
     context->RegisterGlobalProperty("float time_step", &game_timer.timestep, "Time in seconds between engine time steps");
     context->RegisterGlobalProperty("float the_time", &game_timer.game_time, "The current time in seconds since engine started (in-game time)");
     context->RegisterGlobalProperty("float ui_time", &ui_timer.game_time, "The current time in seconds since engine started (absolute time)");
@@ -2204,6 +2331,10 @@ int ASDebugDrawRibbon2(int lifespan_int) {
     return DebugDraw::Instance()->AddRibbon(lifespan);
 }
 
+static int ASDebugDrawColorRibbon(int lifespan) {
+    return DebugDraw::Instance()->AddRibbon(LifespanFromInt(lifespan), _DD_COLOR);
+}
+
 void ASAddDebugDrawRibbonPoint(int which, vec3 pos, vec4 color, float width) {
     DebugDrawElement* element = DebugDraw::Instance()->GetElement(which);
     DebugDrawRibbon* ribbon = (DebugDrawRibbon*)element;
@@ -2305,6 +2436,8 @@ void AttachDebugDraw(ASContext* context) {
                                     asFUNCTION(ASDebugDrawRibbon), asCALL_CDECL);
     context->RegisterGlobalFunction("int DebugDrawRibbon(int lifespan)",
                                     asFUNCTION(ASDebugDrawRibbon2), asCALL_CDECL);
+    context->RegisterGlobalFunction("int DebugDrawColorRibbon(int lifespan)",
+                                    asFUNCTION(ASDebugDrawColorRibbon), asCALL_CDECL);
     context->RegisterGlobalFunction("void AddDebugDrawRibbonPoint(int which, vec3 pos, vec4 color, float width)",
                                     asFUNCTION(ASAddDebugDrawRibbonPoint), asCALL_CDECL);
     context->RegisterGlobalFunction("int DebugDrawLines(const array<vec3> &vertices, vec4 color, int lifespan)",
@@ -2549,7 +2682,7 @@ void ASQueueDeleteObjectID(int val) {
     the_scenegraph->object_ids_to_delete.push_back(val);
 }
 
-int ASCreateObject(const std::string& path, bool exclude_from_save) {
+static int CreateScriptObject(const std::string& path, bool exclude_from_save, const vec3* initial_position) {
     int id = -1;
     EntityDescriptionList desc_list;
     std::string file_type;
@@ -2561,6 +2694,7 @@ int ASCreateObject(const std::string& path, bool exclude_from_save) {
             obj->exclude_from_undo = exclude_from_save;
             obj->exclude_from_save = exclude_from_save;
             obj->permission_flags = 0;
+            if (initial_position) obj->SetTranslation(*initial_position);
             id = obj->GetID();
 
             // Overgrowth Online: what a host script creates, every client creates
@@ -2569,7 +2703,7 @@ int ASCreateObject(const std::string& path, bool exclude_from_save) {
             Online* online = Online::Instance();
             if (online->SharesCreatedObjects() &&
                 (obj->GetType() == _movement_object || obj->GetType() == _item_object)) {
-                online->Send<OnlineMessages::CreateEntity>(path, obj->GetTranslation(), id);
+                online->Send<OnlineMessages::CreateEntity>(path, obj->GetTranslation(), id, false, initial_position != nullptr);
             }
             // The rest (env objects, hotspots, lights, decals: a spike's stick, a water
             // surface) each machine's script makes for itself, under its own ids
@@ -2579,6 +2713,39 @@ int ASCreateObject(const std::string& path, bool exclude_from_save) {
         }
     }
     return id;
+}
+
+int ASCreateObject(const std::string& path, bool exclude_from_save) {
+    return CreateScriptObject(path, exclude_from_save, nullptr);
+}
+
+static void SetSurvivalStaged(Object* object, bool staged) {
+    object->GetScriptParams()->ASSetInt("Survival Staged", staged);
+    object->SetEnabled(!staged);
+    if (object->GetType() == _item_object) {
+        auto* item = static_cast<ItemObject*>(object);
+        if (staged) item->SetPhysicsTransform(item->GetPhysicsTransform());
+        Online::Instance()->Send<OnlineMessages::SetObjectEnabledMessage>(item->GetID(), !staged);
+    }
+}
+
+static int AS_PrepareSurvivalObject(const std::string& path, const vec3& parking) {
+    Online* net = Online::Instance();
+    if (!net->IsHosting() || !net->IsSurvivalMode()) return -1;
+    const int id = CreateScriptObject(path, true, &parking);
+    if (id >= 0) SetSurvivalStaged(the_scenegraph->GetObjectFromID(id), true);
+    return id;
+}
+
+static bool AS_DeploySurvivalObject(int id, const vec3& position) {
+    Online* net = Online::Instance();
+    if (!net->IsHosting() || !net->IsSurvivalMode() || id < 0 || !the_scenegraph->DoesObjectWithIdExist(id)) return false;
+    Object* object = the_scenegraph->GetObjectFromID(id);
+    auto* params = object->GetScriptParams();
+    if (object->enabled_ || !params->HasParam("Survival Staged") || !params->ASGetInt("Survival Staged")) return false;
+    object->SetTranslation(position);
+    SetSurvivalStaged(object, false);
+    return true;
 }
 
 // Overgrowth Online (host): share an object a level script made while the level
@@ -3536,6 +3703,10 @@ void AS_ImGui_SetWindowFocus2(const std::string& name) {
     ImGui::SetWindowFocus(name.c_str());
 }
 
+float AS_ImGui_GetMouseWheel() {
+    return ImGui::GetIO().MouseWheel;
+}
+
 float AS_ImGui_GetScrollX() {
     return ImGui::GetScrollX();
 }
@@ -3738,6 +3909,11 @@ vec2 AS_ImGui_GetCursorStartPos() {
 vec2 AS_ImGui_GetCursorScreenPos() {
     ImVec2 result = ImGui::GetCursorScreenPos();
     return vec2(result.x, result.y);
+}
+
+vec2 AS_ImGui_GetDisplaySize() {
+    const auto size = ImGui::GetIO().DisplaySize;
+    return vec2(size.x, size.y);
 }
 
 void AS_ImGui_SetCursorScreenPos(const vec2& pos) {
@@ -4066,18 +4242,12 @@ void AS_ImGui_SetTextBuf(const std::string& contents) {
 }
 
 bool AS_ImGui_InputText2(const std::string& label, std::string& text_buffer, int buffer_size, int flags) {
-    text_buffer.reserve(buffer_size);
     AS_ImGui_SetTextBuf(text_buffer);
-    bool ret_val = ImGui::InputText(label.c_str(), buf, buffer_size, flags);
-    if (ret_val) {
-        size_t new_size = strlen(buf);
-        if (text_buffer.size() < new_size) {
-            text_buffer.insert(text_buffer.size(), new_size - text_buffer.size(), 0);
-        } else if (text_buffer.size() > new_size) {
-            text_buffer.erase(text_buffer.end() - (text_buffer.size() - new_size), text_buffer.end());
-        }
-        strcpy(&text_buffer[0], buf);
-    }
+    bool ret_val = ImGui::InputText(label.c_str(), buf, std::max(1, std::min(buffer_size, kBufSize)), flags);
+    // EnterReturnsTrue changes the activation result, not whether the buffer
+    // was edited. Keep the script's draft current before another widget takes
+    // focus, or clicking Save would read the value from before typing.
+    text_buffer.assign(buf);
     return ret_val;
 }
 
@@ -4093,18 +4263,9 @@ bool AS_ImGui_InputTextMultiline(const std::string& label, const vec2& size, int
 }
 
 bool AS_ImGui_InputTextMultiline2(const std::string& label, std::string& text_buffer, int buffer_size, const vec2& size, int flags) {
-    text_buffer.reserve(buffer_size);
     AS_ImGui_SetTextBuf(text_buffer);
-    bool ret_val = ImGui::InputTextMultiline(label.c_str(), buf, buffer_size, ImVec2(size[0], size[1]), flags | ImGuiInputTextFlags_CallbackAlways, ImGui_TextInputCallback);
-    if (ret_val) {
-        size_t new_size = strlen(buf);
-        if (text_buffer.size() < new_size) {
-            text_buffer.insert(text_buffer.size(), new_size - text_buffer.size(), 0);
-        } else if (text_buffer.size() > new_size) {
-            text_buffer.erase(text_buffer.end() - (text_buffer.size() - new_size), text_buffer.end());
-        }
-        strcpy(&text_buffer[0], buf);
-    }
+    bool ret_val = ImGui::InputTextMultiline(label.c_str(), buf, std::max(1, std::min(buffer_size, kBufSize)), ImVec2(size[0], size[1]), flags | ImGuiInputTextFlags_CallbackAlways, ImGui_TextInputCallback);
+    text_buffer.assign(buf);
     return ret_val;
 }
 
@@ -4343,6 +4504,14 @@ void AS_ImGui_EndPopup() {
 bool AS_ImGui_IsPopupOpen(const std::string& str_id) {
     return ImGui::IsPopupOpen(str_id.c_str());
 }
+
+bool AS_ImGui_IsAnyPopupOpen() {
+    return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+}
+
+bool AS_ImGui_IsItemFocused() { return ImGui::IsItemFocused(); }
+void AS_ImGui_PushMenuFont(bool heading) { ImGui::PushFont(ImGui_ImplSdlGL3_MenuFont(heading)); }
+void AS_ImGui_PopFont() { ImGui::PopFont(); }
 
 void AS_ImGui_CloseCurrentPopup() {
     ImGui::CloseCurrentPopup();
@@ -4911,6 +5080,7 @@ void AttachIMGUI(ASContext* context) {
     context->RegisterGlobalFunction("void ImGui_SetWindowCollapsed(const string &in name, bool collapsed, int cond = 0)", asFUNCTION(AS_ImGui_SetWindowCollapsed2), asCALL_CDECL, "void ImGui_SetWindowCollapsed(const string &in name, bool collapsed, ImGuiSetCond cond = 0)");
     context->RegisterGlobalFunction("void ImGui_SetWindowFocus(const string &in name)", asFUNCTION(AS_ImGui_SetWindowFocus2), asCALL_CDECL);
 
+    context->RegisterGlobalFunction("float ImGui_GetMouseWheel()", asFUNCTION(AS_ImGui_GetMouseWheel), asCALL_CDECL);
     context->RegisterGlobalFunction("float ImGui_GetScrollX()", asFUNCTION(AS_ImGui_GetScrollX), asCALL_CDECL);
     context->RegisterGlobalFunction("float ImGui_GetScrollY()", asFUNCTION(AS_ImGui_GetScrollY), asCALL_CDECL);
     context->RegisterGlobalFunction("float ImGui_GetScrollMaxX()", asFUNCTION(AS_ImGui_GetScrollMaxX), asCALL_CDECL);
@@ -4920,6 +5090,7 @@ void AttachIMGUI(ASContext* context) {
     context->RegisterGlobalFunction("void ImGui_SetScrollHere(float center_y_ratio = 0.5f)", asFUNCTION(AS_ImGui_SetScrollHere), asCALL_CDECL);
     context->RegisterGlobalFunction("void ImGui_SetScrollFromPosY(float pos_y, float center_y_ratio = 0.5f)", asFUNCTION(AS_ImGui_SetScrollFromPosY), asCALL_CDECL);
     context->RegisterGlobalFunction("void ImGui_SetKeyboardFocusHere(int offset = 0)", asFUNCTION(AS_ImGui_SetKeyboardFocusHere), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ImGui_SetItemDefaultFocus()", asFUNCTION(ImGui::SetItemDefaultFocus), asCALL_CDECL);
 
     // Parameters stacks (shared)
     context->RegisterGlobalFunction("void ImGui_PushStyleColor(int idx, const vec4 &in col)", asFUNCTION(AS_ImGui_PushStyleColor), asCALL_CDECL, "void ImGui_PushStyleColor(ImGuiCol idx, const vec4 &in col)");
@@ -4966,6 +5137,7 @@ void AttachIMGUI(ASContext* context) {
     context->RegisterGlobalFunction("void ImGui_SetCursorPosY(float y)", asFUNCTION(AS_ImGui_SetCursorPosY), asCALL_CDECL);
     context->RegisterGlobalFunction("vec2 ImGui_GetCursorStartPos()", asFUNCTION(AS_ImGui_GetCursorStartPos), asCALL_CDECL);
     context->RegisterGlobalFunction("vec2 ImGui_GetCursorScreenPos()", asFUNCTION(AS_ImGui_GetCursorScreenPos), asCALL_CDECL);
+    context->RegisterGlobalFunction("vec2 ImGui_GetDisplaySize()", asFUNCTION(AS_ImGui_GetDisplaySize), asCALL_CDECL);
     context->RegisterGlobalFunction("void ImGui_SetCursorScreenPos(const vec2 &in pos)", asFUNCTION(AS_ImGui_SetCursorScreenPos), asCALL_CDECL);
     context->RegisterGlobalFunction("void ImGui_AlignFirstTextHeightToWidgets()", asFUNCTION(AS_ImGui_AlignTextToFramePadding), asCALL_CDECL);
     context->RegisterGlobalFunction("void ImGui_AlignTextToFramePadding()", asFUNCTION(AS_ImGui_AlignTextToFramePadding), asCALL_CDECL);
@@ -5118,6 +5290,10 @@ void AttachIMGUI(ASContext* context) {
     context->RegisterGlobalFunction("bool ImGui_BeginPopupContextVoid(const string &in popup_id, int mouse_button = 1)", asFUNCTION(AS_ImGui_BeginPopupContextVoid2), asCALL_CDECL);
     context->RegisterGlobalFunction("void ImGui_EndPopup()", asFUNCTION(AS_ImGui_EndPopup), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ImGui_IsPopupOpen(const string &in str_id)", asFUNCTION(AS_ImGui_IsPopupOpen), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ImGui_IsAnyPopupOpen()", asFUNCTION(AS_ImGui_IsAnyPopupOpen), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ImGui_IsItemFocused()", asFUNCTION(AS_ImGui_IsItemFocused), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ImGui_PushMenuFont(bool heading = false)", asFUNCTION(AS_ImGui_PushMenuFont), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ImGui_PopFont()", asFUNCTION(AS_ImGui_PopFont), asCALL_CDECL);
     context->RegisterGlobalFunction("void ImGui_CloseCurrentPopup()", asFUNCTION(AS_ImGui_CloseCurrentPopup), asCALL_CDECL);
 
     // Utilities
@@ -5196,6 +5372,8 @@ void AttachIMGUI(ASContext* context) {
     context->RegisterEnumValue("ImGuiWindowFlags_", "ImGuiWindowFlags_NoInputs", ImGuiWindowFlags_NoInputs);
     context->RegisterEnumValue("ImGuiWindowFlags_", "ImGuiWindowFlags_MenuBar", ImGuiWindowFlags_MenuBar);
     context->RegisterEnumValue("ImGuiWindowFlags_", "ImGuiWindowFlags_HorizontalScrollbar", ImGuiWindowFlags_HorizontalScrollbar);
+    context->RegisterEnumValue("ImGuiWindowFlags_", "ImGuiWindowFlags_LinkNavigation", ImGuiWindowFlags_LinkNavigation);
+    context->RegisterEnumValue("ImGuiWindowFlags_", "ImGuiWindowFlags_NavFlattened", ImGuiWindowFlags_NavFlattened);
     context->RegisterEnumValue("ImGuiWindowFlags_", "ImGuiWindowFlags_NoFocusOnAppearing", ImGuiWindowFlags_NoFocusOnAppearing);
     context->RegisterEnumValue("ImGuiWindowFlags_", "ImGuiWindowFlags_NoBringToFrontOnFocus", ImGuiWindowFlags_NoBringToFrontOnFocus);
     context->RegisterEnumValue("ImGuiWindowFlags_", "ImGuiWindowFlags_AlwaysVerticalScrollbar", ImGuiWindowFlags_AlwaysVerticalScrollbar);
@@ -5324,6 +5502,7 @@ void AttachIMGUI(ASContext* context) {
     context->RegisterEnumValue("ImGuiCol_", "ImGuiCol_PlotHistogram", ImGuiCol_PlotHistogram);
     context->RegisterEnumValue("ImGuiCol_", "ImGuiCol_PlotHistogramHovered", ImGuiCol_PlotHistogramHovered);
     context->RegisterEnumValue("ImGuiCol_", "ImGuiCol_TextSelectedBg", ImGuiCol_TextSelectedBg);
+    context->RegisterEnumValue("ImGuiCol_", "ImGuiCol_NavHighlight", ImGuiCol_NavHighlight);
     context->RegisterEnumValue("ImGuiCol_", "ImGuiCol_ModalWindowDarkening", ImGuiCol_ModalWindowDimBg);
     context->RegisterEnumValue("ImGuiCol_", "ImGuiCol_COUNT", ImGuiCol_COUNT);
 
@@ -5342,6 +5521,7 @@ void AttachIMGUI(ASContext* context) {
     context->RegisterEnumValue("ImGuiStyleVar_", "ImGuiStyleVar_ItemInnerSpacing", ImGuiStyleVar_ItemInnerSpacing);  // ImVec2
     context->RegisterEnumValue("ImGuiStyleVar_", "ImGuiStyleVar_IndentSpacing", ImGuiStyleVar_IndentSpacing);        // float
     context->RegisterEnumValue("ImGuiStyleVar_", "ImGuiStyleVar_GrabMinSize", ImGuiStyleVar_GrabMinSize);            // float
+    context->RegisterEnumValue("ImGuiStyleVar_", "ImGuiStyleVar_ScrollbarSize", ImGuiStyleVar_ScrollbarSize);        // float
     context->RegisterEnumValue("ImGuiStyleVar_", "ImGuiStyleVar_ButtonTextAlign", ImGuiStyleVar_ButtonTextAlign);    // flags ImGuiAlign_*
                                                                                                                      //  context->RegisterEnumValue("ImGuiStyleVar_", "ImGuiStyleVar_Enabled", ImGuiStyleVar_Enabled);
     context->RegisterEnumValue("ImGuiStyleVar_", "ImGuiStyleVar_Count_", ImGuiStyleVar_COUNT);
@@ -5498,6 +5678,15 @@ static vec3 ASGetNavPointPos(vec3 point) {
     }
 }
 
+static CScriptArray* ASGetReachableNavPerimeter(vec3 origin, vec3& center, vec3& half_extent) {
+    auto* engine = asGetActiveContext()->GetEngine();
+    auto* array = CScriptArray::Create(engine->GetTypeInfoByDecl("array<vec3>"), asUINT(0));
+    auto points = CompetitiveSpawn::Perimeter(the_scenegraph, origin, center, half_extent);
+    array->Reserve(points.size());
+    for (auto& p : points) array->InsertLast(&p);
+    return array;
+}
+
 static void NavPathConstructor(void* memory) {
     new (memory) NavPath();
 }
@@ -5577,6 +5766,7 @@ void AttachNavMesh(ASContext* context) {
     context->RegisterGlobalFunction("vec3 NavRaycast(vec3 start, vec3 end)", asFUNCTION(ASNavRaycast), asCALL_CDECL);
     context->RegisterGlobalFunction("vec3 NavRaycastSlide(vec3 start, vec3 end, int depth)", asFUNCTION(ASNavRaycastSlide), asCALL_CDECL);
     context->RegisterGlobalFunction("NavPoint GetNavPoint(vec3)", asFUNCTION(ASGetNavPoint), asCALL_CDECL);
+    context->RegisterGlobalFunction("array<vec3>@ GetReachableNavPerimeter(vec3 origin, vec3 &out center, vec3 &out half_extent)", asFUNCTION(ASGetReachableNavPerimeter), asCALL_CDECL);
     context->RegisterGlobalFunction("vec3 GetNavPointPos(vec3)", asFUNCTION(ASGetNavPointPos), asCALL_CDECL);
 }
 
@@ -5750,7 +5940,40 @@ static void ASSetSplitScreenMode(ForcedSplitScreenMode mode) {
     Engine::Instance()->SetForcedSplitScreenMode(mode);
 }
 
+static int ASDebugAddLocalPlayer() {
+    return Engine::Instance()->DebugAddLocalPlayer();
+}
+
+static int ASDebugLocalPlayerCount() {
+    return Engine::Instance()->DebugLocalPlayerCount();
+}
+
+static int AS_LocalKeyboardPlayerIndex() { return Input::Instance()->LocalKeyboardPlayerIndex(); }
+static bool AS_IsPlayerMenuContext() { return PlayerMenuUI::Current() != nullptr; }
+static int AS_PlayerMenuInputID() { const auto* menu = PlayerMenuUI::Current(); return menu ? menu->input_id : 0; }
+static int AS_PlayerMenuLocalIndex() { const auto* menu = PlayerMenuUI::Current(); return menu ? menu->local_index : 0; }
+static bool AS_PlayerMenuWorldPaused() { return Engine::Instance()->paused; }
+static int AS_CampaignDialogueControllerID() {
+    SceneGraph* scene = Engine::Instance()->GetSceneGraph();
+    const ObjectID main = Online::Instance()->CampaignMainAvatarID();
+    Object* object = scene != nullptr && main != static_cast<ObjectID>(-1) ? scene->GetObjectFromID(main) : nullptr;
+    if (object != nullptr && object->GetType() == _movement_object) {
+        const int input = static_cast<MovementObject*>(object)->controller_id;
+        const PlayerInput* controller = input >= 0 ? Input::Instance()->GetController(input) : nullptr;
+        if (controller != nullptr && controller->enabled) return input;
+    }
+    return std::max(0, Input::Instance()->GetLocalPlayerInputID(0));
+}
+
 void AttachEngine(ASContext* context) {
+    AttachLobby(context);
+    context->RegisterGlobalFunction("int GetLocalKeyboardPlayerIndex()", asFUNCTION(AS_LocalKeyboardPlayerIndex), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool IsPlayerMenuContext()", asFUNCTION(AS_IsPlayerMenuContext), asCALL_CDECL);
+    context->RegisterGlobalFunction("int GetPlayerMenuInputID()", asFUNCTION(AS_PlayerMenuInputID), asCALL_CDECL);
+    context->RegisterGlobalFunction("int GetPlayerMenuLocalIndex()", asFUNCTION(AS_PlayerMenuLocalIndex), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool GetPlayerMenuWorldPaused()", asFUNCTION(AS_PlayerMenuWorldPaused), asCALL_CDECL);
+    context->RegisterGlobalFunction("int GetCampaignDialogueControllerID()", asFUNCTION(AS_CampaignDialogueControllerID), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool PlayerMenuHasFocus(int controller_id)", asFUNCTION(AS_PlayerMenuHasFocus), asCALL_CDECL);
     context->RegisterEnum("EngineState");
     context->RegisterEnumValue("EngineState", "kEngineNoState", kEngineNoState);
     context->RegisterEnumValue("EngineState", "kEngineLevelState", kEngineLevelState);
@@ -5796,6 +6019,8 @@ void AttachEngine(ASContext* context) {
     context->RegisterGlobalFunction("void assert(bool val)", asFUNCTION(ASAssert), asCALL_GENERIC);
 
     context->RegisterGlobalFunction("void SetSplitScreenMode(SplitScreenMode mode)", asFUNCTION(ASSetSplitScreenMode), asCALL_CDECL);
+    context->RegisterGlobalFunction("int DebugAddLocalPlayer()", asFUNCTION(ASDebugAddLocalPlayer), asCALL_CDECL);
+    context->RegisterGlobalFunction("int DebugLocalPlayerCount()", asFUNCTION(ASDebugLocalPlayerCount), asCALL_CDECL);
 }
 
 bool AS_Online_IsActive() {
@@ -5815,6 +6040,12 @@ bool AS_Online_TakeOver(int char_id, float max_seconds) {
 
 void AS_Online_ReleaseTakeOver(int char_id) {
     Online::Instance()->ReleaseTakeOver(char_id);
+}
+
+static void ReportMatchDefeat(int victim, int killer, const CScriptArray& contributors, int kind) {
+    std::vector<int> assists;
+    for (asUINT i=0; i<contributors.GetSize(); ++i) assists.push_back(*static_cast<const int*>(contributors.At(i)));
+    MatchScore::Defeat(victim,killer,assists,kind);
 }
 
 void AS_Online_SendKillMessage(uint32_t victim_id, uint32_t killer_id) {
@@ -5880,6 +6111,56 @@ vec3 AS_Online_SafeSpotNear(const vec3& base, const vec3& facing, int index) {
 }
 
 // ... and whether there is one (Online::FindSafeSpot; `spot` is set only then)
+bool AS_Online_CampaignEncounterDefeated(int hotspot, int goal) { return Online::Instance()->CampaignEncounterDefeated(hotspot, goal); }
+int AS_Online_CampaignHumanCount() { return Online::Instance()->CampaignHumanCount(); }
+int AS_Online_CampaignPartySize() { return Online::Instance()->CampaignPartySize(); }
+int AS_Online_CoopRosterSize() { return Online::Instance()->CoopRosterSize(); }
+bool AS_Online_CampaignIsMainCharacter(int avatar) { return Online::Instance()->CampaignCharacterOnMainTeam(avatar); }
+std::string AS_Online_CampaignWaitingText() { return Online::Instance()->CampaignWaitingText(); }
+void AS_Online_ChallengeEncounterBegin(const std::string& key) { Online::Instance()->ChallengeEncounterBegin(key); }
+void AS_CaptureEnemyDifficulty(bool new_match) { Online::Instance()->CaptureEnemyDifficulty(new_match); }
+int AS_SurvivalDirectorOptions(int team, int& credits) { return Online::Instance()->SurvivalDirectorOptions(team, credits); }
+float AS_EnemyTacticsBoost(int id) { return Online::Instance()->EnemyTacticsBoost(id); }
+void AS_FreezeSurvivalEnemy(int id, bool allow_weapons) { Online::Instance()->FreezeSurvivalEnemy(id, allow_weapons); }
+
+
+void AS_ProgressionCampaignLoop() { Online::Instance()->BeginChallengeCampaignLoop(); }
+static std::vector<int> ProgressionAvatars(const CScriptArray& array) {
+    std::vector<int> avatars;
+    for (asUINT i = 0; i < array.GetSize(); ++i)
+        avatars.push_back(*static_cast<const int*>(array.At(i)));
+    return avatars;
+}
+static void AS_ProgressionArenaWin(const CScriptArray& winners, bool match) {
+    FriendlyProgression::ArenaWin(ProgressionAvatars(winners), match);
+}
+static void AS_ProgressionArenaRoundComplete(const CScriptArray& winners, const CScriptArray& roster) {
+    const auto participants = ProgressionAvatars(roster);
+    FriendlyProgression::ArenaWin(ProgressionAvatars(winners), false, &participants);
+}
+static void AS_ProgressionSurvivalClear(int battery, int wave, const CScriptArray& winners) {
+    FriendlyProgression::SurvivalClear(battery, wave, ProgressionAvatars(winners));
+}
+void AS_ProgressionArenaLoadouts() {
+    SessionSaves::ArenaArmed();
+    Online::Instance()->RefreshProgressionLoadouts(true);
+}
+float AS_WornArmorRating(int id) { return Online::Instance()->WornArmorRating(id); }
+void AS_Online_ChallengeEncounterWin(const std::string& key) { Online::Instance()->ChallengeEncounterWin(key); }
+void AS_Online_ChallengeEncounterWipe(const std::string& key) { Online::Instance()->ChallengeEncounterWipe(key); }
+void AS_Online_ChallengeCompletion(const std::string& key) { Online::Instance()->ChallengeCompletion(key); }
+int AS_Online_ChallengeReferenceAvatar() { return Online::Instance()->ChallengeReferenceAvatar(); }
+float AS_Online_ChallengePressure() { return Online::Instance()->ModeChallengePressure(); }
+bool AS_Online_GetEnemyDifficultySample(float& pressure, int& ai_rate, int& humans, int actor) {
+    const auto* online = Online::Instance();
+    const auto sample = actor < 0 ? online->EnemyDifficulty() : online->EnemyDifficultyFor(actor);
+    pressure = sample.pressure;
+    ai_rate = sample.ai_rate;
+    humans = sample.humans;
+    return online->IsHosting() && sample.ai && sample.humans > 0;
+}
+bool AS_Online_IsDifficultyEnemy(int id) { return Online::Instance()->IsDifficultyEnemy(id); }
+
 bool AS_Online_FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3& spot) {
     return Online::Instance()->FindSafeSpot(base, facing, index, &spot);
 }
@@ -5892,6 +6173,22 @@ std::string AS_Online_Spectating() {
 
 void AS_Online_SpectateNext() {
     Online::Instance()->SpectateNext();
+}
+
+void AS_Online_SpectatePrevious() {
+    Online::Instance()->SpectatePrevious();
+}
+
+bool AS_Online_RequestCheckpointRestart(int avatar) {
+    return Online::Instance()->RequestCoopCheckpointRestart(avatar);
+}
+
+bool AS_Online_OwnPlayerCharacter(int avatar) {
+    return Online::Instance()->OwnPlayerCharacter(avatar);
+}
+
+int AS_Online_AuthoredArmorRegions(int avatar) {
+    return Online::Instance()->AuthoredArmorRegions(avatar);
 }
 
 // Our own character choice and colours (mp_character, mp_fur, mp_cloth) again
@@ -6114,16 +6411,98 @@ static void AS_Online_StopListening(const std::string& channel) {
 }
 
 void AttachOnline(ASContext* context) {
+    context->RegisterGlobalFunction("bool ProgressionEnabled()", asFUNCTION(FriendlyProgression::Enabled), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionDurabilityMultiplier(int rank)", asFUNCTION(FriendlyProgression::DurabilityMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionDamageMultiplier(int rank)", asFUNCTION(FriendlyProgression::DamageMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionFallDamageMultiplier(int rank)", asFUNCTION(FriendlyProgression::FallDamageMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionAttackMultiplier(int attacker_id, bool flesh)", asFUNCTION(FriendlyProgression::AttackMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionThrowDistance(int rank)", asFUNCTION(FriendlyProgression::ThrowDistanceMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionThrowSpeed(int rank)", asFUNCTION(FriendlyProgression::ThrowSpeedMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionSpeedMultiplier(int rank)", asFUNCTION(FriendlyProgression::SpeedMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionStealthRange(int rank)", asFUNCTION(FriendlyProgression::StealthRangeMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("vec2 ProgressionLayoutArenaScore(float, float, float, float)", asFUNCTION(ProgressionUI::LayoutArenaScore), asCALL_CDECL);
+    context->RegisterGlobalFunction("vec2 ProgressionLayoutArenaAnnouncement(float, float, float)", asFUNCTION(ProgressionUI::LayoutArenaAnnouncement), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ProgressionShopHealingEnabled()", asFUNCTION(FriendlyProgression::ShopHealingEnabled), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ProgressionShopOpen()", asFUNCTION(FriendlyProgression::ShopOpen), asCALL_CDECL);
+    context->RegisterGlobalFunction("int ProgressionSurvivalShopSeconds()", asFUNCTION(FriendlyProgression::SurvivalShopSeconds), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionCloseSurvivalUpgrades()", asFUNCTION(FriendlyProgression::CloseSurvivalUpgrades), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ProgressionLoopChosen()", asFUNCTION(FriendlyProgression::LoopChosen), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionCampaignComplete()", asFUNCTION(FriendlyProgression::CampaignComplete), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ProgressionBeginShop(bool final_level = false)", asFUNCTION(FriendlyProgression::BeginShop), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionArenaWin(const array<int> &in winners, bool match)", asFUNCTION(AS_ProgressionArenaWin), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionArenaRoundComplete(const array<int> &in winners, const array<int> &in roster)", asFUNCTION(AS_ProgressionArenaRoundComplete), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionSurvivalClear(int battery, int wave, const array<int> &in winners)", asFUNCTION(AS_ProgressionSurvivalClear), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionReportRecovery(int victim)", asFUNCTION(FriendlyProgression::ReportRecovery), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionCheckpoint(int checkpoint = 0, int source = -1)", asFUNCTION(FriendlyProgression::Checkpoint), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionResetAttempt()", asFUNCTION(FriendlyProgression::ResetAttempt), asCALL_CDECL);
+    context->RegisterGlobalFunction("int CompetitiveRound()", asFUNCTION(MatchScore::CompetitiveRound), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveRoundLive()", asFUNCTION(MatchScore::CompetitiveRoundLive), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveTeamsReady()", asFUNCTION(MatchScore::CompetitiveTeamsReady), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveSeatAlive(int seat)", asFUNCTION(MatchScore::CompetitiveSeatAlive), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveAvatarDefeated(int avatar)", asFUNCTION(MatchScore::ConfirmedDefeat), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SetCTFSpawnBase(int team, const vec3 &in position, float radius)", asFUNCTION(MatchScore::SetCTFSpawnBase), asCALL_CDECL);
+    context->RegisterGlobalFunction("void EndCTFDefenseRound(int team)", asFUNCTION(MatchScore::EndCTFDefenseRound), asCALL_CDECL);
+    context->RegisterGlobalFunction("void CTFBasesReady()", asFUNCTION(MatchScore::CTFBasesReady), asCALL_CDECL);
+    context->RegisterGlobalFunction("void CreditCTFCapture(int team, int player_id)", asFUNCTION(MatchScore::CreditCTFCapture), asCALL_CDECL);
+    context->RegisterGlobalFunction("void CreditCTFReturn(int player_id)", asFUNCTION(MatchScore::CreditCTFReturn), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SetScoreboardObjective(const string &in description)", asFUNCTION(MatchScore::SetObjective), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ReportMatchRecovery(int victim)", asFUNCTION(MatchScore::Recover), asCALL_CDECL);
+    context->RegisterGlobalFunction("string CompetitiveMarkers()", asFUNCTION(MatchScore::Markers), asCALL_CDECL);
+    context->RegisterGlobalFunction("void CompetitiveFlagAway(bool)", asFUNCTION(MatchScore::FlagAway), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ReportMatchDefeat(int victim, int source, const array<int> &in assists, int kind = 0)", asFUNCTION(ReportMatchDefeat), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionReportHit(int victim, int attacker, float damage, bool defeat)", asFUNCTION(FriendlyProgression::ReportHit), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_Connect(string ip)", asFUNCTION(AS_Online_Connect), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_Host()", asFUNCTION(AS_Online_Host), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_BuildOnLoad()", asFUNCTION(AS_Online_BuildOnLoad), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_BuildMode()", asFUNCTION(AS_Online_BuildMode), asCALL_CDECL);
     context->RegisterGlobalFunction("array<string>@ Online_SavedLevels()", asFUNCTION(AS_Online_SavedLevels), asCALL_CDECL);
     context->RegisterGlobalFunction("vec3 Online_SafeSpotNear(const vec3 &in base, const vec3 &in facing, int index)", asFUNCTION(AS_Online_SafeSpotNear), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_CampaignEncounterDefeated(int hotspot, int goal)", asFUNCTION(AS_Online_CampaignEncounterDefeated), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_CampaignHumanCount()", asFUNCTION(AS_Online_CampaignHumanCount), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_CampaignPartySize()", asFUNCTION(AS_Online_CampaignPartySize), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_CoopRosterSize()", asFUNCTION(AS_Online_CoopRosterSize), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_CampaignIsMainCharacter(int avatar)", asFUNCTION(AS_Online_CampaignIsMainCharacter), asCALL_CDECL);
+    context->RegisterGlobalFunction("string Online_CampaignWaitingText()", asFUNCTION(AS_Online_CampaignWaitingText), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_ChallengeEncounterBegin(const string &in key)", asFUNCTION(AS_Online_ChallengeEncounterBegin), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool SessionResumingGameplay()", asFUNCTION(SessionSaves::ResumingGameplay), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SessionSetCampaignTransition(bool pending, const string &in destination)", asFUNCTION(SessionSaves::SetCampaignTransition), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool SessionCampaignTransition(string &out destination)", asFUNCTION(SessionSaves::CampaignTransition), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SessionAutosave()", asFUNCTION(SessionSaves::Autosave), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SessionFinishSurvivalRun()", asFUNCTION(SessionSaves::FinishSurvivalRun), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_EndSurvivalRun()", asFUNCTION(SessionSaves::EndSurvivalRun), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_RetrySurvivalRun()", asFUNCTION(SessionSaves::RetrySurvivalRun), asCALL_CDECL);
+    context->RegisterGlobalFunction("int SessionArenaRound(int)", asFUNCTION(SessionSaves::ArenaRound), asCALL_CDECL);
+    context->RegisterGlobalFunction("int SessionArenaPoints(int,int)", asFUNCTION(SessionSaves::ArenaPoints), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SessionArenaState(const string &in)", asFUNCTION(SessionSaves::ArenaState), asCALL_CDECL);
+    context->RegisterGlobalFunction("string SessionArenaRestore()", asFUNCTION(SessionSaves::ArenaRestore), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_CaptureEnemyDifficulty(bool new_match = false)", asFUNCTION(AS_CaptureEnemyDifficulty), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_SurvivalDirectorOptions(int team, int &out credits)", asFUNCTION(AS_SurvivalDirectorOptions), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_BuyEnemyUpgrades(int credits, int options, uint seed)", asFUNCTION(DifficultyDirector::Buy), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int plan)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);
+    context->RegisterGlobalFunction("float Online_EnemyTacticsBoost(int actor)", asFUNCTION(AS_EnemyTacticsBoost), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_FreezeSurvivalEnemy(int avatar, bool allow_weapons = true)", asFUNCTION(AS_FreezeSurvivalEnemy), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_PrepareSurvivalObject(const string &in path, const vec3 &in parking)", asFUNCTION(AS_PrepareSurvivalObject), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_DeploySurvivalObject(int id, const vec3 &in position)", asFUNCTION(AS_DeploySurvivalObject), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_DropSurvivalWeapons(int character)", asFUNCTION(SurvivalEquipment::DropWeapons), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_RecallSurvivalWeapons()", asFUNCTION(SurvivalEquipment::RecallDroppedWeapons), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionCampaignLoop()", asFUNCTION(AS_ProgressionCampaignLoop), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionArenaLoadouts()", asFUNCTION(AS_ProgressionArenaLoadouts), asCALL_CDECL);
+    context->RegisterGlobalFunction("float Online_WornArmorRating(int)", asFUNCTION(AS_WornArmorRating), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_ChallengeEncounterWin(const string &in key)", asFUNCTION(AS_Online_ChallengeEncounterWin), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_ChallengeEncounterWipe(const string &in key)", asFUNCTION(AS_Online_ChallengeEncounterWipe), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_ChallengeCompletion(const string &in key)", asFUNCTION(AS_Online_ChallengeCompletion), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_ChallengeReferenceAvatar()", asFUNCTION(AS_Online_ChallengeReferenceAvatar), asCALL_CDECL);
+    context->RegisterGlobalFunction("float Online_ChallengePressure()", asFUNCTION(AS_Online_ChallengePressure), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_GetEnemyDifficultySample(float &out pressure, int &out ai_rate, int &out humans, int avatar = -1)", asFUNCTION(AS_Online_GetEnemyDifficultySample), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_IsDifficultyEnemy(int local_id)", asFUNCTION(AS_Online_IsDifficultyEnemy), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_FindSafeSpot(const vec3 &in base, const vec3 &in facing, int index, vec3 &out spot)", asFUNCTION(AS_Online_FindSafeSpot), asCALL_CDECL);
     context->RegisterGlobalFunction("string Online_ObjectFile(int id)", asFUNCTION(AS_Online_ObjectFile), asCALL_CDECL);
     context->RegisterGlobalFunction("string Online_Spectating()", asFUNCTION(AS_Online_Spectating), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_SpectateNext()", asFUNCTION(AS_Online_SpectateNext), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_SpectatePrevious()", asFUNCTION(AS_Online_SpectatePrevious), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_RequestCheckpointRestart(int avatar = -1)", asFUNCTION(AS_Online_RequestCheckpointRestart), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool Online_OwnPlayerCharacter(int avatar)", asFUNCTION(AS_Online_OwnPlayerCharacter), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_AuthoredArmorRegions(int avatar)", asFUNCTION(AS_Online_AuthoredArmorRegions), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_RestoreOwnCharacter()", asFUNCTION(AS_Online_RestoreOwnCharacter), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_PlaceAvatar(int char_id, const vec3 &in pos, const vec3 &in facing)", asFUNCTION(AS_Online_PlaceAvatar), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_IsPlayerCharacter(int char_id)", asFUNCTION(AS_Online_IsPlayerCharacter), asCALL_CDECL);
@@ -6601,28 +6980,110 @@ bool AS_GetConfigValueBool(const std::string& string) {
     return value.flag;
 }
 
+namespace {
+SettingsChanges::Pending settings_changes;
+
+PlayerID ScriptSettingsActor() {
+    Online* online = Online::Instance();
+    int local = config["controller_menu_owner"].toNumber<int>();
+    if (const auto* menu = PlayerMenuUI::Current()) local = menu->local_index;
+    else {
+        Engine* engine = Engine::Instance();
+        if (engine->current_engine_state_.type != kEngineScriptableUIState && engine->current_menu_player >= 0) {
+            const int mapped = Input::Instance()->LocalPlayerIndexForInputID(engine->current_menu_player);
+            if (mapped >= 0) local = mapped;
+        }
+    }
+    local = std::max(0, std::min(static_cast<int>(std::max(1u, Input::Instance()->GetNumLocalPlayers())) - 1, local));
+    return online->LobbyPlayerIDForLocalIndex(local);
+}
+
+bool CanEditClientSetting(const std::string& key) {
+    Online* online = Online::Instance();
+    if (online->IsActive() && SettingsChanges::CampaignMatchSetting(key))
+        return online->IsLobbyHost(ScriptSettingsActor());
+    const PlayerMenuUI::Context* menu = PlayerMenuUI::Current();
+    if (!menu || !SettingsChanges::SharedClientSetting(key)) return true;
+    if (key == "show_difficulty_readout" || key == "show_stats_readout" || key == "fps_label") return true;
+    return online->IsLobbyLeader(online->LobbyPlayerIDForLocalIndex(menu->local_index));
+}
+
+template <typename T>
+bool SetScriptSetting(const std::string& key, const T& value) {
+    Online* online = Online::Instance();
+    if (online->IsActive() && SettingsChanges::CampaignMatchSetting(key)) {
+        const bool accepted = online->SetCampaignMatchSetting(key, StringVariant(value).str(), ScriptSettingsActor());
+        if (accepted) settings_changes.Changed(key);
+        return accepted;
+    }
+    if (!CanEditClientSetting(key) || config[key] == StringVariant(value)) return false;
+    config.GetRef(key) = value;
+    settings_changes.Changed(key);
+    config.ReloadDynamicSettings();
+    // Mouse ownership follows the keyboard player, and changing controls must
+    // not rebuild the renderer merely to apply these three input flags.
+    if (key == "invert_x_mouse_look") Input::Instance()->SetInvertXMouseLook(config[key].toBool());
+    if (key == "invert_y_mouse_look") Input::Instance()->SetInvertYMouseLook(config[key].toBool());
+    if (key == "use_raw_input") Input::Instance()->UseRawInput(config[key].toBool());
+    if (key == "auto_camera") {
+        for (int camera = 0; camera < ActiveCameras::NumCameras(); ++camera)
+            ActiveCameras::GetCamera(camera)->SetAutoCamera(config[key].toBool());
+    }
+    return true;
+}
+
+uint32_t AS_GetSettingsRevision() {
+    // Authoritative lobby snapshots and the native settings panel write config
+    // directly. Retained menus must observe those updates without feeding the
+    // client's old choices back to the host or rebuilding any render targets.
+    static std::string previous_match_settings;
+    std::string current;
+    for (const char* key : {"game_difficulty", "global_time_scale_mult", "tutorials", "auto_ledge_grab",
+                            "campaign_mp_scaling", "campaign_mp_nightmare", "difficulty_scaling", "campaign_ai_scaling", "campaign_ai_scaling_rate",
+                            "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized"}) {
+        current += config[key].str(); current += '\n';
+    }
+    if (current != previous_match_settings) {
+        previous_match_settings = current;
+        settings_changes.Changed("campaign_mp_scaling");
+    }
+    return settings_changes.Revision();
+}
+}
+
 void AS_SetConfigValueString(std::string key, std::string value) {
+    if (Online::Instance()->IsActive() && SettingsChanges::CampaignMatchSetting(key)) {
+        SetScriptSetting(key, value);
+        return;
+    }
+    if (!CanEditClientSetting(key)) return;
     if (key == "overall") {
+        const Config before = config;
         config.SetSettingsToPreset(value);
-        config.ReloadStaticSettings();
-        config.ReloadDynamicSettings();
+        if (config != before) {
+            settings_changes.Changed(key);
+            settings_changes.TakeGraphicsReload();
+            config.ReloadStaticSettings();
+            config.ReloadDynamicSettings();
+        }
     } else if (key == "difficulty_preset") {
+        const Config before = config;
         config.SetDifficultyPreset(value);
-        config.ReloadDynamicSettings();
+        if (config != before) {
+            settings_changes.Changed(key);
+            config.ReloadDynamicSettings();
+        }
     } else {
-        config.GetRef(key) = value;
-        config.ReloadDynamicSettings();
+        SetScriptSetting(key, value);
     }
 }
 
 void AS_SetConfigValueBool(std::string key, bool value) {
-    config.GetRef(key) = value;
-    config.ReloadDynamicSettings();
+    SetScriptSetting(key, value);
 }
 
 void AS_SetConfigValueInt(std::string key, int value) {
-    config.GetRef(key) = value;
-    config.ReloadDynamicSettings();
+    SetScriptSetting(key, value);
 }
 
 int AS_GetConfigValueInt(std::string string) {
@@ -6630,8 +7091,7 @@ int AS_GetConfigValueInt(std::string string) {
 }
 
 void AS_SetConfigValueFloat(std::string key, float value) {
-    config.GetRef(key) = value;
-    config.ReloadDynamicSettings();
+    SetScriptSetting(key, value);
 }
 
 int AS_GetMonitorCount() {
@@ -6640,7 +7100,7 @@ int AS_GetMonitorCount() {
 
 // Overgrowth Online (RT): what the ray tracing can use on this PC, for the settings menu:
 // 1 the Vulkan renderer runs, 2 its GPU ray traces, 4 NVIDIA NRD is there, 8 DLSS Ray
-// Reconstruction is
+// Reconstruction is, 16 reflections and 32 GI are supported
 int AS_RayTracingSupport() {
     int support = 0;
     if (UseVulkan()) {
@@ -6648,6 +7108,8 @@ int AS_RayTracingSupport() {
         support |= VkRt::Available() ? 2 : 0;
         support |= VkRt::NrdAvailable() ? 4 : 0;
         support |= VkNgx::RrAvailable() ? 8 : 0;
+        support |= VkRt::DrawsCanTrace() ? 16 : 0;
+        support |= VkRt::GiSupported() ? 32 : 0;
     }
     return support;
 }
@@ -6670,7 +7132,7 @@ static CScriptArray* AS_GetPossibleResolutions() {
 }
 
 void AS_ReloadStaticValues() {
-    config.ReloadStaticSettings();
+    if (settings_changes.TakeGraphicsReload()) config.ReloadStaticSettings();
 }
 
 static CScriptArray* ASGetAvailableBindingCategories() {
@@ -6754,10 +7216,12 @@ static void ASResetBinding(std::string category, std::string binding) {
     } else {
         config.GetRef(config_value) = default_config.GetRef(config_value);
     }
-    config.ReloadStaticSettings();
+    Input::Instance()->SetFromConfig(config);
+    settings_changes.Changed(config_value);
 }
 
 void AttachConfig(ASContext* context) {
+    context->RegisterGlobalFunction("uint GetSettingsRevision()", asFUNCTION(AS_GetSettingsRevision), asCALL_CDECL);
     context->RegisterGlobalFunction("string GetConfigValueString(string index)",
                                     asFUNCTION(AS_GetConfigValueString),
                                     asCALL_CDECL);
@@ -7040,6 +7504,10 @@ static std::string ASSpawnerItemGetPath(void* memory) {
 static std::string ASSpawnerItemGetThumbnail(void* memory) {
     return std::string(((ModInstance::Item*)memory)->thumbnail);
 }
+static bool ASModSessionFeature(const std::string& feature) {
+    return ModLoading::Instance().HasSessionFeature(feature);
+}
+
 static bool ASModIsActive(ModID& sid) {
     ModInstance* mod = ModLoading::Instance().GetMod(sid);
     if (mod) {
@@ -7110,6 +7578,13 @@ static std::string ASModGetName(ModID& sid) {
     } else {
         return std::string();
     }
+}
+
+static bool ASModOnlineAdapterActive(const std::string& id) {
+    auto& loading = ModLoading::Instance();
+    for (const auto* mod : loading.GetMods())
+        if (mod->IsActive() && id == mod->id.str()) return loading.OnlineAdapterFor(*mod) != nullptr;
+    return false;
 }
 
 static bool ASModGetSupportsOnline(ModID& sid) {
@@ -7824,6 +8299,7 @@ void AttachModding(ASContext* context) {
     context->RegisterGlobalFunction("Campaign GetCampaign(string& campaign_id)", asFUNCTION(ASGetCampaign), asCALL_CDECL);
     context->RegisterGlobalFunction("array<Campaign>@ GetCampaigns()", asFUNCTION(ASGetCampaigns), asCALL_CDECL);
 
+    context->RegisterGlobalFunction("bool ModSessionFeature(const string &in)", asFUNCTION(ASModSessionFeature), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModIsActive(ModID& id)", asFUNCTION(ASModIsActive), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModNeedsRestart(ModID& id)", asFUNCTION(ASModNeedsRestart), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModIsValid(ModID& id)", asFUNCTION(ASModIsValid), asCALL_CDECL);
@@ -7833,6 +8309,7 @@ void AttachModding(ASContext* context) {
     context->RegisterGlobalFunction("string ModGetID(ModID& id)", asFUNCTION(ASModGetID), asCALL_CDECL);
     context->RegisterGlobalFunction("string ModGetName(ModID& id)", asFUNCTION(ASModGetName), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModGetSupportsOnline(ModID& id)", asFUNCTION(ASModGetSupportsOnline), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ModOnlineAdapterActive(const string &in mod_id)", asFUNCTION(ASModOnlineAdapterActive), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModGetSupportsCurrentVersion(ModID& id)", asFUNCTION(ASModGetSupportsCurrentVersion), asCALL_CDECL);
     context->RegisterGlobalFunction("string ModGetAuthor(ModID& id)", asFUNCTION(ASModGetAuthor), asCALL_CDECL);
     context->RegisterGlobalFunction("string ModGetVersion(ModID& id)", asFUNCTION(ASModGetVersion), asCALL_CDECL);

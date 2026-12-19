@@ -23,12 +23,18 @@
 //-----------------------------------------------------------------------------
 
 #include "threatcheck.as"
+#include "hotspots/progression_checkpoint.as"
+#include "challenge_campaign_events.as"
+#include "hotspots/overgrowth_course.as"
 
 int progress = 0;
 float progress_sync_next = 0.0f;  // online host: the progress again now and then (late joiners)
 int coop_checkpoint_by = -1;       // online host: the character that reached a checkpoint last
 float coop_checkpoint_time = -100.0f;
 bool queued_goal_check = true;
+bool restoring_session = false;
+array<int> checkpoint_casualties, casualty_checkpoint;
+float next_encounter_check = 0.0f;
 
 float blackout_amount = 0.0;
 float ko_time = -1.0;
@@ -48,6 +54,10 @@ string music_prefix;
 string success_sting = "Data/Music/slaver_loop/the_slavers_success.wav";
 string defeat_sting = "Data/Music/slaver_loop/the_slavers_defeat.wav";
 string death_message = "Press $attack$ to try again";
+
+bool CampaignPartyActive() {
+    return Online_IsActive() && Online_CoopRosterSize() > 1;
+}
 
 // Audience info
 float audience_excitement;
@@ -188,21 +198,22 @@ void Dispose() {
 enum GoalTriggerType {_sting_only, _all_but_sting};
 
 void TriggerGoalString(const string &in goal_str, GoalTriggerType type){
+    bool start_dialogues = !restoring_session && !SessionResumingGameplay();
     Log(info, "Triggering goal string: "+goal_str);
     TokenIterator token_iter;
     token_iter.Init();
     while(token_iter.FindNextToken(goal_str)){
-        if(token_iter.GetToken(goal_str) == "dialogue" && !EditorModeActive() && !Online_IsClient()){
+        if(token_iter.GetToken(goal_str) == "dialogue" && start_dialogues && !EditorModeActive() && !Online_IsClient()){
             if(token_iter.FindNextToken(goal_str) && type == _all_but_sting){
                 level.SendMessage("start_dialogue \""+token_iter.GetToken(goal_str)+"\"");
             }
         }
-        if(token_iter.GetToken(goal_str) == "dialogue_fade" && !EditorModeActive()){
+        if(token_iter.GetToken(goal_str) == "dialogue_fade" && start_dialogues && !EditorModeActive()){
             if(token_iter.FindNextToken(goal_str) && type == _all_but_sting){
                 level.SendMessage("start_dialogue_fade \""+token_iter.GetToken(goal_str)+"\"");
             }
         }
-        if(token_iter.GetToken(goal_str) == "dialogue_fade_if_not_hostile" && !EditorModeActive()){
+        if(token_iter.GetToken(goal_str) == "dialogue_fade_if_not_hostile" && start_dialogues && !EditorModeActive()){
             if(token_iter.FindNextToken(goal_str) && type == _all_but_sting){
                 int player_id = GetPlayerCharacterID();
                 if(player_id != -1 && ReadCharacter(player_id).QueryIntFunction("int CombatSong()") != 1){
@@ -253,6 +264,9 @@ void TriggerGoalString(const string &in goal_str, GoalTriggerType type){
 }
 
 void TriggerGoalPre() {
+    if(params.HasParam("goal_"+progress)) {
+        ChallengeCampaignGoalBegin(hotspot.GetID(), progress, params.GetString("goal_"+progress));
+    }
     if(params.HasParam("goal_"+progress+"_pre")){
         Log(info, "Triggering "+"goal_"+progress+"_pre");
         TriggerGoalString(params.GetString("goal_"+progress+"_pre"), _all_but_sting);
@@ -293,10 +307,16 @@ void IncrementProgress() {
     Log(info, "IncrementProgress: "+progress+" to "+(progress+1));
     TriggerGoalPost(_all_but_sting);
     ++progress;
+    RememberCheckpointCasualties();
+    if(!Online_IsClient() && HasPlayerSpawnCheckpoint(progress)) {
+        Online_CaptureEnemyDifficulty();
+        ProgressionCheckpoint(progress, Online_ToSharedID(hotspot.GetID()));
+        SessionAutosave();
+    }
     win_time = -1.0;
 
     if(Online_IsHosting()){
-        level.SendMessage("ohl og_progress "+progress);  // clients follow
+        SendCheckpointState();
         // the engine gets downed players up (beside who reached it: the goal comes a little later)
         level.SendMessage("coop_checkpoint "+progress+" "+(the_time - coop_checkpoint_time < 10.0f ? coop_checkpoint_by : -1));
         coop_checkpoint_by = -1;
@@ -347,7 +367,7 @@ void IncrementProgress() {
 void CoopHealOwnPlayers(){
     for(int i = 0, len = GetNumCharacters(); i < len; ++i){
         MovementObject@ char = ReadCharacter(i);
-        if(char.controlled && !char.remote && char.GetIntVar("knocked_out") == _awake){
+        if(char.controlled && !char.remote && Online_CampaignIsMainCharacter(char.GetID()) && char.GetIntVar("knocked_out") == _awake){
             char.QueueScriptMessage("restore_health");
         }
     }
@@ -371,9 +391,84 @@ void SetEnabledCharacterAndItems(int id, bool enabled){
     for(int item_index=0; item_index<6; ++item_index){
         int item_id = char.GetArrayIntVar("weapon_slots",item_index);
         if(item_id != -1 && ObjectExists(item_id)){
-            ReadObjectFromID(item_id).SetEnabled(enabled);
+            Object@ item = ReadObjectFromID(item_id);
+            ScriptParams@ gear = item.GetScriptParams();
+            // A guest can finish its checkpoint reset after the host has
+            // replaced this authored weapon with the player's shop selection.
+            bool replaced = gear.HasParam("Progression Replaced Weapon") && gear.GetInt("Progression Replaced Weapon") >= 0;
+            item.SetEnabled(enabled && !replaced);
         }
     }
+}
+
+string SessionCheckpointState() {
+    string saved = "" + progress;
+    for(uint i=0; i<checkpoint_casualties.length(); ++i)
+        saved += " " + checkpoint_casualties[i] + " " + casualty_checkpoint[i];
+    return saved;
+}
+
+void SendCheckpointState() {
+    string message = "ohl og_progress " + progress;
+    for(uint i = 0; i < checkpoint_casualties.length(); ++i) {
+        int id = checkpoint_casualties[i];
+        if(!MovementObjectExists(id)) continue;
+        message += " #" + id + " " + casualty_checkpoint[i] + (ReadObjectFromID(id).GetEnabled() ? " 0" : " 1");
+    }
+    level.SendMessage(message);
+}
+
+array<int> DefeatTargets(const string &in goal) {
+    array<int> targets;
+    TokenIterator tokens;
+    tokens.Init();
+    if(!tokens.FindNextToken(goal)) return targets;
+    string kind = tokens.GetToken(goal);
+    if(kind != "defeat" && kind != "spawn_defeat" && kind != "defeat_optional") return targets;
+    while(tokens.FindNextToken(goal)) {
+        string entry = tokens.GetToken(goal);
+        if(entry != "" && entry != "no_delay") targets.insertLast(atoi(entry));
+    }
+    return targets;
+}
+
+// Authored objectives reset their own actors below. Also save incidental
+// enemies defeated on the route to this checkpoint, e.g. the dock villagers.
+void RememberCheckpointCasualties() {
+    int player = GetPlayerCharacterID();
+    if(player < 0 || Online_IsClient() || EditorModeActive()) return;
+    array<int> future;
+    for(int i = progress; params.HasParam("goal_"+i); ++i) {
+        array<int> ids = DefeatTargets(params.GetString("goal_"+i));
+        for(uint j = 0; j < ids.length(); ++j) future.insertLast(ids[j]);
+    }
+    MovementObject@ hero = ReadCharacter(player);
+    for(int i = 0; i < GetNumCharacters(); ++i) {
+        MovementObject@ npc = ReadCharacter(i);
+        int id = npc.GetID();
+        Object@ obj = ReadObjectFromID(id);
+        if(!obj.GetEnabled() || obj.IsExcludedFromSave() || npc.controlled || Online_IsPlayerCharacter(id) ||
+           !npc.HasVar("knocked_out") || npc.GetIntVar("knocked_out") == _awake || hero.OnSameTeam(npc) ||
+           future.find(id) >= 0 || checkpoint_casualties.find(id) >= 0) continue;
+        checkpoint_casualties.insertLast(id);
+        casualty_checkpoint.insertLast(progress);
+    }
+}
+
+// A KO may arrive before its replicated actor state or while no human is up.
+// Verify the active objective from its authored roster after those transitions.
+void CheckEncounterState() {
+    if(Online_IsClient() || EditorModeActive() || queued_goal_check || win_time != -1.0 ||
+       the_time < next_encounter_check || !params.HasParam("goal_"+progress)) return;
+    next_encounter_check = the_time + 1.0f;
+    if(GetPlayerCharacterID() < 0 || AllPlayersDown() || level.DialogueCameraControl()) return;
+    string goal = params.GetString("goal_"+progress);
+    array<int> ids = DefeatTargets(goal);
+    if(ids.length() == 0) return;
+    for(uint i = 0; i < ids.length(); ++i) {
+        if(MovementObjectExists(ids[i]) && ReadCharacterID(ids[i]).GetIntVar("knocked_out") == _awake) return;
+    }
+    if(Online_CampaignEncounterDefeated(hotspot.GetID(), progress)) PossibleWinEvent("character_defeated", -1, progress);
 }
 
 void CheckReset() {
@@ -402,10 +497,18 @@ void CheckReset() {
         progress = num_player_spawn;
     }
 
+    for(int i = int(checkpoint_casualties.length()) - 1; i >= 0; --i) {
+        if(casualty_checkpoint[i] > progress) {
+            checkpoint_casualties.removeAt(i);
+            casualty_checkpoint.removeAt(i);
+        }
+    }
+
     // Re-enable all characters
     int num_characters = GetNumCharacters();
     for(int i=0; i<num_characters; ++i){
-        SetEnabledCharacterAndItems(ReadCharacter(i).GetID(), true);
+        int id = ReadCharacter(i).GetID();
+        SetEnabledCharacterAndItems(id, checkpoint_casualties.find(id) < 0);
     }
 
     // Disable all defeated characters
@@ -487,13 +590,18 @@ void CheckReset() {
 
     // Trigger whatever happens at the start of this goal
     TriggerGoalPre();
+    // Bots reset at their creation points. Regroup the co-op roster only
+    // after authored checkpoint placement and any starting dialogue is set up.
+    if(!restoring_session && Online_IsHosting() && Online_CampaignPartySize() > 1) {
+        level.SendMessage("coop_checkpoint_regroup " + Online_ChallengeReferenceAvatar());
+    }
     LeaveTelemetryZone();
 }
 
 
 void PossibleWinEvent(const string &in event, int val, int goal_check, int recursion = 0){
     // Online the host decides goals (clients follow its progress), and they
-    // stop only when every player is down
+    // stop only when every human on the main character team is down
     if(Online_IsActive() ? (Online_IsClient() || AllPlayersDown()) : ko_time != -1.0){
         return;
     }
@@ -551,13 +659,15 @@ void PossibleWinEvent(const string &in event, int val, int goal_check, int recur
                         } else {
                             Log(info, "Looking at token \""+token_iter.GetToken(goal_str)+"\"");
                             int id = atoi(token_iter.GetToken(goal_str));
-                            if(ObjectExists(id) && ReadObjectFromID(id).GetType() == _movement_object && ReadCharacterID(id).GetIntVar("knocked_out") == _awake){
+                            if(MovementObjectExists(id) && ReadCharacterID(id).GetIntVar("knocked_out") == _awake){
                                 success = false;
                                 Log(info, "Conditions failed, "+id+" is awake");
                             }
                         }
                     }
+                    if(success && !Online_CampaignEncounterDefeated(hotspot.GetID(), goal_check)) success = false;
                     if(success){
+                        ChallengeCampaignGoalWin(hotspot.GetID(), goal_check);
                         int player_id = GetPlayerCharacterID();
                         if(Online_IsActive()){
                             CoopHealOwnPlayers();  // (up ones only: the downed get up beside the checkpoint's reacher)
@@ -610,7 +720,42 @@ void ReceiveMessage(string msg) {
     }
 
     string msg_start = token_iter.GetToken(msg);
+    if(msg_start == "session_restore" && !Online_IsClient() && token_iter.FindNextToken(msg)) {
+        int saved = atoi(token_iter.GetToken(msg));
+        if(saved < 0 || saved > 4096) return;
+        progress = saved;
+        checkpoint_casualties.resize(0);
+        casualty_checkpoint.resize(0);
+        while(token_iter.FindNextToken(msg)) {
+            int id = atoi(token_iter.GetToken(msg));
+            if(!token_iter.FindNextToken(msg)) break;
+            if(!MovementObjectExists(id)) continue;
+            checkpoint_casualties.insertLast(id);
+            casualty_checkpoint.insertLast(atoi(token_iter.GetToken(msg)));
+        }
+        // Apply the saved objective's switches. Its intro and party placement
+        // have already happened and the save supplies each unit's position.
+        restoring_session = true;
+        queued_goal_check = false;
+        CheckReset();
+        CoopFollowProgress(saved);
+        restoring_session = false;
+        if(Online_IsHosting()) SendCheckpointState();
+        return;
+    }
+    if(msg_start == "coop_recheck_encounter") {
+        // Native reinforcement allocation can release a held defeat goal
+        // without another character being knocked out (for example when no
+        // safe spawn remains). Recheck only the goal that requested it.
+        if(token_iter.FindNextToken(msg) && atoi(token_iter.GetToken(msg)) == progress && win_time == -1.0) {
+            PossibleWinEvent("character_defeated", -1, progress);
+        }
+        return;
+    }
     if(msg_start == "reset"){
+        next_encounter_check = 0.0f;
+        CoopCourseReset();
+        progress_sync_next = 0.0f;
         queued_goal_check = true;
         ko_time = -1.0;
         win_time = -1.0;
@@ -639,9 +784,33 @@ void ReceiveMessage(string msg) {
             string what = token_iter.GetToken(msg);
             if(what == "og_progress" && token_iter.FindNextToken(msg)){
                 CoopFollowProgress(atoi(token_iter.GetToken(msg)));
+                checkpoint_casualties.resize(0);
+                casualty_checkpoint.resize(0);
+                while(token_iter.FindNextToken(msg)) {
+                    string actor = token_iter.GetToken(msg);
+                    if(actor.substr(0, 1) != "#" || !token_iter.FindNextToken(msg)) break;
+                    int id = atoi(actor.substr(1));
+                    int saved = atoi(token_iter.GetToken(msg));
+                    if(!token_iter.FindNextToken(msg)) break;
+                    if(!MovementObjectExists(id)) continue;
+                    checkpoint_casualties.insertLast(id);
+                    casualty_checkpoint.insertLast(saved);
+                    if(atoi(token_iter.GetToken(msg)) != 0 && ReadObjectFromID(id).GetEnabled())
+                        SetEnabledCharacterAndItems(id, false);
+                }
             } else if(what == "og_heal"){
                 CoopHealOwnPlayers();
+            } else if(what == "og_course_seed" && token_iter.FindNextToken(msg)) {
+                string target = token_iter.GetToken(msg);
+                int target_id = atoi(target.substr(0, 1) == "#" ? target.substr(1) : target);
+                if(target_id == hotspot.GetID() && token_iter.FindNextToken(msg)) {
+                    int seat = atoi(token_iter.GetToken(msg));
+                    if(token_iter.FindNextToken(msg)) CoopCourseSeed(seat, atoi(token_iter.GetToken(msg)));
+                }
             }
+        } else if(sub_msg == "coop_course_rebase" && token_iter.FindNextToken(msg)) {
+            int avatar = atoi(token_iter.GetToken(msg));
+            if(token_iter.FindNextToken(msg)) CoopCourseRebase(avatar, atoi(token_iter.GetToken(msg)));
         } else if(sub_msg == "set_camera_dof"){
             dof_params.resize(0);
             while(token_iter.FindNextToken(msg)){
@@ -747,14 +916,11 @@ void ReceiveMessage(string msg) {
                 int fell = token_iter.FindNextToken(msg) ? atoi(token_iter.GetToken(msg)) : -1;
                 if(fell != -1 && MovementObjectExists(fell)){
                     MovementObject@ char = ReadCharacterID(fell);
-                    if(!char.remote && Online_IsActive() && LandsSoon(char)){
-                        // Online: a jump, not a fall. A teammate's progress turned the box
-                        // on around this player (offline it is always behind you)
-                        Log(info, "Overgrowth Online: fall death zone " + checkpoint_id + " ignored for " + fell + ", ground under it");
-                    } else if(!char.remote){
+                    bool held = char.HasVar("coop_cutscene_hold") && char.GetBoolVar("coop_cutscene_hold");
+                    if(!char.network_proxy && !held && (!Online_IsActive() || CoopCourseProgressForCharacter(fell) >= checkpoint_id)) {
                         char.ReceiveMessage("fall_death");
                     }
-                } else {
+                } else if(!Online_IsActive()) {
                     int player_id = GetPlayerCharacterID();
                     if(player_id != -1 && ObjectExists(player_id)){
                         MovementObject@ char = ReadCharacter(player_id);
@@ -763,6 +929,20 @@ void ReceiveMessage(string msg) {
                 }
             }
         }
+    }
+
+    if(msg_start == "player_entered_checkpoint" && token_iter.FindNextToken(msg)) {
+        int checkpoint_id = atoi(token_iter.GetToken(msg));
+        int avatar = token_iter.FindNextToken(msg) ? atoi(token_iter.GetToken(msg)) : -1;
+        int source = token_iter.FindNextToken(msg) ? atoi(token_iter.GetToken(msg)) : -1;
+        if(Online_IsActive()) CoopCourseCheckpoint(checkpoint_id, avatar, source);
+        // The existing shared-story handler below consumes the same message.
+        token_iter.Init();
+        token_iter.FindNextToken(msg);
+    }
+    if(msg_start == "coop_course_rebase" && token_iter.FindNextToken(msg)) {
+        int avatar = atoi(token_iter.GetToken(msg));
+        if(token_iter.FindNextToken(msg)) CoopCourseRebase(avatar, atoi(token_iter.GetToken(msg)));
     }
 
     if(win_time == -1.0){
@@ -776,12 +956,6 @@ void ReceiveMessage(string msg) {
             }
         }
     }
-}
-
-// Ground within a jump's height under the character
-bool LandsSoon(MovementObject@ char){
-    vec3 end = char.position - vec3(0.0f, 3.5f, 0.0f);
-    return distance(col.GetRayCollision(char.position, end), end) > 0.01f;
 }
 
 void SetMusicLayer(int layer){
@@ -800,11 +974,17 @@ void SetMusicLayer(int layer){
 }
 
 void Update() {
+    CheckEncounterState();
+    // Initial goal setup can run while the native session is still loading.
+    if(params.HasParam("goal_"+progress)) {
+        ChallengeCampaignGoalPoll(hotspot.GetID(), progress, params.GetString("goal_"+progress));
+    }
     EnterTelemetryZone("Overgrowth Level Update");
+    CoopCourseUpdate();
 
     if(Online_IsHosting() && the_time >= progress_sync_next){
         progress_sync_next = the_time + 5.0f;
-        level.SendMessage("ohl og_progress "+progress);
+        SendCheckpointState();
     }
 
     if(DebugKeysEnabled() && GetInputPressed(0, "k")){  // (a debug key: it changed progress on any machine)
@@ -864,10 +1044,11 @@ void Update() {
         bool use_keyboard = (max(last_mouse_event_time, last_keyboard_event_time) > last_controller_event_time);
         if(char.GetIntVar("knocked_out") != _awake) {
             string respawn = params.GetString("death_message");
-            if(Online_IsActive()){
-                respawn = "\nYou are down. You get up at the next checkpoint; if everyone is down, the level starts over.";
+            if(CampaignPartyActive()){
+                respawn = AllPlayersDown() ? "\nAll human teammates are down. Press $attack$ to restart the checkpoint now, or wait for the automatic restart." :
+                                            "\nYou are down. You will rejoin at the next checkpoint.";
                 if(Online_Spectating() != ""){
-                    respawn += "\nWatching " + Online_Spectating() + "  ($attack$: the next player)";
+                    respawn += "\nWatching " + Online_Spectating() + (use_keyboard ? "  (Q/E: previous/next)" : "  (L1/R1: previous/next)");
                 }
             }
             int index = respawn.findFirst("$attack$");
@@ -965,7 +1146,11 @@ void PreDraw(float curr_game_time) {
                 PlayDeathSting();
                 can_press_attack = false;
             }
-            if(ko_time < the_time - 1.0){
+            // Party retries are authorized by the host through level.as.
+            // Only a true solo uses this original restart handler.
+            bool manual_restart = !CampaignPartyActive() && Online_Spectating() == "";
+            if(!manual_restart) can_press_attack = false;
+            if(manual_restart && ko_time < the_time - 1.0){
                 if(!GetInputDown(0, "attack")){
                     can_press_attack = true;
                 }

@@ -27,6 +27,8 @@
 #include <UserInput/mouse.h>
 #include <UserInput/joystick.h>
 
+#include <array>
+
 #include <Editors/editor_utilities.h>
 #include <Internal/referencecounter.h>
 
@@ -68,7 +70,24 @@ class Input {
 
     PlayerInput* GetController(int id);
     void ProcessControllers(float timestep);
-    void SetUpForXPlayers(unsigned num_players);
+    // Logical local player indices remain stable even when remote inputs occupy
+    // physical slots in the same input table.
+    void SetUpForXPlayers(unsigned num_players, bool preserve_remote = false);
+    int GetLocalPlayerInputID(unsigned local_index) const;
+    int LocalPlayerIndexForInputID(int input_id) const;
+    void BindLocalJoystick(int instance_id, int local_index);
+    void BindLocalKeyboard(int local_index);
+    int LocalKeyboardPlayerIndex() const { return keyboard_local_player_; }
+    void RemoveLocalPlayerInput(unsigned local_index);
+    enum class MenuInputSource { Mouse, Keyboard, Controller };
+    void RecordMenuPointerOrKey(const SDL_Event& event);
+    MenuInputSource GetMenuInputSource(int input_id) const;
+    uint64_t GetMenuInputSerial(int input_id) const;
+    void RecordKeyboardJoinEvent(const SDL_Event& event);
+    bool KeyboardJoinPressed();
+    std::set<int> TakeControllerJoinPresses() { std::set<int> presses; presses.swap(controller_join_presses_); return presses; }
+    void SetKeyboardMenuNavigationShared(bool shared) { keyboard_menu_shared_ = shared; }
+    unsigned GetNumLocalPlayers() const { return num_players_; }
     void SetFromConfig(const Config& config);
     float mouse_sensitivity() { return mouse_sensitivity_; }
     void SetMouseSensitivity(float val) { mouse_sensitivity_ = val; }
@@ -80,7 +99,8 @@ class Input {
 
     int AllocateRemotePlayerInput();
 
-    bool IsKeyDown(const char* name);
+    bool IsKeyDown(const char* name, uint32_t filter = KIMF_PLAYING);
+    bool HasKeyboardBinding(SDL_Scancode code, bool debug_bindings_active) const;
 
     bool IsControllerConnected();
 
@@ -90,6 +110,8 @@ class Input {
     float last_controller_event_time;
     float last_mouse_event_time;
     float last_keyboard_event_time;
+    int LastControllerButtonInstance() const { return last_controller_button_instance_; }
+    float LastControllerButtonTime() const { return last_controller_button_time_; }
 
     bool ignore_mouse_frame;
     GameCursor* cursor;
@@ -134,7 +156,7 @@ class Input {
     std::vector<Mouse::MousePress> GetMouseInputs();
     std::vector<Joystick::JoystickPress> GetJoystickInputs(int player_index);
 
-    // Automated tests (Testing/test_bridge): bindings held for controller 0,
+    // Automated tests (Testing/test_bridge): bindings held for one controller,
     // applied on every step after the real devices. depth >= 0.5 behaves like
     // a key press; steps_left < 0 means until released.
     struct InjectedKey {
@@ -143,11 +165,34 @@ class Input {
     };
     std::map<std::string, InjectedKey> injected_keys_;
     float injected_look_[2] = {0.0f, 0.0f};  // added once, on the next step
+    std::map<std::string, InjectedKey>& InjectedKeysForController(int controller_id);
+    float* InjectedLookForController(int controller_id);
 
    private:
-    void ApplyInjectedInput(PlayerInput& control);
+    void ApplyInjectedInput(PlayerInput& control, int controller_id);
+    std::map<int, std::map<std::string, InjectedKey> > injected_player_keys_;
+    std::map<int, std::array<float, 2> > injected_player_look_;
 
+    struct MenuActivity {
+        MenuInputSource source = MenuInputSource::Mouse;
+        uint64_t serial = 0;
+    };
+    MenuActivity MenuActivityForPlayer(int input_id) const;
+    uint64_t LastMenuControllerPress(int input_id) const;
+    std::map<int, MenuInputSource> polled_menu_sources_;
+    std::array<uint64_t, SDL_NUM_SCANCODES> menu_key_presses_{};
+    uint64_t last_menu_pointer_activity_ = 0;
+    uint64_t menu_input_sequence_ = 0;
+    MenuActivity mouse_keyboard_menu_activity_;
     unsigned num_players_;
+    int keyboard_local_player_ = 0;
+    bool keyboard_join_pressed_ = false;
+    std::set<int> controller_join_presses_;
+    bool keyboard_menu_shared_ = true;
+    int last_controller_button_instance_ = -1;
+    float last_controller_button_time_ = 0.0f;
+    bool preserve_remote_inputs_ = false;
+    std::vector<int> local_player_inputs_ = {0};
     BindMap bindings_;
     std::vector<PlayerInput> player_inputs_;
     bool quit_requested_;
@@ -159,6 +204,7 @@ class Input {
     bool use_controller_input_;
 
     bool in_focus_;
+    bool grab_requested_ = false;
     bool grab_mouse_;
     bool invert_x_mouse_look_;
     bool invert_y_mouse_look_;
@@ -170,8 +216,11 @@ class Input {
     void HandleMouseButtonDown(int the_button, int clicks);
     void HandleMouseButtonUp(int the_button);
     void ProcessBindings();
+    void AssignLocalJoysticks(bool reset);
     void OpenJoystick(int which);
     void CloseJoystick(int instance_id);
+    bool joystick_assignment_dirty_;
 };
 
 void UIShowCursor(bool show);
+bool UICursorVisible();

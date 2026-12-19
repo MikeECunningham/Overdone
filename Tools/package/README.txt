@@ -32,14 +32,13 @@ MANUAL INSTALL (if install.bat doesn't work)
      Overgrowth.exe to Overgrowth_stock.exe. It must stay the real game
      (about 13 MB), never the small launcher. Then copy
      launcher\Overgrowth.exe from this package into the game folder.
-  5. Copy mod\overhaul from this package to
-     Documents\Wolfire\OvergrowthOnline\Data\Mods\overhaul (make the
-     folders; replace an older overhaul folder).
+  5. Optional. Copy mod\overhaul to a new folder at
+     Documents\Wolfire\OvergrowthOnline\Data\Mods\overhaul.
+     Keep any existing installation and local levels intact.
   6. Optional, first time only: copy your normal settings,
      Documents\Wolfire\Overgrowth\Data\config.txt, to
      Documents\Wolfire\OvergrowthOnline\Data\config.txt.
-  7. Start Overgrowth from Steam. In Main menu > Mods, make sure Overhaul
-     is enabled.
+  7. Start Overgrowth from Steam. Manage Overhaul in Main menu > Mods.
 
 PLAYING
   Main menu > Multiplayer. Connecting by IP needs UDP port 25744 open on
@@ -58,9 +57,9 @@ MODS
   only when every enabled mod declares online support; most Workshop mods
   don't, so disable them to play online. Everyone in a game needs the same
   mods, in the same versions: the server browser shows each game's mods and
-  what you'd have to change to join. Mods that replace the character scripts
-  (aschar.as, enemycontrol.as) break online play. The Overhaul mod that
-  comes with it is not required, but everyone must have it on or off alike.
+  what you'd have to change to join. Enable the same version of Overhaul
+  on all machines if you use it. Optional Large Battles levels come from
+  your local installation. They are excluded from the package.
 
 UNINSTALL
   Close Overgrowth and run uninstall.bat. Steam's "Verify integrity of game

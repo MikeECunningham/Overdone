@@ -36,13 +36,32 @@ string display_text = "";
 uint32 display_text_id;
 string hotspot_image_string;
 bool menu_paused = false;
+bool menu_world_paused = false;
 bool allow_retry = true;
 
 // Overgrowth Online: the host's Retry loads the level again for everyone (the
 // guests follow a level change; a reset here would leave their scripts, and
 // an arena's score and bots, behind). A campaign level by its id: the
 // campaign still knows what comes next
+void DebugKillAllBots() {
+    if(Online_IsClient()) return;
+    array<PlayerState>@ seats = GetPlayerStates();
+    array<int> humans;
+    for(uint i = 0; i < seats.length(); ++i)
+        if(!seats[i].is_bot) humans.insertLast(seats[i].avatar_id);
+    for(int i = 0; i < GetNumCharacters(); ++i) {
+        MovementObject@ actor = ReadCharacter(i);
+        if(humans.find(actor.GetID()) >= 0 || (!Online_IsActive() && actor.controlled) ||
+           !ReadObjectFromID(actor.GetID()).GetEnabled() || !actor.HasFunction("void SetKnockedOut(int)")) continue;
+        actor.Execute("if(knocked_out != _dead) { SetKnockedOut(_dead); Ragdoll(_RGDL_LIMP); }");
+    }
+}
+
 void OnlineRetry() {
+    if (LobbyGetMode() == "survival") {
+        Online_RetrySurvivalRun();
+        return;
+    }
     // (a level loaded by its path has no real id: "class LevelInfoAsset")
     string id = GetCurrLevelID();
     string campaign_id = GetCurrCampaignID();
@@ -173,6 +192,10 @@ void ReceiveMessage(string msg) {
         return;
     }
     string token = token_iter.GetToken(msg);
+    if(token == "session_inventory_restored" && token_iter.FindNextToken(msg)) {
+        coop_saved_inventory.insertLast(atoi(token_iter.GetToken(msg)));
+        return;
+    }
     CoopStoryMessage(token);  // (online co-op: the guests' copies of the host's weapons)
 
     // Online co-op: reviving a teammate (coop_revive.as)
@@ -300,10 +323,14 @@ void ReceiveMessage(string msg) {
             fade_in_end = the_time+fade_time*2.0f;
         }
     } else if(token == "open_menu") {
+        // Native personal menus consume their own Start/Escape presses. Keep
+        // the legacy route for editor mode and scripts that request it.
         if(!has_gui){
             toggle_gui = true;
-            SetPaused(true);
-            menu_paused = true;
+            if(!Online_IsActive() && DebugLocalPlayerCount() <= 1) {
+                SetPaused(true);
+                menu_paused = true;
+            }
         }else{
             if(draw_settings){
                 ProcessSettingsMessage(IMMessage("back"));
@@ -334,7 +361,10 @@ void ReceiveMessage(string msg) {
             }
         }
     } else if(token.findFirst("menu_player") == 0) {
-        ProcessSettingsMessage(IMMessage(token));
+        int player = parseInt(token.substr(11));
+        SetControllerPlayer(player);
+        SetConfigValueInt("menu_player_config", max(0, GetLocalPlayerIndexForInputID(player)));
+        if(draw_settings) SwitchSettingsScreen(current_screen);
     } else {
         dialogue.ReceiveMessage(msg);
     }
@@ -458,37 +488,37 @@ void DrawGUI3() {
 
 
 bool capture_input = false;
-// Online co-op: a client's character stands still while a dialogue plays
-// (the dialogue freezes the level's characters, not the joined ones)
-bool coop_dialogue_frozen = false;
 
-void CoopDialogueFreeze() {
-    bool want = Online_IsClient() && level.DialogueCameraControl();
-    if(want == coop_dialogue_frozen){
-        return;
-    }
-    coop_dialogue_frozen = want;
-    int num = GetNumCharacters();
-    for(int i = 0; i < num; ++i){
-        MovementObject@ char = ReadCharacter(i);
-        if(char.controlled && !char.remote){
-            if(want){
-                // Dialogue control pins a character to its dialogue spot: here, where it stands
-                char.Execute("dialogue_position = this_mo.position; vec3 f = this_mo.GetFacing(); "
-                             "dialogue_rotation = atan2(-f.z, f.x) * 180.0f / 3.1415f;");
-            }
-            char.ReceiveScriptMessage(want ? "set_dialogue_control true" : "set_dialogue_control false");
+void UpdateSpectatorControls() {
+    if(!Online_IsActive()) return;
+    bool spectating = Online_Spectating() != "";
+    bool party = Online_CoopRosterSize() > 1;
+    for(int i = 0; i < GetNumCharacters(); ++i) {
+        MovementObject@ human = ReadCharacter(i);
+        // Seat ownership stays here even when another peer simulates a dragged body.
+        if(!human.controlled || !Online_OwnPlayerCharacter(human.GetID()) || human.GetIntVar("knocked_out") == 0) continue;
+        int input = human.controller_id;
+        if(spectating) {
+            if(GetInputPressed(input, "spectate_previous")) Online_SpectatePrevious();
+            else if(GetInputPressed(input, "spectate_next")) Online_SpectateNext();
         }
+        // Every local human may request a retry. The host authorizes it only
+        // after the last human teammate is down, including remote requests.
+        if(party && GetInputPressed(input, "attack")) Online_RequestCheckpointRestart(human.GetID());
     }
 }
 
 void Update(int paused) {
-    CoopDialogueFreeze();
+    if(menu_paused && (Online_IsActive() || DebugLocalPlayerCount() > 1)) {
+        menu_paused = false;
+        SetPaused(false);
+    }
+    bool changed_world_pause = menu_world_paused != (paused != 0);
+    menu_world_paused = paused != 0;
+    if(changed_world_pause && has_gui && !draw_settings) AddPauseMenu();
     CoopReviveUpdate();
     CoopStoryUpdate();
-    if(Online_Spectating() != "" && GetInputPressed(controller_id, "attack")){
-        Online_SpectateNext();  // (online, ours down: watch the next player who is up)
-    }
+    UpdateSpectatorControls();
     const bool kDialogueQueueDebug = false;
     if(kDialogueQueueDebug){
         string str;
@@ -504,9 +534,15 @@ void Update(int paused) {
         has_gui = true;
     }
     else if(has_gui && toggle_gui){
+        ResetController();
         imGUI.clear();
         toggle_gui = false;
         has_gui = false;
+        menu_paused = false;
+        // Release menu ownership even when this personal menu never paused
+        // the shared world. Explicit user/online pauses remain in effect.
+        SetPaused(false);
+        SetControllerPlayer(0);
     }
 
     if(level.HasFocus()){
@@ -549,6 +585,19 @@ void Update(int paused) {
             ResetController();
             BuildUI("Screen");
         }
+        else if(message.name == "toggle_world_pause")
+        {
+            if(LobbyCanPause() && LobbySetPaused(!menu_world_paused)) {
+                menu_world_paused = !menu_world_paused;
+                AddPauseMenu();
+            }
+        }
+        else if(message.name == "end_game_to_lobby")
+        {
+            if(Online_IsHosting() && GetConfigValueInt("controller_menu_owner") == 0 && LobbyEndGame()) {
+                return;
+            }
+        }
         else if (message.name == "Disconnect")
         {            
             Online_Close();
@@ -567,6 +616,7 @@ void Update(int paused) {
                 SwitchSettingsScreen(current_screen);
             }
         }
+        else if(message.name == "Debug: Kill all bots" && !Online_IsClient()) { DebugKillAllBots(); }
         else if( message.name == "Retry")
         {
             toggle_gui = true;
@@ -687,7 +737,7 @@ int GetPlayerCharacterID() {
     int num = GetNumCharacters();
     for(int i=0; i<num; ++i){
         MovementObject@ char = ReadCharacter(i);
-        if(char.controlled){
+        if(char.controlled && Online_CampaignIsMainCharacter(char.GetID())){
             return i;
         }
     }
@@ -699,7 +749,7 @@ array<int> GetControlledCharacterIDs() {
     int num = GetNumCharacters();
     for(int i=0; i<num; ++i){
         MovementObject@ char = ReadCharacter(i);
-        if(char.controlled){
+        if(char.controlled && Online_CampaignIsMainCharacter(char.GetID())){
             ids.insertLast(i);
         }
     }
@@ -800,9 +850,9 @@ void AddPauseMenu(){
     float header_width = 550;
     float header_height = 128;
 
+    ResetController();
     imGUI.clear();
     imGUI.setup();
-    ResetController();
     category_elements.resize(0);
     @current_item = null;
 
@@ -857,12 +907,25 @@ void AddPauseMenu(){
         buttons_holder.setAlignment(CACenter, CACenter);
         mainDiv.append(buttons_holder);
         AddButton("Continue", buttons_holder, 30, forward_chevron);
-        if (!Online_IsClient()) {
+        bool local_p1 = GetConfigValueInt("controller_menu_owner") == 0;
+        if (local_p1 && !Online_IsClient()) {
             AddButton("Retry", buttons_holder, 30, retry_icon);
+            AddButton("Debug: Kill all bots", buttons_holder, 30, retry_icon);
         }
         AddButton("Settings", buttons_holder, 30, settings_icon);
 
-        if (Online_IsActive()) {
+        if((Online_IsActive() || DebugLocalPlayerCount() > 1) && LobbyCanPause()) {
+            AddButton(menu_world_paused ? "Resume world" : "Pause world", buttons_holder, "null",
+                      button_background_diamond, false, 600.0f, 30.0f,
+                      mouseover_scale_button, IMMessage("toggle_world_pause"));
+        }
+
+        if(local_p1 && Online_IsHosting()) {
+            AddButton("End game", buttons_holder, "null", button_background_diamond,
+                      false, 600.0f, 30.0f, mouseover_scale_button, IMMessage("end_game_to_lobby"));
+        }
+
+        if (local_p1 && Online_IsActive()) {
             if (Online_IsClient()) {
                 AddButton("Disconnect", buttons_holder, 30, settings_icon);
             } else if (Online_HasFriendInviteOverlay()) {
@@ -870,10 +933,10 @@ void AddPauseMenu(){
             }
         }
 
-        if(EditorEnabled()){
+        if(local_p1 && EditorEnabled()){
             AddButton("Media Mode", buttons_holder, 30, media_icon);
         }
-        AddButton("Main Menu", buttons_holder, 30, exit_icon);
+        if(local_p1) AddButton("Main Menu", buttons_holder, 30, exit_icon);
 
         buttons_holder.append(IMSpacer(DOVertical, 100.0f));
     }

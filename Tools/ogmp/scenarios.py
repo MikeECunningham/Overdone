@@ -88,9 +88,9 @@ def dist(a, b):
     return math.dist(a, b)
 
 
-# Stock 1.4 also logs these: the main menu's missing include; aschar's sheath swap indexing
-# weapon_slots by an item id; goal_level.as's missing include and Folti's Cliff's music name
-KNOWN_STOCK_ERRORS = ("campaign_common.as", "weapon_slots out of array bounds", "lugaru_campaign.as", "can't load music")  # (music names missing from the 1.4 data: Folti's Cliff, Therium-2)
+# Stock 1.4 also logs these: the main menu/goal level's missing campaign
+# includes and music names absent from the 1.4 data (Folti's Cliff, Therium-2).
+KNOWN_STOCK_ERRORS = ("campaign_common.as", "lugaru_campaign.as", "can't load music")
 
 
 def script_errors(inst):
@@ -679,6 +679,14 @@ def _splitscreen_join(ctx):
 SCENARIOS["splitscreen_join"] = _splitscreen_join
 
 
+def _local_splitscreen(ctx):
+    from .splitscreen_suite import local_splitscreen
+    return local_splitscreen(ctx)
+
+
+SCENARIOS["local_splitscreen"] = _local_splitscreen
+
+
 def _guest_waits_host(ctx):
     from .load_wait_suite import guest_waits_host
     return guest_waits_host(ctx)
@@ -922,12 +930,12 @@ def _parallel_load(ctx):
 SCENARIOS["parallel_load"] = _parallel_load
 
 
-def _objectives(ctx):
+def _coop_objectives(ctx):
     from .coop_suite import objectives
     return objectives(ctx)
 
 
-SCENARIOS["objectives"] = _objectives
+SCENARIOS["coop_objectives"] = _coop_objectives
 
 
 # Renderer checks (docs_gl46_plan.md stage 0): render_suite.py
@@ -945,6 +953,9 @@ SCENARIOS["render_check"] = _render("render_check")
 SCENARIOS["render_quick"] = _render("render_check", scenes=["slaver_path"], battle=False)
 SCENARIOS["render_check_vk"] = _render("render_check_vk")
 SCENARIOS["vk_errors"] = _render("vk_errors")
+SCENARIOS["vk_ray_tracing"] = _render("vk_ray_tracing")
+SCENARIOS["vk_nrd"] = _render("vk_ray_tracing", nrd=True)
+SCENARIOS["perf_rt_denoisers"] = _render("perf_rt_denoisers")
 SCENARIOS["vk_textures"] = _render("vk_textures")
 SCENARIOS["vk_parity"] = _render("vk_parity")
 
@@ -1022,6 +1033,181 @@ def _arena_pickups(ctx):
 SCENARIOS["arena_pickups"] = _arena_pickups
 SCENARIOS["stress_4"] = _stress_4
 
+def _local_lobby(ctx):
+    from .lobby_suite import local_lobby
+    return local_lobby(ctx)
+
+
+SCENARIOS["local_lobby"] = _local_lobby
+
+
+def _lobby_lifecycle(ctx):
+    from .lobby_suite import lobby_lifecycle
+    return lobby_lifecycle(ctx)
+
+
+SCENARIOS["lobby_lifecycle"] = _lobby_lifecycle
+
+
+def _mode_teams(ctx):
+    from .mode_team_suite import mode_teams
+    return mode_teams(ctx)
+
+
+SCENARIOS["mode_teams"] = _mode_teams
+
+
+def _player_menus(ctx):
+    from .player_menu_suite import player_menus
+    return player_menus(ctx)
+
+
+SCENARIOS["player_menus"] = _player_menus
+
+
+def _lobby_authority(ctx):
+    from .lobby_authority_suite import lobby_authority
+    return lobby_authority(ctx)
+
+
+SCENARIOS["lobby_authority"] = _lobby_authority
+
+
+def _lobby_rollback(ctx):
+    from .lobby_rollback_suite import lobby_rollback
+    return lobby_rollback(ctx)
+
+
+SCENARIOS["lobby_rollback"] = _lobby_rollback
+
+
+def _lugaru_solo_retry(ctx):
+    from .newcampaign_local_suite import lugaru_solo_retry
+    return lugaru_solo_retry(ctx)
+
+
+SCENARIOS["lugaru_solo_retry"] = _lugaru_solo_retry
+
+
+def _newcampaign_local(ctx):
+    from .newcampaign_local_suite import newcampaign_local
+    return newcampaign_local(ctx)
+
+
+def _newcampaign_roles(ctx):
+    from .newcampaign_local_suite import newcampaign_roles
+    return newcampaign_roles(ctx)
+
+
+SCENARIOS["newcampaign_local"] = _newcampaign_local
+SCENARIOS["newcampaign_roles"] = _newcampaign_roles
+
+
+def _newcampaign_main_removal(ctx):
+    from .newcampaign_local_suite import newcampaign_main_removal
+    return newcampaign_main_removal(ctx)
+
+
+SCENARIOS["newcampaign_main_removal"] = _newcampaign_main_removal
+
+
+def _newcampaign_cinematic_retry(ctx):
+    from .newcampaign_local_suite import newcampaign_cinematic_retry
+    return newcampaign_cinematic_retry(ctx)
+
+
+SCENARIOS["newcampaign_cinematic_retry"] = _newcampaign_cinematic_retry
+
+
+def _stucco_solo(ctx):
+    from .arena_spawn_suite import stucco_solo
+    return stucco_solo(ctx)
+
+
+def _cave_spawns(ctx):
+    from .arena_spawn_suite import cave_spawns
+    return cave_spawns(ctx)
+
+
+def _loose_weapon_playback(ctx):
+    from .arena_spawn_suite import loose_weapon_playback
+    return loose_weapon_playback(ctx)
+
+
+SCENARIOS["stucco_solo"] = _stucco_solo
+SCENARIOS["cave_spawns"] = _cave_spawns
+SCENARIOS["loose_weapon_playback"] = _loose_weapon_playback
+
+
+def _roster_bots_arena(ctx):
+    from .lobby_bot_arena_suite import roster_bots_arena
+    return roster_bots_arena(ctx)
+
+
+SCENARIOS["roster_bots_arena"] = _roster_bots_arena
+
+
+def _arena_autofill(ctx):
+    from .encounter_flow_suite import arena_autofill
+    return arena_autofill(ctx)
+
+
+def _ship_checkpoint(ctx):
+    from .encounter_flow_suite import ship_checkpoint
+    return ship_checkpoint(ctx)
+
+
+SCENARIOS["arena_autofill"] = _arena_autofill
+SCENARIOS["ship_checkpoint"] = _ship_checkpoint
+
+def _lobby_bots(ctx):
+    from .lobby_bots_suite import lobby_bots
+    return lobby_bots(ctx)
+
+
+SCENARIOS["lobby_bots"] = _lobby_bots
+
+
+def _bot_migration(ctx):
+    from .bot_migration_suite import bot_migration
+    return bot_migration(ctx)
+
+
+SCENARIOS["bot_migration"] = _bot_migration
+
+
+def _connection_cancel(ctx):
+    from .connection_cancel_suite import connection_cancel
+    return connection_cancel(ctx)
+
+
+SCENARIOS["connection_cancel"] = _connection_cancel
+
+
+def _coop_inventory(ctx):
+    from .coop_inventory_suite import coop_inventory
+    return coop_inventory(ctx)
+
+
+SCENARIOS["coop_inventory"] = _coop_inventory
+
+
+def _purchased_checkpoint_inventory(ctx):
+    from .coop_inventory_suite import purchased_checkpoint_inventory
+    return purchased_checkpoint_inventory(ctx)
+
+
+SCENARIOS["purchased_checkpoint_inventory"] = _purchased_checkpoint_inventory
+
+
+def _crowded_actions(ctx):
+    from .crowded_actions_suite import crowded_actions
+    return crowded_actions(ctx)
+
+
+SCENARIOS["crowded_actions"] = _crowded_actions
+
+
 SUITES = {
     "smoke": ["boot", "move", "connect"],
     "baseline": ["connect", "connect_typical", "connect_bad", "bot_duel"],
@@ -1040,3 +1226,857 @@ SUITES = {
     "phase2_long": ["unit_tests", "connect", "connect_good", "connect_typical", "connect_bad", "clock_sync",
                     "late_join", "drop_rejoin", "clean_leave", "client_camera", "bot_duel"],
 }
+
+
+def _lobby_role_ui(ctx):
+    from .lobby_role_ui_suite import lobby_role_ui
+    return lobby_role_ui(ctx)
+
+
+SCENARIOS["lobby_role_ui"] = _lobby_role_ui
+
+
+def _lobby_device_claims(ctx):
+    from .lobby_role_ui_suite import lobby_device_claims
+    return lobby_device_claims(ctx)
+
+
+SCENARIOS["lobby_device_claims"] = _lobby_device_claims
+
+
+def _gui_navigation(ctx):
+    from .gui_navigation_suite import gui_navigation
+    return gui_navigation(ctx)
+
+
+SCENARIOS["gui_navigation"] = _gui_navigation
+
+
+def _single_player_menu(ctx):
+    from .gui_navigation_suite import single_player_menu
+    return single_player_menu(ctx)
+
+
+SCENARIOS["single_player_menu"] = _single_player_menu
+
+
+def _campaign_hazards(ctx):
+    from .campaign_hazard_suite import campaign_hazards
+    return campaign_hazards(ctx)
+
+
+SCENARIOS["campaign_hazards"] = _campaign_hazards
+
+
+def _difficulty_ui(ctx):
+    from .difficulty_ui_suite import difficulty_ui
+    return difficulty_ui(ctx)
+
+
+SCENARIOS["difficulty_ui"] = _difficulty_ui
+
+
+def _difficulty_rates(ctx):
+    from .difficulty_rates_suite import difficulty_rates
+    return difficulty_rates(ctx)
+
+
+SCENARIOS["difficulty_rates"] = _difficulty_rates
+
+
+def _difficulty_checkbox_transition(ctx):
+    from .difficulty_ui_suite import difficulty_checkbox_transition
+    return difficulty_checkbox_transition(ctx)
+
+
+SCENARIOS["difficulty_checkbox_transition"] = _difficulty_checkbox_transition
+
+
+def _difficulty_hud(ctx):
+    from .difficulty_hud_suite import difficulty_hud
+    return difficulty_hud(ctx)
+
+
+SCENARIOS["difficulty_hud"] = _difficulty_hud
+
+
+def _campaign_scaling(ctx):
+    from .campaign_scaling_suite import campaign_scaling
+    return campaign_scaling(ctx)
+
+
+SCENARIOS["campaign_scaling"] = _campaign_scaling
+
+
+def _campaign_first_level_reinforcements(ctx):
+    from .campaign_scaling_suite import campaign_first_level_reinforcements
+    return campaign_first_level_reinforcements(ctx)
+
+
+SCENARIOS["campaign_first_level_reinforcements"] = _campaign_first_level_reinforcements
+
+
+def _campaign_bot_checkpoints(ctx):
+    from .campaign_checkpoint_suite import campaign_bot_checkpoints
+    return campaign_bot_checkpoints(ctx)
+
+
+SCENARIOS["campaign_bot_checkpoints"] = _campaign_bot_checkpoints
+
+
+def _campaign_teams(ctx):
+    from .campaign_teams_suite import campaign_teams
+    return campaign_teams(ctx)
+
+
+SCENARIOS["campaign_teams"] = _campaign_teams
+
+
+def _bot_escort_stealth(ctx, pvp=False):
+    from .bot_escort_suite import bot_escort_stealth
+    return bot_escort_stealth(ctx, pvp=pvp)
+
+
+SCENARIOS["bot_escort_stealth"] = _bot_escort_stealth
+SCENARIOS["bot_pvp_escort_stealth"] = lambda ctx: _bot_escort_stealth(ctx, pvp=True)
+
+
+def _survival_bot_defense(ctx):
+    from .bot_escort_suite import survival_bot_defense
+    return survival_bot_defense(ctx)
+
+
+SCENARIOS["survival_bot_defense"] = _survival_bot_defense
+
+
+def _mode_settings_lobby(ctx):
+    from .mode_settings_suite import mode_settings_lobby
+    return mode_settings_lobby(ctx)
+
+
+def _mode_challenge(ctx):
+    from .mode_settings_suite import mode_challenge
+    return mode_challenge(ctx)
+
+
+SCENARIOS["mode_settings_lobby"] = _mode_settings_lobby
+SCENARIOS["mode_challenge"] = _mode_challenge
+
+
+def _lobby_defaults(ctx):
+    from .mode_settings_suite import lobby_defaults
+    return lobby_defaults(ctx)
+
+
+SCENARIOS["lobby_defaults"] = _lobby_defaults
+
+
+def _lobby_freeplay(ctx):
+    from .mode_settings_suite import lobby_freeplay
+    return lobby_freeplay(ctx)
+
+
+SCENARIOS["lobby_freeplay"] = _lobby_freeplay
+
+
+def _survival_lobby(ctx):
+    from .survival_lobby_suite import survival_lobby
+    return survival_lobby(ctx)
+
+
+SCENARIOS["survival_lobby"] = _survival_lobby
+
+
+def _lobby_tooltips(ctx):
+    from .mode_settings_suite import lobby_tooltips
+    return lobby_tooltips(ctx)
+
+
+SCENARIOS["lobby_tooltips"] = _lobby_tooltips
+
+
+def _tutorial_bots_nan(ctx):
+    from .tutorial_bot_nan_suite import tutorial_bots_nan
+    return tutorial_bots_nan(ctx)
+
+
+def _tutorial_bots_nan_local(ctx):
+    from .tutorial_bot_nan_suite import tutorial_bots_nan
+    return tutorial_bots_nan(ctx, local_only=True)
+
+
+SCENARIOS["tutorial_bots_nan"] = _tutorial_bots_nan
+SCENARIOS["tutorial_bots_nan_local"] = _tutorial_bots_nan_local
+
+
+def _tutorial_decal_guard(ctx):
+    from .tutorial_bot_nan_suite import tutorial_decal_guard
+    return tutorial_decal_guard(ctx)
+
+
+SCENARIOS["tutorial_decal_guard"] = _tutorial_decal_guard
+
+
+def _tutorial_bot_overlap(ctx):
+    from .tutorial_bot_nan_suite import tutorial_bot_overlap
+    return tutorial_bot_overlap(ctx)
+
+
+SCENARIOS["tutorial_bot_overlap"] = _tutorial_bot_overlap
+
+
+def _campaign_menu_resume(ctx):
+    from .menu_resume_suite import campaign_menu_resume
+    return campaign_menu_resume(ctx)
+
+
+def _performance_solo(ctx):
+    from .mode_settings_suite import performance_solo
+    return performance_solo(ctx)
+
+
+SCENARIOS["campaign_menu_resume"] = _campaign_menu_resume
+SCENARIOS["performance_solo"] = _performance_solo
+
+
+def _campaign_equipment(ctx):
+    from .campaign_equipment_suite import campaign_equipment
+    return campaign_equipment(ctx)
+
+
+SCENARIOS["campaign_equipment"] = _campaign_equipment
+
+
+def _progression_ui(ctx):
+    from .progression_ui_suite import progression_ui
+    return progression_ui(ctx)
+
+
+SCENARIOS["progression_ui"] = _progression_ui
+
+
+def _progression_free_buff_ui(ctx):
+    from .progression_ui_suite import progression_free_buff_ui
+    return progression_free_buff_ui(ctx)
+
+
+SCENARIOS["progression_free_buff_ui"] = _progression_free_buff_ui
+
+def _friendly_progression(ctx):
+    from .friendly_progression_suite import friendly_progression
+    return friendly_progression(ctx)
+
+
+SCENARIOS["friendly_progression"] = _friendly_progression
+
+def _progression_handicaps(ctx):
+    from .friendly_progression_suite import progression_handicaps
+    return progression_handicaps(ctx)
+
+SCENARIOS["progression_handicaps"] = _progression_handicaps
+
+
+def _progression_rewards(ctx):
+    from .progression_rewards_suite import progression_rewards
+    return progression_rewards(ctx)
+
+
+SCENARIOS["progression_rewards"] = _progression_rewards
+
+def _checkpoint_reward_slots(ctx):
+    from .progression_rewards_suite import checkpoint_reward_slots
+    return checkpoint_reward_slots(ctx)
+
+SCENARIOS["checkpoint_reward_slots"] = _checkpoint_reward_slots
+
+
+def _progression_campaign(ctx):
+    from .progression_campaign_suite import progression_campaign
+    return progression_campaign(ctx)
+
+
+SCENARIOS["progression_campaign"] = _progression_campaign
+
+
+def _progression_purchases(ctx):
+    from .progression_purchases_suite import progression_purchases
+    return progression_purchases(ctx)
+
+
+SCENARIOS["progression_purchases"] = _progression_purchases
+
+
+def _progression_shared_armor(ctx):
+    from .progression_armor_suite import progression_shared_armor
+    return progression_shared_armor(ctx)
+
+
+SCENARIOS["progression_shared_armor"] = _progression_shared_armor
+
+
+def _progression_starting_weapons(ctx):
+    from .progression_weapons_suite import progression_starting_weapons
+    return progression_starting_weapons(ctx)
+
+
+SCENARIOS["progression_starting_weapons"] = _progression_starting_weapons
+
+
+def _authored_armor_slots(ctx):
+    from .authored_armor_suite import authored_armor_slots
+    return authored_armor_slots(ctx)
+
+
+SCENARIOS["authored_armor_slots"] = _authored_armor_slots
+
+
+def _session_slots(ctx):
+    from .session_slots_suite import session_slots
+    return session_slots(ctx)
+
+
+SCENARIOS["session_slots"] = _session_slots
+
+
+def _enemy_difficulty_boundaries(ctx):
+    from .enemy_difficulty_boundary_suite import enemy_difficulty_boundaries
+    return enemy_difficulty_boundaries(ctx)
+
+
+SCENARIOS["enemy_difficulty_boundaries"] = _enemy_difficulty_boundaries
+
+
+def _stealth_stats(ctx):
+    from .stealth_stats_suite import stealth_stats
+    return stealth_stats(ctx)
+
+
+SCENARIOS["stealth_stats"] = _stealth_stats
+
+
+def _enemy_armor_integrity(ctx):
+    from .enemy_armor_integrity_suite import enemy_armor_integrity
+    return enemy_armor_integrity(ctx)
+
+
+SCENARIOS["enemy_armor_integrity"] = _enemy_armor_integrity
+
+
+def _progression_weapons_xp(ctx):
+    from .progression_weapons_xp_suite import progression_weapons_xp
+    return progression_weapons_xp(ctx)
+
+
+SCENARIOS["progression_weapons_xp"] = _progression_weapons_xp
+
+
+def _progression_inventory_save(ctx):
+    from .progression_weapons_xp_suite import progression_inventory_save
+    return progression_inventory_save(ctx)
+
+
+SCENARIOS["progression_inventory_save"] = _progression_inventory_save
+
+
+def _ice_cliffs_retries(ctx):
+    from .ice_cliffs_suite import ice_cliffs_retries
+    return ice_cliffs_retries(ctx)
+
+
+SCENARIOS["ice_cliffs_retries"] = _ice_cliffs_retries
+
+
+def _well_sentry(ctx):
+    from .encounter_flow_suite import well_sentry
+    return well_sentry(ctx)
+
+
+def _lobby_menu_pause(ctx):
+    from .menu_resume_suite import lobby_menu_pause
+    return lobby_menu_pause(ctx)
+
+
+SCENARIOS["well_sentry"] = _well_sentry
+SCENARIOS["lobby_menu_pause"] = _lobby_menu_pause
+
+def _session_saves(ctx):
+    from .session_saves_suite import session_saves
+    return session_saves(ctx)
+
+SCENARIOS["session_saves"] = _session_saves
+
+def _deathmatch_save(ctx):
+    from .session_saves_suite import deathmatch_save
+    return deathmatch_save(ctx)
+
+SCENARIOS["deathmatch_save"] = _deathmatch_save
+
+def _versus_inventory(ctx):
+    from .session_saves_suite import versus_inventory
+    return versus_inventory(ctx)
+
+SCENARIOS["versus_inventory"] = _versus_inventory
+
+def _session_saves_solo(ctx):
+    from .session_saves_suite import session_saves_solo
+    return session_saves_solo(ctx)
+
+SCENARIOS["session_saves_solo"] = _session_saves_solo
+
+def _campaign_shop_saves(ctx):
+    from .campaign_shop_saves_suite import campaign_shop_saves
+    return campaign_shop_saves(ctx)
+
+SCENARIOS["campaign_shop_saves"] = _campaign_shop_saves
+
+def _arena_saves(ctx):
+    from .arena_saves_suite import arena_saves
+    return arena_saves(ctx)
+
+SCENARIOS["arena_saves"] = _arena_saves
+
+
+def _arena_stats_layout(ctx):
+    from .arena_stats_layout_suite import arena_stats_layout
+    return arena_stats_layout(ctx)
+
+
+def _arena_stats_layout_small(ctx):
+    from .arena_stats_layout_suite import arena_stats_layout
+    return arena_stats_layout(ctx, small=True)
+
+
+SCENARIOS["arena_stats_layout"] = _arena_stats_layout
+SCENARIOS["arena_stats_layout_small"] = _arena_stats_layout_small
+
+def _session_mod_state(ctx):
+    from .session_mod_state_suite import session_mod_state
+    return session_mod_state(ctx)
+
+SCENARIOS["session_mod_state"] = _session_mod_state
+
+
+def _gameplay_mods(ctx):
+    from .gameplay_mods_suite import gameplay_mods
+    return gameplay_mods(ctx)
+
+
+def _overhaul_discovery(ctx):
+    from .gameplay_mods_suite import overhaul_discovery
+    return overhaul_discovery(ctx)
+
+
+SCENARIOS["gameplay_mods"] = _gameplay_mods
+SCENARIOS["overhaul_discovery"] = _overhaul_discovery
+
+
+def _solo_kill_camera(ctx):
+    from .solo_kill_camera_suite import solo_kill_camera
+    return solo_kill_camera(ctx)
+
+
+def _overhaul_solo_kill_camera(ctx):
+    from .solo_kill_camera_suite import solo_kill_camera
+    return solo_kill_camera(ctx, overhaul=True)
+
+
+SCENARIOS["solo_kill_camera"] = _solo_kill_camera
+SCENARIOS["overhaul_solo_kill_camera"] = _overhaul_solo_kill_camera
+
+
+def _survival_waves(ctx):
+    from .survival_suite import survival_waves
+    return survival_waves(ctx)
+
+
+SCENARIOS["survival_waves"] = _survival_waves
+
+
+def _survival_locator(ctx):
+    from .survival_suite import survival_locator
+    return survival_locator(ctx)
+
+
+SCENARIOS["survival_locator"] = _survival_locator
+
+
+def _survival_formation(ctx):
+    from .survival_suite import survival_formation
+    return survival_formation(ctx)
+
+
+SCENARIOS["survival_formation"] = _survival_formation
+
+
+def _survival_orders(ctx):
+    from .survival_suite import survival_orders
+    return survival_orders(ctx)
+
+
+SCENARIOS["survival_orders"] = _survival_orders
+
+
+def _survival_team_clocks(ctx):
+    from .survival_suite import survival_team_clocks
+    return survival_team_clocks(ctx)
+
+
+SCENARIOS["survival_team_clocks"] = _survival_team_clocks
+
+
+def _survival_recall(ctx):
+    from .survival_recall_suite import survival_recall
+    return survival_recall(ctx)
+
+
+SCENARIOS["survival_recall"] = _survival_recall
+
+
+def _shared_party_upgrades(ctx):
+    from .shared_party_upgrades_suite import shared_party_upgrades
+    return shared_party_upgrades(ctx)
+
+
+SCENARIOS["shared_party_upgrades"] = _shared_party_upgrades
+
+
+def _survival_rewards(ctx):
+    from .survival_rewards_suite import survival_rewards
+    return survival_rewards(ctx)
+
+
+SCENARIOS["survival_rewards"] = _survival_rewards
+
+
+def _survival_shop(ctx):
+    from .survival_shop_suite import survival_shop
+    return survival_shop(ctx)
+
+
+SCENARIOS["survival_shop"] = _survival_shop
+
+
+def _campaign_race_equipment(ctx):
+    from .survival_shop_suite import campaign_race_equipment
+    return campaign_race_equipment(ctx)
+
+
+SCENARIOS["campaign_race_equipment"] = _campaign_race_equipment
+
+def _player_profiles(ctx):
+    from .player_profiles_suite import player_profiles
+    return player_profiles(ctx)
+
+SCENARIOS["player_profiles"] = _player_profiles
+
+def _profile_victories(ctx):
+    from .player_profiles_suite import profile_victories
+    return profile_victories(ctx)
+
+SCENARIOS["profile_victories"] = _profile_victories
+
+
+def _profile_intermission(ctx):
+    from .player_profiles_suite import profile_intermission
+    return profile_intermission(ctx)
+
+
+SCENARIOS["profile_intermission"] = _profile_intermission
+
+
+def _profile_map_pool(ctx):
+    from .profile_map_pool_suite import profile_map_pool
+    return profile_map_pool(ctx)
+
+SCENARIOS["profile_map_pool"] = _profile_map_pool
+
+def _progression_damage(ctx):
+    from .progression_damage_suite import progression_damage
+    return progression_damage(ctx)
+
+SCENARIOS["progression_damage"] = _progression_damage
+
+
+def _profile_menus(ctx):
+    from .profile_menus_suite import profile_menus
+    return profile_menus(ctx)
+
+SCENARIOS["profile_menus"] = _profile_menus
+
+
+def _profile_campaign_survival(ctx):
+    from .profile_campaign_survival_suite import profile_campaign_survival
+    return profile_campaign_survival(ctx)
+
+
+SCENARIOS["profile_campaign_survival"] = _profile_campaign_survival
+
+
+def _survival_status_hud(ctx):
+    from .survival_status_hud_suite import survival_status_hud
+    return survival_status_hud(ctx)
+
+
+SCENARIOS["survival_status_hud"] = _survival_status_hud
+
+
+def _progression_falls(ctx):
+    from .progression_falls_suite import progression_falls
+    return progression_falls(ctx)
+
+
+SCENARIOS["progression_falls"] = _progression_falls
+
+
+def _remote_choke(ctx):
+    from .combat_suite import remote_choke
+    return remote_choke(ctx)
+
+
+SCENARIOS["remote_choke"] = _remote_choke
+
+
+def _survival_downed_host(ctx):
+    from .survival_shop_suite import survival_downed_host
+    return survival_downed_host(ctx)
+
+
+SCENARIOS["survival_downed_host"] = _survival_downed_host
+
+
+def _deathmatch(ctx):
+    from .deathmatch_suite import deathmatch
+    return deathmatch(ctx)
+
+
+SCENARIOS["deathmatch"] = _deathmatch
+
+
+def _squad_respawn(ctx):
+    from .deathmatch_suite import squad_respawn
+    return squad_respawn(ctx)
+
+
+SCENARIOS["squad_respawn"] = _squad_respawn
+
+
+def _pvp_markers(ctx):
+    from .deathmatch_suite import pvp_markers
+    return pvp_markers(ctx)
+
+
+SCENARIOS["pvp_markers"] = _pvp_markers
+
+
+def _deathmatch_rounds(ctx):
+    from .deathmatch_suite import deathmatch_rounds
+    return deathmatch_rounds(ctx)
+
+
+SCENARIOS["deathmatch_rounds"] = _deathmatch_rounds
+
+
+def _saved_hosts(ctx):
+    from .saved_hosts_suite import saved_hosts
+    return saved_hosts(ctx)
+
+
+SCENARIOS["saved_hosts"] = _saved_hosts
+
+
+def _competitive_progression(ctx):
+    from .competitive_progression_suite import competitive_progression
+    return competitive_progression(ctx)
+
+
+SCENARIOS["competitive_progression"] = _competitive_progression
+
+
+def _capture_the_flag(ctx):
+    from .ctf_suite import ctf
+    return ctf(ctx)
+
+
+SCENARIOS["ctf"] = _capture_the_flag
+
+
+def _ctf_perimeter(ctx):
+    from .ctf_suite import ctf_perimeter
+    return ctf_perimeter(ctx)
+
+
+SCENARIOS["ctf_perimeter"] = _ctf_perimeter
+
+
+def _ctf_spires(ctx):
+    from .ctf_suite import ctf_spires
+    return ctf_spires(ctx)
+
+
+SCENARIOS["ctf_spires"] = _ctf_spires
+
+
+def _competitive_scaling(ctx):
+    from .competitive_progression_suite import competitive_scaling
+    return competitive_scaling(ctx)
+
+
+SCENARIOS["competitive_scaling"] = _competitive_scaling
+
+
+def _ctf_build(ctx):
+    from .ctf_suite import ctf_build
+    return ctf_build(ctx)
+
+
+SCENARIOS["ctf_build"] = _ctf_build
+
+
+def _competitive_throw_sync(ctx):
+    from .competitive_progression_suite import competitive_throw_sync
+    return competitive_throw_sync(ctx)
+
+
+SCENARIOS["competitive_throw_sync"] = _competitive_throw_sync
+
+
+def _ctf_intermissions(ctx):
+    from .ctf_suite import ctf_intermissions
+    return ctf_intermissions(ctx)
+
+
+SCENARIOS["ctf_intermissions"] = _ctf_intermissions
+
+
+def _ctf_director(ctx):
+    from .ctf_director_suite import ctf_director
+    return ctf_director(ctx)
+
+
+SCENARIOS["ctf_director"] = _ctf_director
+
+
+def _lobby_bot_ai_styles(ctx):
+    from .bot_ai_style_suite import lobby_bot_ai_styles
+    return lobby_bot_ai_styles(ctx)
+
+
+SCENARIOS["lobby_bot_ai_styles"] = _lobby_bot_ai_styles
+
+
+def _pvp_bot_choke(ctx):
+    from .bot_ai_style_suite import pvp_bot_choke
+    return pvp_bot_choke(ctx)
+
+
+SCENARIOS["pvp_bot_choke"] = _pvp_bot_choke
+
+
+def _pvp_bot_ledges(ctx):
+    from .bot_ai_style_suite import pvp_bot_ledges
+    return pvp_bot_ledges(ctx)
+
+
+SCENARIOS["pvp_bot_ledges"] = _pvp_bot_ledges
+
+
+def _player_sight(ctx):
+    from .bot_ai_style_suite import player_sight
+    return player_sight(ctx)
+
+
+SCENARIOS["player_sight"] = _player_sight
+
+
+def _private_player_sight(ctx):
+    from .bot_ai_style_suite import private_player_sight
+    return private_player_sight(ctx)
+
+
+SCENARIOS["private_player_sight"] = _private_player_sight
+
+
+def _pvp_team_sight(ctx):
+    from .bot_ai_style_suite import pvp_team_sight
+    return pvp_team_sight(ctx)
+
+
+SCENARIOS["pvp_team_sight"] = _pvp_team_sight
+
+
+def _pvp_traits(ctx):
+    from .pvp_traits_suite import pvp_traits
+    return pvp_traits(ctx)
+
+
+SCENARIOS["pvp_traits"] = _pvp_traits
+
+
+def _pvp_races(ctx):
+    from .pvp_traits_suite import pvp_races
+    return pvp_races(ctx)
+
+
+SCENARIOS["pvp_races"] = _pvp_races
+
+
+def _lobby_rulesets(ctx):
+    from .rulesets_suite import lobby_rulesets
+    return lobby_rulesets(ctx)
+
+
+SCENARIOS["lobby_rulesets"] = _lobby_rulesets
+
+
+def _objectives(ctx):
+    from .objectives_suite import objectives
+    return objectives(ctx)
+
+
+SCENARIOS["objectives"] = _objectives
+
+def _map_archetypes(ctx):
+    from .rulesets_suite import map_archetypes
+    return map_archetypes(ctx)
+
+
+SCENARIOS["map_archetypes"] = _map_archetypes
+
+
+def _layout_variants(ctx):
+    from .rulesets_suite import layout_variants
+    return layout_variants(ctx)
+
+
+SCENARIOS["layout_variants"] = _layout_variants
+
+
+def _objective_peers(ctx):
+    from .objectives_suite import objective_peers
+    return objective_peers(ctx)
+
+
+SCENARIOS["objective_peers"] = _objective_peers
+
+
+def _objective_variants(ctx):
+    from .objectives_suite import objective_variants
+    return objective_variants(ctx)
+
+
+SCENARIOS["objective_variants"] = _objective_variants
+
+
+def _objective_build(ctx):
+    from .objectives_suite import objective_build
+    return objective_build(ctx)
+
+
+SCENARIOS["objective_build"] = _objective_build
+
+def _variant_library(ctx):
+    from .rulesets_suite import variant_library
+    return variant_library(ctx)
+
+
+SCENARIOS["variant_library"] = _variant_library

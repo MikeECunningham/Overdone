@@ -60,8 +60,14 @@ float win_time = -1.0;
 bool sent_level_complete_message = false;
 
 void Update() {
-    int player_id = GetPlayerCharacterID();
-    if(player_id != -1 && ReadCharacter(player_id).QueryIntFunction("int CombatSong()") == 1 && ReadCharacter(player_id).GetIntVar("knocked_out") == _awake){
+    // GetPlayerCharacterID returns a character index, not an object ID.
+    int player_index = GetPlayerCharacterID();
+    MovementObject@ player;
+    if(player_index >= 0) {
+        @player = ReadCharacter(player_index);
+    }
+    bool down = player !is null && player.GetIntVar("knocked_out") != _awake;
+    if(player !is null && !down && player.QueryIntFunction("int CombatSong()") == 1) {
         PlaySong("lugaru_combat");
     } else if(params.HasParam("music")){
         string song= params.GetString("music");
@@ -70,34 +76,33 @@ void Update() {
         }
     }
 
-	blackout_amount = 0.0;
-	if(player_id != -1 && ObjectExists(player_id)){
-		MovementObject@ char = ReadCharacter(player_id);
-		if(char.GetIntVar("knocked_out") != _awake){
-			if(ko_time == -1.0f){
-				ko_time = the_time;
-			}
-			if(ko_time < the_time - 1.0){
-				// (online the co-op rules restart the level once everyone is down)
-				if(!Online_IsActive() && params.GetInt("press_attack_to_restart") == 1 && (GetInputPressed(0, "attack") || ko_time < the_time - 5.0)){
-	            	level.SendMessage("reset"); 				
-                    level.SendMessage("skip_dialogue");                 
-				}
-			}
-            blackout_amount = 0.2 + 0.6 * (1.0 - pow(0.5, (the_time - ko_time)));
-            if(Online_Spectating() != ""){
-                blackout_amount = 0.0;  // (online: watching a teammate who is up)
-            }
-		} else {
-			ko_time = -1.0f;
-		}
+    blackout_amount = 0.0;
+    if(down) {
+        // A local mod session and a solo host both have an active session.
+        // The host's co-op wipe timer takes over only with a party.
+        bool solo = !Online_IsActive() || (Online_IsHosting() && Online_CoopRosterSize() == 1);
+        if(ko_time == -1.0f) {
+            ko_time = the_time;
+        }
+        float down_time = the_time - ko_time;
+        if(solo && down_time > 1.0 && params.GetInt("press_attack_to_restart") == 1 &&
+           (down_time > 5.0 || GetInputPressed(player.controller_id, "attack"))) {
+            ko_time = -1.0f;
+            level.SendMessage("reset");
+            level.SendMessage("skip_dialogue");
+            return;
+        }
+        string watching = Online_Spectating();
+        if(watching == "") {
+            blackout_amount = 0.2 + 0.6 * (1.0 - pow(0.5, down_time));
+        }
 
         bool use_keyboard = (max(last_mouse_event_time, last_keyboard_event_time) > last_controller_event_time);
         string respawn = params.GetString("death_message");
-        if(Online_IsActive()){
+        if(!solo) {
             respawn = "You are down. If everyone is down, the level starts over.";
-            if(Online_Spectating() != ""){
-                respawn += "\nWatching " + Online_Spectating() + "  ($attack$: the next player)";
+            if(watching != "") {
+                respawn += "\nWatching " + watching + (use_keyboard ? "  (Q/E: previous/next)" : "  (L1/R1: previous/next)");
             }
         }
         int index = respawn.findFirst("$attack$");
@@ -107,8 +112,8 @@ void Update() {
 
             index = respawn.findFirst("$attack$", index + 8);
         }
-        level.SendMessage("screen_message "+""+respawn);
-	} else {
+        level.SendMessage("screen_message " + respawn);
+    } else {
         ko_time = -1.0f;
     }
 	// Online the host wins the level for everyone, unless every player is down

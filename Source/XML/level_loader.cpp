@@ -22,6 +22,8 @@
 //-----------------------------------------------------------------------------
 
 #include <Internal/profiler.h>
+#include <Online/pvp_settings.h>
+#include <Scripting/scriptparams.h>
 #include <Internal/common.h>
 #include <Internal/filesystem.h>
 #include <Internal/dialogues.h>
@@ -44,6 +46,7 @@
 
 #include <XML/xml_helper.h>
 #include <XML/level_loader.h>
+#include <XML/lobby_layouts.h>
 
 #include <Graphics/models.h>
 #include <Graphics/camera.h>
@@ -366,10 +369,14 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
         FatalError("Error", "Could not find level file: %s", level_path.GetFullPath());
     }
 
+    auto* session = Online::Instance();
+    const auto layout = session->IsActive() || session->SinglePlayerRun() ? session->LobbyLayout() : Online::Original;
     LevelInfo li;
     {
         PROFILER_ZONE(g_profiler_ctx, "Parsing level xml");
         ParseLevelXML(level_path.GetFullPath(), li);
+        if (layout == Online::Bare) LobbyLayouts::Bare(li);
+        if (layout == Online::PvP || layout == Online::PvPWeapons) LobbyLayouts::StripForPlay(li);
         g_level_shadows = li.shadows_;
         const char* localized_load_tip = GetLevelTip(config["language"].str().c_str(), FindShortestPath(level_path.GetFullPath()).c_str());
         char temp_load_screen_tip[kPathSize] = {'\0'};
@@ -479,7 +486,12 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
     {
         PROFILER_ZONE(g_profiler_ctx, "Loading nav mesh");
         AddLoadingText("Loading nav mesh...");
-        if (s.LoadNavMesh()) {
+        // The source navmesh includes geometry removed from Bare. Never
+        // load it or replace it with generated data from a terrain template.
+        if (layout == Online::Bare) {
+            if (!session->LobbyBuild() && li.nav_mesh_parameters_.generate && !config["no_auto_nav_mesh"].toBool())
+                s.CreateNavMesh();
+        } else if (s.LoadNavMesh()) {
             AddLoadingText("Nav mesh loaded!");
         } else {
             if (li.nav_mesh_parameters_.generate && config["no_auto_nav_mesh"].toBool() == false) {
@@ -490,6 +502,9 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
             }
         }
     }
+    if (layout == Online::PvPWeapons) LobbyLayouts::PlaceWeapons(s);
+    // Only items instantiated from this map have IDs a later load can reuse.
+    for (auto* item : s.item_objects_) item->created_on_the_fly = false;
     s.SendMessageToAllObjects(OBJECT_MSG::FINALIZE_LOADED_CONNECTIONS);
 
     AddLoadingText("Loading ambient sounds and music...");
@@ -694,6 +709,14 @@ void LevelLoader::SaveLevel(SceneGraph& s, SaveLevelType type) {
     if (fileexists(old_path.c_str()) == 0) {
         CreateBackup(old_path.c_str(), config["level_backup_count"].toNumber<int>());
     }
+    std::string variant_parent;
+    if (Online::Instance()->BuildSession() || (Online::Instance()->SinglePlayerRun() && Online::Instance()->LobbyBuild())) {
+        const auto& original = Online::Instance()->LobbyMap();
+        if (original.compare(0, 12, "Data/Levels/") == 0) {
+            variant_parent = PvPRules::MapParent(original);
+            if (variant_parent.empty()) variant_parent = original;
+        }
+    }
     createfile(save_path.c_str());
 
     int slash_position = save_path.find_last_of("\\/") + 1;
@@ -725,6 +748,11 @@ void LevelLoader::SaveLevel(SceneGraph& s, SaveLevelType type) {
     eRoot->LinkEndChild(version);
     version->LinkEndChild(new TiXmlText("saved"));
 
+    if (!variant_parent.empty()) {
+        auto* variant = new TiXmlElement("VariantOf");
+        variant->LinkEndChild(new TiXmlText(variant_parent.c_str()));
+        eRoot->LinkEndChild(variant);
+    }
     TiXmlElement* name_el = new TiXmlElement("Name");
     eRoot->LinkEndChild(name_el);
     name_el->LinkEndChild(new TiXmlText(s.level_visible_name_.c_str()));

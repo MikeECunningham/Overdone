@@ -20,6 +20,7 @@ import time
 
 from .instance import ROOT
 from .scenarios import wait_loaded
+from .shader_tools import find_shader_tool
 
 MANIFEST = ROOT + "/Tools/ogmp/shader_manifest.txt"
 OVERHAUL = "D:/OvergrowthAI/mod/overhaul"
@@ -89,11 +90,7 @@ def shader_collect(ctx, parallel=2):
 
 
 def _glslang():
-    sdk = os.environ.get("VULKAN_SDK", "")
-    for exe in (os.path.join(sdk, "Bin", "glslangValidator.exe"), "R:/CoreFXProject/VulkanSDK/Bin/glslangValidator.exe"):
-        if exe and os.path.exists(exe):
-            return exe
-    return None
+    return find_shader_tool("glslangValidator")
 
 
 STAGES = {".vert": "vert", ".frag": "frag", ".geom": "geom", ".tess_eval": "tese", ".tess_ctrl": "tesc"}
@@ -245,9 +242,8 @@ def vk_pipeline_seed(ctx):
             ctx.instances.append(inst)
             inst.prepare()
             shutil.copytree(cache, inst.writedir + "Data/VulkanShaders")
-            inst.prepare = lambda: None  # (keep the cache copied in)
             try:
-                inst.start()
+                inst.start(reuse_profile=True)
                 wait_loaded(inst)
                 time.sleep(4.0)
                 me = inst.bridge.me()

@@ -20,6 +20,11 @@ _git_version.inc
 *Data/version.xml
 Data/short_version
 Data/Mods/*
+!Data/Mods/og-online-scaling/
+!Data/Mods/og-online-progression/
+!Data/Mods/og-online-survival/
+!Data/Mods/og-online-deathmatch/
+!Data/Mods/og-online-ctf/
 !Data/Mods/wolfire_*
 !Data/Mods/example_tcp_socket_mod/
 !Data/Mods/example_mod
@@ -46,3 +51,21 @@ test/release/
 test/references/
 test/builds/
 test/spirv/
+
+# Local mods, installed content, editor exports and generated assets.
+/mod/*
+!/mod/overgrowth-online/
+/mod/overgrowth-online/Data/Levels/
+/mod/overgrowth-online/Data/LevelNavmeshes/
+/mod/overgrowth-online/Data/Particles/
+/mod/overgrowth-online/Data/Images/overhaul/
+/Data/BlenderScript/2.93/working rigs/
+/Data/Levels/
+/Data/LevelNavmeshes/
+/Data/Animations/
+/Data/Models/
+/Data/Textures/
+/Data/Sounds/
+/Data/Music/
+/Data/SessionSaves/
+/Data/Replays/

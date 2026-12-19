@@ -1,0 +1,8 @@
+<?xml version="1.0" ?>
+<Object>
+    <Model>Data/Models/Weapons/Bastard.obj</Model>
+    <ColorMap>Data/Textures/Weapons/Swords1_Color.tga</ColorMap>
+    <NormalMap>Data/Textures/Weapons/Swords1_Normal.tga</NormalMap>
+    <ShaderName>cubemap</ShaderName>
+    <flags no_collision="true"/>
+</Object>

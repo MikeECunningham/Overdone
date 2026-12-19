@@ -34,6 +34,7 @@ UNIFORM_LIGHT_DIR
 UNIFORM_SIMPLE_SHADOW_CATCH
 UNIFORM_TINT_PALETTE
 uniform float time;
+uniform vec4 pvp_appearance;
 
 uniform usamplerBuffer ambient_grid_data;
 uniform usamplerBuffer ambient_color_buffer;
@@ -65,6 +66,8 @@ out vec4 out_color;
 
 void main()
 {    
+    if (pvp_appearance.a > 0.0 && fract(52.982 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711,.00584)))) < pvp_appearance.a)
+        discard;
     float alpha = texture(fur_tex, fur_tex_coord).a;
 
 	vec3 ws_vertex;
@@ -156,6 +159,7 @@ void main()
                      mix(vec3(0.0), tint_palette[2], tintmap.b) +
                      mix(vec3(0.0), tint_palette[3], tintmap.a) +
                      mix(vec3(0.0), tint_palette[4], 1.0-(tintmap.r+tintmap.g+tintmap.b+tintmap.a));
+    if (pvp_appearance.r > 0.0) tint_mult = mix(tint_mult, pvp_appearance.rgb, .85);
     colormap.xyz *= tint_mult;
     CALC_BLOOD_ON_COLOR_MAP
     CALC_COMBINED_COLOR

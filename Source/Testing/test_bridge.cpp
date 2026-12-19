@@ -20,6 +20,8 @@
 #include <Objects/itemobject.h>
 #include <Online/char_snapshot.h>
 #include <Online/online.h>
+#include <Online/match_score.h>
+#include <Online/waypoint_hud.h>
 #if ENABLE_STEAMWORKS
 #include <Steam/steamworks.h>
 #include <Steam/steamworks_matchmaking.h>
@@ -28,6 +30,7 @@
 #include <Editors/map_editor.h>
 #include <Objects/reflectioncaptureobject.h>
 #include <Scripting/scriptparams.h>
+#include <Scripting/angelscript/ascontext.h>
 #include <Internal/config.h>
 #include <Internal/crashreport.h>
 #include <UserInput/input.h>
@@ -35,28 +38,74 @@
 #include <Graphics/shaders.h>
 #include <Graphics/camera.h>
 #include <Graphics/frame_timers.h>
+#include <GUI/difficulty_hud.h>
+#include <GUI/progression_ui.h>
+#include <Online/friendly_progression.h>
+#include <Online/armor_protection.h>
+#include <Online/campaign_equipment.h>
+#include <Asset/Asset/attachmentasset.h>
 #include <Testing/sampler.h>
 #include <Threading/job_system.h>
+#include <Threading/sdl_wrapper.h>
 #include <Graphics/render_backend.h>
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_gl.h>
+#include <Graphics/Vulkan/vk_nrd.h>
+#include <Graphics/Vulkan/vk_rt.h>
+#include <Graphics/raytrace.h>
 #include <Graphics/Vulkan/vk_draw.h>
 #include <Graphics/textures.h>
 #include <Internal/timer.h>
 #include <Logging/logdata.h>
 #include <JSON/json.h>
+#include <imgui_internal.h>
 
 #include <SDL_net.h>
 
 #include <chrono>
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <exception>
+#include <map>
 #include <stdexcept>
 
 extern Timer game_timer;
 extern Config config;
 
 namespace {
+
+bool test_pointer_enabled = false;
+int test_pointer_x = 0;
+int test_pointer_y = 0;
+uint32_t test_pointer_buttons = 0;
+
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+// SDL virtual devices live in this process only. They exercise the real input
+// event/ownership path without sending input to the desktop or a user's game.
+std::map<int, SDL_Joystick*> virtual_pads;
+
+int VirtualPadDeviceIndex(SDL_JoystickID instance) {
+    for (int i = 0; i < SDL_NumJoysticks(); ++i)
+        if (SDL_JoystickGetDeviceInstanceID(i) == instance) return i;
+    return -1;
+}
+
+void DetachVirtualPad(int slot) {
+    const auto found = virtual_pads.find(slot);
+    if (found == virtual_pads.end()) return;
+    const SDL_JoystickID instance = SDL_JoystickInstanceID(found->second);
+    SDL_JoystickClose(found->second);
+    virtual_pads.erase(found);
+    const int device = VirtualPadDeviceIndex(instance);
+    if (device >= 0) SDL_JoystickDetachVirtual(device);
+}
+
+void ClearVirtualPads() {
+    if (!(SDL_WasInit(SDL_INIT_JOYSTICK) & SDL_INIT_JOYSTICK)) { virtual_pads.clear(); return; }
+    while (!virtual_pads.empty()) DetachVirtualPad(virtual_pads.begin()->first);
+}
+#endif
 
 double EpochMs() {
     using namespace std::chrono;
@@ -99,6 +148,14 @@ int MyAvatar(Engine* engine) {
 
 }  // namespace
 
+bool TestBridgePointerState(int& x, int& y, uint32_t& buttons) {
+    if (!TestBridge::Instance()->Running() || !test_pointer_enabled) return false;
+    x = test_pointer_x;
+    y = test_pointer_y;
+    buttons = test_pointer_buttons;
+    return true;
+}
+
 TestBridge* TestBridge::Instance() {
     static TestBridge bridge;
     return &bridge;
@@ -117,6 +174,8 @@ bool TestBridge::Start(int port) {
 }
 
 void TestBridge::Stop() {
+    test_pointer_enabled = false;
+    test_pointer_buttons = 0;
     if (!running_) {
         return;
     }
@@ -126,6 +185,9 @@ void TestBridge::Stop() {
     if (thread_.joinable()) {
         thread_.join();
     }
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    ClearVirtualPads();
+#endif
 }
 
 void TestBridge::ThreadMain() {
@@ -285,18 +347,54 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         out["frame"] = (Json::UInt64)frame_;
         out["epoch_ms"] = EpochMs();
         out["game_time"] = game_timer.game_time;
+        out["time_scale"] = game_timer.time_scale;
         out["clock_ms"] = OnlineClockMs();  // this instance's online clock (clock sync checks)
+        out["menu_owner"] = config["controller_menu_owner"].toNumber<int>();
+        out["current_menu_player"] = engine->current_menu_player;
+        if (ImGui::GetCurrentContext()) {
+            const ImGuiContext& gui = *ImGui::GetCurrentContext();
+            out["ui_nav_id"] = gui.NavId;
+            out["imgui_draws_cursor"] = gui.IO.MouseDrawCursor;
+            out["imgui_wants_mouse"] = gui.IO.WantCaptureMouse;
+            out["ui_nav_window_id"] = gui.NavWindow ? gui.NavWindow->ID : 0;
+            out["ui_nav_window"] = gui.NavWindow ? gui.NavWindow->Name : "";
+        }
         out["camera_pos"] = Vec(ActiveCameras::Get()->GetPos());  // the view on screen (camera jitter checks)
         out["level_loaded"] = loaded;
         out["waiting_for_input"] = engine->waiting_for_input_;
         out["grab_mouse"] = Input::Instance()->GetGrabMouse();  // (the editor's cursor checks)
         out["cursor_visible"] = engine->CursorVisible();
+        out["desktop_cursor"] = UICursorVisible();
         out["paused"] = engine->paused;
         out["level"] = loaded ? sg->level_path_.GetOriginalPath() : "";
         out["my_avatar"] = loaded ? MyAvatar(engine) : -1;
         out["gl_problems"] = GLDebugProblemCount();  // GL debug output: errors, undefined, deprecated ("gl_debug")
         out["renderer"] = UseVulkan() ? "vulkan" : "gl";
+        out["local_players"] = online->IsActive() ? static_cast<int>(online->LocalLobbyPlayerCount()) : engine->DebugLocalPlayerCount();
+        out["local_inputs"] = Input::Instance()->GetNumLocalPlayers();
+        out["open_menu_players"] = Json::Value(Json::arrayValue);
+        for (unsigned i = 0; i < Input::Instance()->GetNumLocalPlayers(); ++i) {
+            if (engine->PlayerHasMenu(Input::Instance()->GetLocalPlayerInputID(i))) out["open_menu_players"].append(i);
+        }
+        out["split_screen"] = engine->GetSplitScreen();
+        out["dialogue_camera_control"] = loaded && sg->level != nullptr && sg->level->DialogueCameraControl();
+        out["coop_cutscene"] = online->CoopCutscene();
+        out["campaign_main_avatar"] = loaded ? online->CampaignMainAvatarID() : -1;
+        out["render_views"] = engine->RenderedViewCount();
+        Json::Reader difficulty_reader;
+        difficulty_reader.parse(online->DifficultyHUDSnapshot(), out["difficulty_hud"], false);
+        out["difficulty_hud_layout"] = DifficultyHUD::Inspect();
+        out["match_score"] = MatchScore::Inspect();
+        out["waypoints"] = WaypointHUD::Inspect();
+        out["progression_ui"] = ProgressionUI::Inspect();
         if (UseVulkan()) {
+            out["vk_last_trace_gi"] = VkRt::GiTraced();
+            out["vk_last_nrd_dispatches"] = VkRt::LastNrdDispatchCount();
+            out["vk_nrd_image_bytes"] = (Json::UInt64)VkNrd::LiveImageBytes();
+            const ivec2 lighting_size = Raytrace::LightingSize();
+            out["vk_lighting_width"] = lighting_size[0];
+            out["vk_lighting_height"] = lighting_size[1];
+            out["vk_last_trace_instances"] = VkRt::SceneInstances();
             out["vk_problems"] = VkBackend::ValidationProblems();  // validation layer warnings and errors ("vk_validation")
             out["vk_frames"] = (Json::UInt64)VkBackend::FramesPresented();
             VkDraw::Stats ds = VkDraw::GetStats();
@@ -306,9 +404,26 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             out["vk_passes"] = (Json::UInt64)ds.passes;
         }
         Json::Value& o = out["online"];
+        Json::Reader challenge_reader;
+        challenge_reader.parse(online->ModeChallengePayload(), o["challenge"], false);
+        o["mode_settings"] = online->LobbyModeSettings();
         o["active"] = online->IsActive();
         o["hosting"] = online->IsHosting();
         o["client"] = online->IsClient();
+        o["lobby_waiting"] = online->LobbyWaiting();
+        o["single_player_setup"] = online->SinglePlayerSetup();
+        o["single_player_run"] = online->SinglePlayerRun();
+        o["network_worker"] = online->NetworkWorkerRunning();
+        o["local_only"] = online->IsLocalOnlySession();
+        o["lobby_mode"] = online->LobbyMode();
+        o["lobby_campaign"] = online->LobbyCampaign();
+        o["lobby_map"] = online->LobbyMap();
+        o["lobby_build"] = online->LobbyBuild();
+        o["allow_all_pause"] = online->LobbyAllowAllPause();
+        o["decision_host"] = online->LobbyHostPlayerID();
+        o["host_controls_teams"] = online->LobbyHostControlsTeams();
+        o["migration_busy"] = online->LobbyMigrationBusy();
+        o["migration_status"] = online->LobbyMigrationStatus();
         o["bytes_out"] = (Json::UInt64)online->net_bytes_out.load();
         o["bytes_in"] = (Json::UInt64)online->net_bytes_in.load();
         o["msgs_out"] = (Json::UInt64)online->net_msgs_out.load();
@@ -335,6 +450,9 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         o["hits_resolved"] = (Json::UInt64)online->hits_resolved.load();
         o["hits_out_of_range"] = (Json::UInt64)online->hits_out_of_range.load();
         o["hit_results"] = (Json::UInt64)online->hit_results.load();
+        o["stale_hit_results"] = (Json::UInt64)online->stale_hit_results.load();
+        o["item_updates_sent"] = (Json::UInt64)online->item_updates_sent.load();
+        o["item_updates_idle_skipped"] = (Json::UInt64)online->item_updates_idle_skipped.load();
         o["takeovers"] = (Json::UInt64)online->takeovers.load();
         o["item_launches"] = (Json::UInt64)online->item_launches.load();
         o["item_hits"] = (Json::UInt64)online->item_hits.load();
@@ -354,6 +472,17 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 p["conn_id"] = (int)peer.conn_id;
                 p["ping_ms"] = peer.current_ping_delta * 1000.0f;
                 p["transport_ping_ms"] = online->GetPeerTransportPing(peer.conn_id);
+                ConnectionStatus link{};
+                online->GetConnectionStatus(peer, &link);
+                p["queue_ms"] = (double)link.usec_queue_time / 1000.0;
+                p["pending_reliable"] = link.pending_reliable;
+                p["pending_unreliable"] = link.pending_unreliable;
+                p["unacked_reliable"] = link.sent_unacked_reliable;
+                p["send_rate_bytes_per_second"] = link.send_rate_bytes_per_second;
+                p["out_bytes_per_second"] = link.out_bytes_per_sec;
+                p["in_bytes_per_second"] = link.in_bytes_per_sec;
+                p["out_packets_per_second"] = link.out_packets_per_sec;
+                p["in_packets_per_second"] = link.in_packets_per_sec;
                 p["clock_offset_ms"] = peer.clock.Offset();
                 p["clock_samples"] = peer.clock.Samples();
                 o["peers"].append(p);
@@ -361,11 +490,40 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
 
             for (const PlayerState& player : online->GetPlayerStates()) {
                 Json::Value p;
+                p["id"] = player.player_id;
+                p["peer_id"] = player.peer_id;
+                p["local_index"] = player.local_index;
+                p["team"] = player.team;
+                p["screen"] = player.screen;
                 p["name"] = player.playername;
+                p["bot"] = player.is_bot;
+                p["host"] = online->IsLobbyHost(player.player_id);
+                p["leader"] = online->IsLobbyLeader(player.player_id);
                 p["avatar_id"] = player.object_id;
                 o["players"].append(p);
             }
         }
+    } else if (cmd == "session_slots") {
+        const PlayerID actor = req.get("actor", LobbyAuthority::InvalidPlayer).asUInt();
+        const std::string action = req.get("action", "").asString();
+        if (action == "add") {
+            const PlayerID created = online->AddLobbyBot(req.get("name", "").asString(), actor);
+            out["created"] = created; out["submitted"] = created != LobbyAuthority::InvalidPlayer;
+        } else if (action == "open") out["submitted"] = online->OpenLobbySlot(actor);
+        else if (action == "admission") out["submitted"] = online->SetLobbyAutoAdmission(req.get("automatic", true).asBool(), actor);
+        else if (action == "kind") out["submitted"] = online->SetLobbySlotPlayer(req.get("slot", 0).asUInt(), req.get("player", false).asBool(), actor);
+        else if (action == "swap") out["submitted"] = online->SwapLobbySlots(req.get("first", 0).asUInt(), req.get("second", 0).asUInt(), actor);
+        else if (action == "validate") out["valid"] = online->ValidateLobbySlots(req["saved"]);
+        else if (action == "restore") out["submitted"] = online->RestoreLobbySlots(req["saved"]);
+        out["saved"] = online->SaveLobbySlots();
+    } else if (cmd == "progression") {
+        const PlayerID actor = req.get("actor", LobbyAuthority::InvalidPlayer).asUInt();
+        const PlayerID target = req.get("target", actor).asUInt();
+        if (req["action"].isString())
+            out["submitted"] = FriendlyProgression::Act(actor, target, req["action"].asString(), req.get("key", "").asString(),
+                                                        req.get("generation", 0).asUInt());
+        out["view"] = FriendlyProgression::View(actor, target);
+        out["ledger"] = FriendlyProgression::Snapshot();
     } else if (cmd == "state") {
         out["characters"] = Json::Value(Json::arrayValue);
         out["my_avatar"] = loaded ? MyAvatar(engine) : -1;
@@ -384,11 +542,115 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 c["camera_id"] = mo->camera_id;
                 c["pos"] = Vec(mo->position);
                 c["visible"] = mo->visible;
+                c["enabled"] = mo->enabled_;
                 c["vel"] = Vec(mo->velocity);
                 c["proxy"] = mo->network_proxy;
                 c["bones"] = (int)mo->rigged_object()->skeleton_.physics_bones.size();
                 c["morphs"] = (int)mo->rigged_object()->morph_targets.size();
+                c["weapon_slots"] = Json::Value(Json::arrayValue);
+                c["weapon_slots_common"] = Json::Value(Json::arrayValue);
+                for (int slot = 0; mo->ASHasVar("weapon_slots") && slot < 6; ++slot) {
+                    const int item = mo->ASGetArrayIntVar("weapon_slots", slot);
+                    c["weapon_slots"].append(item);
+                    c["weapon_slots_common"].append(item < 0 ? -1 : static_cast<int>(online->GetOriginalID(item)));
+                }
+                c["attachments"] = Json::Value(Json::arrayValue);
+                for (const AttachedItem& attached : mo->rigged_object()->attached_items.items) {
+                    ItemObject* item = attached.item.GetAttached();
+                    if (!item) continue;
+                    Json::Value entry;
+                    entry["id"] = item->GetID();
+                    entry["common_id"] = static_cast<int>(online->GetOriginalID(item->GetID()));
+                    entry["state"] = static_cast<int>(item->state());
+                    entry["bone_id"] = attached.bone_id;
+                    c["attachments"].append(entry);
+                }
+                c["armor_attachments"] = Json::Value(Json::arrayValue);
+                const RiggedObject* rig = mo->rigged_object();
+                for (const AttachedEnvObject& attached : rig->children) {
+                    Object* child = attached.direct_ptr;
+                    if (!child || child->GetType() != _env_object) continue;
+                    Json::Value entry;
+                    entry["id"] = child->GetID();
+                    entry["common_id"] = static_cast<int>(online->GetOriginalID(child->GetID()));
+                    entry["path"] = child->obj_file;
+                    entry["enabled"] = child->enabled_;
+                    entry["region"] = child->GetScriptParams()->HasParam("Campaign Armor Region") ?
+                        child->GetScriptParams()->ASGetInt("Campaign Armor Region") :
+                        child->GetScriptParams()->HasParam("Progression Armor Region") ?
+                        child->GetScriptParams()->ASGetInt("Progression Armor Region") : 0;
+                    entry["material"] = child->GetScriptParams()->HasParam("Armor Material Tier") ?
+                        child->GetScriptParams()->ASGetInt("Armor Material Tier") : 0;
+                    entry["pos"] = Vec(child->GetTranslation());
+                    entry["scale"] = Vec(child->GetScale());
+                    entry["parent"] = child->parent ? static_cast<int>(online->GetOriginalID(child->parent->GetID())) : -1;
+                    entry["bones"] = Json::Value(Json::arrayValue);
+                    int total = 0;
+                    bool valid = true;
+                    for (const BoneConnect& bone : attached.bone_connects) {
+                        if (!bone.num_connections) continue;
+                        Json::Value connection;
+                        connection["id"] = bone.bone_id;
+                        connection["count"] = bone.num_connections;
+                        connection["rel"] = Json::Value(Json::arrayValue);
+                        for (int i = 0; i < 16; ++i) {
+                            connection["rel"].append(std::isfinite(bone.rel_mat[i]) ? Json::Value(bone.rel_mat[i]) : Json::Value());
+                            valid = valid && std::isfinite(bone.rel_mat[i]);
+                        }
+                        entry["bones"].append(connection);
+                        valid = valid && bone.num_connections > 0 && bone.bone_id >= 0 &&
+                            static_cast<size_t>(bone.bone_id) < rig->display_bone_transforms.size();
+                        total += bone.num_connections;
+                    }
+                    valid = valid && total > 0;
+                    mat4 expected(0.0f);
+                    if (valid) {
+                        for (const BoneConnect& bone : attached.bone_connects) {
+                            if (bone.num_connections) expected +=
+                                (rig->display_bone_transforms[bone.bone_id].GetMat4() * bone.rel_mat) *
+                                (static_cast<float>(bone.num_connections) / total);
+                        }
+                        for (int i = 0; i < 16; ++i) valid = valid && std::isfinite(expected[i]);
+                    }
+                    const float fit = valid ? distance(child->GetTranslation(), expected.GetTranslationPart()) : 0.0f;
+                    valid = valid && std::isfinite(fit);
+                    entry["fit_valid"] = valid;
+                    entry["fit_error"] = valid ? Json::Value(fit) : Json::Value();
+                    if (valid && child->obj_file.find("large_wood_plate.xml") != std::string::npos) {
+                        const auto& bone = attached.bone_connects[0];
+                        const mat4 physical = rig->display_bone_transforms[bone.bone_id].GetMat4() *
+                                              rig->skeleton_.physics_bones[bone.bone_id].initial_rotation;
+                        const vec3 limb_axis = normalize(physical.GetRotatedvec3(vec3(0,0,1)));
+                        const vec3 plate_axis = child->GetRotation() * vec3(0,1,0);
+                        entry["long_axis_alignment"] = std::fabs(dot(limb_axis, plate_axis));
+                    }
+                    if (valid) entry["expected_pos"] = Vec(expected.GetTranslationPart());
+                    c["armor_attachments"].append(entry);
+                }
+                c["authored_armor_regions"] = online->AuthoredArmorRegions(mo->GetID());
+                c["item_connections"] = Json::Value(Json::arrayValue);
+                for (const ItemObjectScriptReader& connection : mo->item_connections) {
+                    if (!connection.GetAttached()) continue;
+                    Json::Value entry;
+                    entry["id"] = connection.GetAttached()->GetID();
+                    entry["common_id"] = static_cast<int>(online->GetOriginalID(connection.GetAttached()->GetID()));
+                    entry["type"] = static_cast<int>(connection.attachment_type);
+                    entry["mirrored"] = connection.attachment_mirror;
+                    c["item_connections"].append(entry);
+                }
                 c["char_path"] = mo->character_path;
+                c["profile_outfit"] = mo->profile_outfit;
+                c["appearance_object"] = mo->rigged_object()->AppearanceObjectPath();
+                c["skeleton_id"] = mo->rigged_object()->network_skeleton_id;
+                c["campaign_scaling_source"] = mo->GetScriptParams()->HasParam("Campaign Scaling Source") ?
+                    mo->GetScriptParams()->ASGetInt("Campaign Scaling Source") : -1;
+                for (const auto& field : {std::make_pair("campaign_scaling_slot", "Campaign Scaling Slot"),
+                                         std::make_pair("campaign_scaling_epoch", "Campaign Scaling Epoch"),
+                                         std::make_pair("campaign_scaling_goal", "Campaign Scaling Goal")}) {
+                    c[field.first] = mo->GetScriptParams()->HasParam(field.second) ? mo->GetScriptParams()->ASGetInt(field.second) : -1;
+                }
+                c["campaign_boss_override"] = mo->GetScriptParams()->HasParam("Campaign Boss") ?
+                    mo->GetScriptParams()->ASGetInt("Campaign Boss") : -1;
                 c["palette"] = Json::Value(Json::arrayValue);
                 for (const LabeledColor& lc : *mo->GetPalette()) {
                     Json::Value e(Json::arrayValue);
@@ -412,9 +674,27 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 if (mo->ASHasVar("state")) {
                     c["state"] = mo->ASGetIntVar("state");
                 }
+                for (const char* name : {"goal", "escort_id", "target_id", "attacked_by_id"}) {
+                    if (mo->ASHasVar(name)) c["ai_" + std::string(name)] = mo->ASGetIntVar(name);
+                }
+                for (const char* name : {"updated", "shadow_id", "lf_shadow_id", "rf_shadow_id", "ofin_victim"}) {
+                    if (mo->ASHasVar(name)) c[name] = mo->ASGetIntVar(name);
+                }
+                c["visible"] = mo->visible;
+                for (const char* name : {"duck_amount", "target_duck_amount", "ofin_weight"}) {
+                    if (mo->ASHasVar(name)) c[name] = mo->ASGetFloatVar(name);
+                }
+                if (mo->ASHasVar("lobby_escort_bot")) c["lobby_escort_bot"] = mo->ASGetBoolVar("lobby_escort_bot");
+                if (mo->ASHasVar("lobby_escort_player_id")) c["lobby_escort_player_id"] = mo->ASGetIntVar("lobby_escort_player_id");
 
                 if (mo->ASHasVar("on_ground")) {
                     c["on_ground"] = mo->ASGetBoolVar("on_ground");
+                }
+                if (mo->ASHasVar("dialogue_control")) {
+                    c["dialogue_control"] = mo->ASGetBoolVar("dialogue_control");
+                }
+                if (mo->ASHasVar("coop_cutscene_hold")) {
+                    c["coop_cutscene_hold"] = mo->ASGetBoolVar("coop_cutscene_hold");
                 }
 
                 if (mo->ASHasVar("temp_health")) {
@@ -424,6 +704,26 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 if (mo->ASHasVar("blood_health")) {
                     c["blood_health"] = mo->ASGetFloatVar("blood_health");
                 }
+                if (mo->ASHasVar("permanent_health")) {
+                    c["permanent_health"] = mo->ASGetFloatVar("permanent_health");
+                }
+
+                c["combat_stats"] = Json::Value(Json::objectValue);
+                for (const char* name : {"p_damage_multiplier", "p_attack_damage_mult", "p_attack_knockback_mult",
+                                         "p_attack_speed_mult", "p_speed_mult", "p_aggression", "p_ground_aggression",
+                                         "p_block_skill", "p_block_followup", "g_weapon_catch_skill", "g_throw_counter_probability", "game_difficulty",
+                                         "campaign_vitality_mult", "campaign_damage_mult", "campaign_perception_mult", "campaign_armor_mult", "campaign_ai_bonus", "campaign_base_difficulty",
+                                         "campaign_authored_resistance", "campaign_authored_damage", "campaign_authored_aggression",
+                                         "campaign_authored_ground_aggression", "campaign_authored_block_skill", "campaign_authored_block_followup",
+                                         "campaign_authored_attack_speed", "campaign_authored_throw_counter", "campaign_authored_weapon_catch"}) {
+                    if (mo->ASHasVar(name)) c["combat_stats"][name] = mo->ASGetFloatVar(name);
+                }
+                for (const char* name : {"species", "ko_shield", "max_ko_shield", "campaign_ai_tweak", "campaign_armor_regions",
+                                         "progression_health", "progression_fall_resistance", "progression_speed", "progression_stealth_passive", "progression_stealth_active"}) {
+                    if (mo->ASHasVar(name)) c["combat_stats"][name] = mo->ASGetIntVar(name);
+                }
+                if (mo->ASHasVar("g_wearing_metal_armor"))
+                    c["combat_stats"]["metal_armor"] = mo->ASGetBoolVar("g_wearing_metal_armor");
 
                 out["characters"].append(c);
             }
@@ -436,6 +736,9 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 ItemObject* io = static_cast<ItemObject*>(obj);
                 Json::Value it;
                 it["id"] = io->GetID();
+                it["enabled"] = io->enabled_;
+                it["state"] = static_cast<int>(io->state());
+                it["parent_id"] = io->parent ? io->parent->GetID() : -1;
                 it["common_id"] = online->GetOriginalID(io->GetID());
                 it["label"] = io->item_ref()->GetLabel();
                 it["held_by"] = io->HeldByWhom();
@@ -444,10 +747,84 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 it["stuck_in"] = io->StuckInWhom();
                 it["pos"] = Vec(io->GetPhysicsTransform().GetTranslationPart());
                 it["draw_pos"] = Vec(io->GetTransform().GetTranslationPart());  // where it is drawn
+                for (const auto& field : {std::make_pair("campaign_weapon_owner", "Campaign Weapon Owner"),
+                                         std::make_pair("campaign_weapon_epoch", "Campaign Weapon Epoch")}) {
+                    it[field.first] = io->GetScriptParams()->HasParam(field.second) ? io->GetScriptParams()->ASGetInt(field.second) : -1;
+                }
                 out["items"].append(it);
             }
         }
+    } else if (cmd == "virtual_pad") {
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+        const std::string action = req.get("action", "status").asString();
+        int slot = req.get("slot", -1).asInt();
+        if (action == "attach") {
+            if (slot < 0) { slot = 0; while (virtual_pads.count(slot)) ++slot; }
+            if (slot > 255 || virtual_pads.count(slot)) throw std::runtime_error("invalid or occupied virtual pad slot");
+            SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+            const int device = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 1);
+            if (device < 0) throw std::runtime_error(SDL_GetError());
+            char guid[64];
+            SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(device), guid, sizeof(guid));
+            const std::string mapping = std::string(guid) + ",OGMP virtual controller,"
+                "a:b0,b:b1,x:b2,y:b3,back:b4,guide:b5,start:b6,leftstick:b7,rightstick:b8,"
+                "leftshoulder:b9,rightshoulder:b10,dpup:b11,dpdown:b12,dpleft:b13,dpright:b14,"
+                "leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:a4,righttrigger:a5,";
+            SDL_GameControllerAddMapping(mapping.c_str());
+            SDL_Joystick* joystick = SDL_JoystickOpen(device);
+            if (joystick == nullptr) { SDL_JoystickDetachVirtual(device); throw std::runtime_error(SDL_GetError()); }
+            virtual_pads[slot] = joystick;
+            SDL_JoystickSetVirtualAxis(joystick, SDL_CONTROLLER_AXIS_TRIGGERLEFT, -32768);
+            SDL_JoystickSetVirtualAxis(joystick, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, -32768);
+            out["slot"] = slot;
+            out["device_index"] = device;
+            out["instance_id"] = SDL_JoystickInstanceID(joystick);
+        } else if (action == "detach") {
+            DetachVirtualPad(slot);
+        } else if (action == "clear") {
+            ClearVirtualPads();
+        } else if (action == "button" || action == "axis") {
+            const auto found = virtual_pads.find(slot);
+            if (found == virtual_pads.end()) throw std::runtime_error("no such virtual pad");
+            const int index = req.get(action, -1).asInt();
+            const int count = action == "button" ? SDL_JoystickNumButtons(found->second) : SDL_JoystickNumAxes(found->second);
+            if (index < 0 || index >= count) throw std::runtime_error("virtual pad input index out of range");
+            const int result = action == "button" ?
+                SDL_JoystickSetVirtualButton(found->second, index, req.get("down", false).asBool() ? 1 : 0) :
+                SDL_JoystickSetVirtualAxis(found->second, index, static_cast<Sint16>(std::max(-32768, std::min(32767, req.get("value", 0).asInt()))));
+            if (result < 0) throw std::runtime_error(SDL_GetError());
+            SDL_JoystickUpdate();
+        } else if (action != "status") throw std::runtime_error("unknown virtual pad action");
+        out["pads"] = Json::Value(Json::arrayValue);
+        for (const auto& pad : virtual_pads) {
+            const SDL_JoystickID instance = SDL_JoystickInstanceID(pad.second);
+            Json::Value row;
+            row["slot"] = pad.first; row["instance_id"] = instance;
+            row["device_index"] = VirtualPadDeviceIndex(instance);
+            const auto input = Input::Instance()->GetOpenJoysticks().find(instance);
+            if (input != Input::Instance()->GetOpenJoysticks().end()) {
+                row["input_id"] = input->second->player_input;
+                row["local_index"] = Input::Instance()->LocalPlayerIndexForInputID(input->second->player_input);
+                row["sensitivity"] = input->second->joystick.look_sensitivity_;
+            }
+            out["pads"].append(row);
+        }
+#else
+        throw std::runtime_error("virtual pads require SDL 2.0.14 or newer");
+#endif
     } else if (cmd == "exec") {
+        if (req["target"].isString() && req["target"].asString() == "player_menu") {
+            if (!engine->ExecutePlayerMenuCode(req.get("local_player", 0).asInt(), req.get("code", "").asString())) {
+                throw std::runtime_error("no such open local player menu");
+            }
+            return;
+        }
+        if (req["target"].isString() && req["target"].asString() == "menu") {
+            if (!engine->ExecuteMenuCode(req.get("code", "").asString())) {
+                throw std::runtime_error("no scriptable menu");
+            }
+            return;
+        }
         if (!loaded) {
             throw std::runtime_error("no level loaded");
         }
@@ -456,7 +833,17 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         const Json::Value& target = req["target"];
 
         if (target.isString() && target.asString() == "level") {
-            sg->level->Execute(code);
+            const std::string name = req.get("context", "").asString();
+            if (name.empty()) sg->level->Execute(code);
+            else {
+                bool found = false;
+                for (auto& hook : sg->level->as_contexts_) if (hook.context_name == name || hook.path.GetOriginalPath() == name) {
+                    hook.ctx->Execute(code);
+                    found = true;
+                    break;
+                }
+                if (!found) throw std::runtime_error("no such level script context");
+            }
         } else if (target.isInt()) {
             MovementObject* mo = FindCharacter(sg, target.asInt());
 
@@ -469,19 +856,26 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             throw std::runtime_error("target must be \"level\" or a character id");
         }
     } else if (cmd == "input") {
-        // Keys for the local player (controller 0), applied every 120 Hz step
+        // Keys for one local player (default controller 0), applied every 120 Hz step
         // after the real devices (Input::ApplyInjectedInput)
         Input* input = Input::Instance();
+        const int controller = req.get("controller", 0).asInt();
+        PlayerInput* target_input = input->GetController(controller);
+        if (controller < 0 || input->LocalPlayerIndexForInputID(controller) < 0 ||
+            target_input == nullptr || !target_input->enabled || target_input->remote_controlled) {
+            throw std::runtime_error("no such enabled local controller");
+        }
+        auto& injected_keys = input->InjectedKeysForController(controller);
 
         if (req.get("release_all", false).asBool()) {
-            input->injected_keys_.clear();
+            injected_keys.clear();
         }
 
         const Json::Value& release = req["release"];
 
         if (release.isArray()) {
             for (const Json::Value& name : release) {
-                input->injected_keys_.erase(name.asString());
+                injected_keys.erase(name.asString());
             }
         }
 
@@ -493,18 +887,20 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 Input::InjectedKey key;
                 key.depth = hold[name].asFloat();
                 key.steps_left = steps;
-                input->injected_keys_[name] = key;
+                injected_keys[name] = key;
             }
         }
 
         const Json::Value& look = req["look"];
 
         if (look.isArray() && look.size() == 2) {
-            input->injected_look_[0] += look[0].asFloat();
-            input->injected_look_[1] += look[1].asFloat();
+            float* injected_look = input->InjectedLookForController(controller);
+            injected_look[0] += look[0].asFloat();
+            injected_look[1] += look[1].asFloat();
         }
 
-        out["held"] = (int)input->injected_keys_.size();
+        out["controller"] = controller;
+        out["held"] = (int)injected_keys.size();
     } else if (cmd == "load_level") {
         if (req.get("discard", false).asBool()) {
             // (the "save changes?" check answered No: the level is left as it is)
@@ -746,9 +1142,94 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             vk["uploads"] = (Json::UInt64)s.uploads;
             vk["upload_mb"] = (double)s.upload_bytes / (1024.0 * 1024.0);
         }
+    } else if (cmd == "pointer") {
+        const uint32_t previous = test_pointer_buttons;
+        test_pointer_enabled = req.get("enabled", true).asBool();
+        test_pointer_x = req.get("x", test_pointer_x).asInt();
+        test_pointer_y = req.get("y", test_pointer_y).asInt();
+        test_pointer_buttons = test_pointer_enabled ? req.get("buttons", 0).asUInt() : 0;
+        const Uint32 window = SDL_GetWindowID(Graphics::Instance()->sdl_window_);
+        SDL_Event event;
+        SDL_zero(event);
+        event.type = SDL_MOUSEMOTION;
+        event.motion.windowID = window;
+        event.motion.x = test_pointer_x;
+        event.motion.y = test_pointer_y;
+        SDL_PushEvent(&event);
+        if (int wheel = req.get("wheel", 0).asInt()) {
+            SDL_zero(event);
+            event.type = SDL_MOUSEWHEEL;
+            event.wheel.windowID = window;
+            event.wheel.y = wheel;
+            SDL_PushEvent(&event);
+        }
+        for (int button = SDL_BUTTON_LEFT; button <= SDL_BUTTON_RIGHT; ++button) {
+            const uint32_t mask = SDL_BUTTON(button);
+            if ((previous & mask) == (test_pointer_buttons & mask)) continue;
+            SDL_zero(event);
+            event.type = test_pointer_buttons & mask ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+            event.button.windowID = window;
+            event.button.button = button;
+            event.button.state = test_pointer_buttons & mask ? SDL_PRESSED : SDL_RELEASED;
+            event.button.x = test_pointer_x;
+            event.button.y = test_pointer_y;
+            SDL_PushEvent(&event);
+        }
+        out["enabled"] = test_pointer_enabled;
+    } else if (cmd == "text") {
+        const std::string text = req.get("text", "").asString();
+        for (size_t offset = 0; offset < text.size();) {
+            SDL_Event event;
+            SDL_zero(event);
+            event.type = SDL_TEXTINPUT;
+            event.text.windowID = SDL_GetWindowID(Graphics::Instance()->sdl_window_);
+            size_t length = std::min(text.size() - offset, sizeof(event.text.text) - 1);
+            while (offset + length < text.size() && length > 0 &&
+                   (static_cast<unsigned char>(text[offset + length]) & 0xc0) == 0x80) --length;
+            if (length == 0) throw std::runtime_error("invalid UTF-8 text input");
+            std::memcpy(event.text.text, text.data() + offset, length);
+            SDL_PushEvent(&event);
+            offset += length;
+        }
+    } else if (cmd == "ui_state") {
+        if (!ImGui::GetCurrentContext()) throw std::runtime_error("no ImGui context");
+        const ImGuiContext& gui = *ImGui::GetCurrentContext();
+        auto rectangle = [](const ImRect& rect) {
+            Json::Value result(Json::arrayValue);
+            result.append(rect.Min.x); result.append(rect.Min.y);
+            result.append(rect.Max.x); result.append(rect.Max.y);
+            return result;
+        };
+        out["active_id"] = gui.ActiveId;
+        out["hovered_id"] = gui.HoveredId;
+        out["nav_id"] = gui.NavId;
+        out["nav_window"] = gui.NavWindow ? gui.NavWindow->Name : "";
+        out["windowing_target"] = gui.NavWindowingTarget ? gui.NavWindowingTarget->Name : "";
+        out["want_text_input"] = gui.IO.WantTextInput;
+        if (gui.NavWindow) {
+            ImRect rect = gui.NavWindow->NavRectRel[gui.NavLayer];
+            rect.Translate(gui.NavWindow->Pos);
+            out["nav_rect"] = rectangle(rect);
+        }
+        Json::Value windows(Json::arrayValue);
+        for (const ImGuiWindow* window : gui.Windows) {
+            if (!window->WasActive) continue;
+            Json::Value row;
+            row["name"] = window->Name;
+            row["id"] = window->ID;
+            row["rect"] = rectangle(window->Rect());
+            row["clip_rect"] = rectangle(window->ClipRect);
+            row["scroll_x"] = window->Scroll.x;
+            row["max_scroll_x"] = window->ScrollMax.x;
+            row["scroll_y"] = window->Scroll.y;
+            row["max_scroll_y"] = window->ScrollMax.y;
+            windows.append(row);
+        }
+        out["windows"] = windows;
     } else if (cmd == "key") {
         // A key pressed and let go as the keyboard sends it (SDL events through the engine's own
-        // input path): {"key": "f1"}; "repeat": how many presses, one per call
+        // input path): {"key": "f1"}; optional "down" holds/releases across
+        // frames for Dear ImGui, which reads the current key state.
         SDL_Scancode code = SDL_GetScancodeFromName(req.get("key", "").asString().c_str());
         out["ok"] = code != SDL_SCANCODE_UNKNOWN;
         if (code != SDL_SCANCODE_UNKNOWN) {
@@ -756,15 +1237,18 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             for (int i = 0; i < std::max(1, req.get("repeat", 1).asInt()); ++i) {
                 SDL_Event e;
                 SDL_zero(e);
-                e.type = SDL_KEYDOWN;
+                const bool held = req.get("down", true).asBool();
+                e.type = held ? SDL_KEYDOWN : SDL_KEYUP;
                 e.key.windowID = window;
-                e.key.state = SDL_PRESSED;
+                e.key.state = held ? SDL_PRESSED : SDL_RELEASED;
                 e.key.keysym.scancode = code;
                 e.key.keysym.sym = SDL_GetKeyFromScancode(code);
                 SDL_PushEvent(&e);
-                e.type = SDL_KEYUP;
-                e.key.state = SDL_RELEASED;
-                SDL_PushEvent(&e);
+                if (!req.isMember("down")) {
+                    e.type = SDL_KEYUP;
+                    e.key.state = SDL_RELEASED;
+                    SDL_PushEvent(&e);
+                }
             }
         }
     } else if (cmd == "screenshot") {
@@ -897,6 +1381,70 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 mo->HitByItem(item->GetID(), at, "flesh", 2);
             }
         }
+    } else if (cmd == "armor_fixture") {
+        // Opt-in integration fixtures: attach an exact stock wearable socket,
+        // or reproduce a duplicated runtime mesh without bypassing reconciliation.
+        MovementObject* actor = loaded ? FindCharacter(sg, req.get("char", -1).asInt()) : nullptr;
+        if (!actor) throw std::runtime_error("armor_fixture needs a character");
+        const std::string op = req.get("op", "").asString();
+        if (op == "wear") {
+            if (online->IsClient()) throw std::runtime_error("armor wearable needs host authority");
+            Object* object = sg->GetObjectFromID(req.get("item", -1).asInt());
+            const auto socket = engine->GetAssetManager()->LoadSync<Attachment>(req["slot"].asString());
+            if (!object || object->GetType() != _item_object || !socket.valid())
+                throw std::runtime_error("armor_fixture needs an item and valid socket");
+            actor->AttachItemToSlotEditor(object->GetID(), _at_attachment, req.get("mirrored", false).asBool(), socket, false);
+        } else if (op == "detach") {
+            if (online->IsClient()) throw std::runtime_error("armor detach needs host authority");
+            const int item = req.get("item", -1).asInt();
+            actor->NetworkDetachItem(item); // retain the editor restoration link
+            online->Send<OnlineMessages::AttachToMessage>(actor->GetID(), item, 0, false, false, nullptr, vec3(1), 0, true);
+        } else if (op == "duplicate") {
+            if (online->IsClient()) throw std::runtime_error("armor duplicate needs host authority");
+            auto* rig = actor->rigged_object();
+            const ObjectID source = req.get("piece", -1).asInt();
+            auto found = std::find_if(rig->children.begin(), rig->children.end(), [source](const AttachedEnvObject& a) {
+                return a.direct_ptr && a.direct_ptr->GetID() == source;
+            });
+            if (found == rig->children.end()) throw std::runtime_error("armor fixture source is not attached");
+            const AttachedEnvObject original = *found;
+            Object* piece = original.direct_ptr;
+            const int region = piece->GetScriptParams()->HasParam("Campaign Armor Region") ?
+                piece->GetScriptParams()->ASGetInt("Campaign Armor Region") : req.get("region", 0).asInt();
+            if (region <= 0 || region > CampaignEquipment::kAllRegions || (region & (region - 1)))
+                throw std::runtime_error("armor fixture needs a single armor region");
+            const std::string path = req.get("path", piece->obj_file).asString();
+            const ObjectID copy_id = sg->map_editor->CreateObject(path);
+            Object* copy = sg->GetObjectFromID(copy_id);
+            if (!copy || copy->GetType() != _env_object) throw std::runtime_error("armor fixture failed to duplicate mesh");
+            for (const auto& param : piece->GetScriptParams()->GetParameterMap()) copy->GetScriptParams()->InsertScriptParam(param.first, param.second);
+            const bool authored = req.get("authored", false).asBool();
+            if (authored) {
+                copy->GetScriptParams()->ASRemove("Campaign Armor Region");
+                copy->GetScriptParams()->ASRemove("Progression Armor Region");
+                copy->GetScriptParams()->ASRemove("Armor Material Tier");
+                copy->GetScriptParams()->ASRemove("Armor Slot Suppressed");
+            }
+            copy->exclude_from_save = copy->exclude_from_undo = true;
+            copy->SetTranslation(piece->GetTranslation()); copy->SetRotation(piece->GetRotation()); copy->SetScale(piece->GetScale());
+            copy->SetEnabled(true);
+            copy->SetParent(actor); copy->SetCollisionEnabled(false);
+            auto duplicate = original;
+            duplicate.direct_ptr = copy; duplicate.legacy_obj_id = copy_id;
+            rig->children.push_back(duplicate);
+            online->Send<OnlineMessages::CreateEntity>(copy->obj_file, copy->GetTranslation(), copy_id);
+            online->Send<OnlineMessages::AttachToMessage>(actor->GetID(), copy_id, 0, true, false, &duplicate,
+                                                          copy->GetScale(), authored ? 0 : region);
+            out["copy"] = copy_id;
+            out["region"] = region;
+            int copies = 0;
+            for (const auto& child : rig->children)
+                if (child.direct_ptr && child.direct_ptr->GetScriptParams()->HasParam("Campaign Armor Region") &&
+                    child.direct_ptr->GetScriptParams()->ASGetInt("Campaign Armor Region") == region) ++copies;
+            out["generated_copies"] = copies;
+        } else if (op != "inspect") throw std::runtime_error("unknown armor fixture operation");
+        out["authored_regions"] = online->AuthoredArmorRegions(actor->GetID());
+        out["rating"] = online->WornArmorRating(actor->GetID());
     } else if (cmd == "spawn") {
         // Host (or offline): a character from an object file, replicated to
         // the clients the way the engine adds a hot-joining player
@@ -920,6 +1468,51 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             online->Send<OnlineMessages::CreateEntity>(path, pos, id);
         }
         out["object_id"] = id;  // ("id" is the request's)
+    } else if (cmd == "player_pose_fault") {
+        // Opt-in integration fault injection; never touches a remote actor or
+        // ordinary NPC. Keep the source tick delayed so menu recovery, rather
+        // than the next normal character update, must initialize the pose.
+        MovementObject* actor = loaded ? FindCharacter(sg, req.get("char", -1).asInt()) : nullptr;
+        Input* input = Input::Instance();
+        if (!actor || !actor->controlled || !actor->as_context || !actor->rigged_object() ||
+            input->LocalPlayerIndexForInputID(actor->controller_id) < 0 ||
+            (online->IsActive() && !online->OwnPlayerCharacter(actor->GetID())))
+            throw std::runtime_error("pose fault requires an owned local human");
+        const auto common = online->GetOriginalID(actor->GetID());
+        auto describe = [&]() {
+            Json::Value state(Json::objectValue);
+            state["script_counter"] = actor->update_script_counter;
+            state["proxy"] = actor->network_proxy;
+            state["static"] = actor->static_char;
+            state["hold"] = actor->ASHasVar("coop_cutscene_hold") && actor->ASGetBoolVar("coop_cutscene_hold");
+            state["dialogue"] = actor->ASHasVar("dialogue_control") && actor->ASGetBoolVar("dialogue_control");
+            state["animation"] = actor->rigged_object()->anim_client.GetCurrAnim();
+            const auto owner = online->owner_overrides.find(common);
+            state["owner"] = owner == online->owner_overrides.end() ? -1 : static_cast<int>(owner->second.owner);
+            return state;
+        };
+        out["before"] = describe();
+        const bool restoring = req["restore"].isObject();
+        const auto& fault = restoring ? req["restore"] : req;
+        const int owner = fault.get("owner", out["before"]["owner"]).asInt();
+        if (owner < -1 || owner > 255 || (owner >= 0 && !online->IsActive()))
+            throw std::runtime_error("invalid pose fault owner");
+        if (owner >= 0) {
+            Online::OwnerOverrideEntry replacement;
+            replacement.owner = static_cast<PlayerID>(owner);
+            replacement.since_ms = OnlineClockMs();
+            replacement.max_ms = 10000.0;
+            online->owner_overrides[common] = replacement;
+        } else online->owner_overrides.erase(common);
+        actor->static_char = fault.get("static", actor->static_char).asBool();
+        if (actor->ASHasVar("coop_cutscene_hold")) actor->ASSetBoolVar("coop_cutscene_hold", fault.get("hold", out["before"]["hold"]).asBool());
+        if (actor->ASHasVar("dialogue_control")) actor->ASSetBoolVar("dialogue_control", fault.get("dialogue", out["before"]["dialogue"]).asBool());
+        actor->network_proxy = fault.get("proxy", actor->network_proxy).asBool();
+        actor->rigged_object()->network_proxy = actor->network_proxy;
+        actor->update_script_counter = std::max(-1200, std::min(1200, fault.get("script_counter", restoring ? actor->update_script_counter : 240).asInt()));
+        if (!restoring && fault.get("clear_animation", true).asBool()) actor->rigged_object()->anim_client.Reset();
+        out["actor"] = actor->GetID();
+        out["after"] = describe();
     } else if (cmd == "rig_check") {
         // How well each bone's joint with its parent predicts it right now
         // (the snapshot rig, Online/char_snapshot.h), in mm
@@ -982,15 +1575,29 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         };
         out["objects"] = Json::Value(Json::arrayValue);
         out["characters"] = Json::Value(Json::arrayValue);
+        out["cameras"] = Json::Value(Json::arrayValue);
         if (loaded) {
             for (Object* obj : sg->objects_) {
-                if (bad3(obj->GetTranslation()) || bad3(obj->GetScale())) {
+                bool transform = false;
+                for (int element = 0; element < 16; ++element)
+                    transform = transform || !std::isfinite(obj->GetTransform().entries[element]);
+                if (bad3(obj->GetTranslation()) || bad3(obj->GetScale()) || transform) {
                     Json::Value e;
                     e["id"] = obj->GetID();
                     e["type"] = (int)obj->GetType();
                     e["path"] = obj->obj_file;
+                    e["transform"] = transform;
                     out["objects"].append(e);
                 }
+            }
+            for (int id = 0; id < ActiveCameras::NumCameras(); ++id) {
+                Camera* camera = ActiveCameras::GetCamera(id);
+                if (!camera) continue;
+                const mat4 view = camera->GetViewMatrix(), projection = camera->GetProjMatrix();
+                bool bad = bad3(camera->GetPos());
+                for (int element = 0; element < 16; ++element)
+                    bad = bad || !std::isfinite(view.entries[element]) || !std::isfinite(projection.entries[element]);
+                if (bad) out["cameras"].append(id);
             }
             for (Object* obj : sg->movement_objects_) {
                 MovementObject* mo = (MovementObject*)obj;

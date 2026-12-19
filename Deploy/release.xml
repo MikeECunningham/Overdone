@@ -38,6 +38,7 @@
 		are included into the build. The type-based serchers and file identifiers are still useful and necessary however.
 		as they are the basis for the conversion step, used for baking data and among other things converting textures into .dds files
 	-->
+        <Item type="generic" recursive="false">weapon_categories.xml</Item>
         <Item type="generic" recursive="true">Objects/</Item>
         <Item type="generic" recursive="true">Prototypes/</Item>
         <Item type="generic" recursive="true">Prefabs/</Item>
@@ -73,6 +74,10 @@
 		We should always consider adding an additional file include pattern for images and other types
 		of files that need to be baked
 	-->
+        <Item type="generic" recursive="true">Mods/og-online-scaling</Item>
+        <Item type="generic" recursive="true">Mods/og-online-progression</Item>
+        <Item type="generic" recursive="true">Mods/og-online-deathmatch</Item>
+        <Item type="generic" recursive="true">Mods/og-online-survival</Item>
         <Item type="generic" recursive="true">Mods/wolfire_arena</Item>
         <Item type="generic" recursive="true">Mods/wolfire_overgrowth_core</Item>
         <Item type="generic" recursive="true">Mods/wolfire_sandbox_levels</Item>

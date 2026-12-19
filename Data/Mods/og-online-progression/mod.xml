@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Mod>
+    <Id>og-online-progression</Id>
+    <Name>Friendly Progression</Name>
+    <Author>Overgrowth Online</Author>
+    <Description>Spend XP between campaign levels, Arena matches or Survival batteries. Shared stat purchases improve each eligible teammate by one rank and cost the sum of their individual prices. Fighters recover between stages by default. With shop healing enabled, injured fighters can buy recovery instead. Its price depends on the severity of their injuries. The maximum rises with completed levels, rounds or waves. The host can also enable free upgrades, including recovery, at checkpoints, Arena round ends and Survival battery clears. In shared mode, humans and companion bots each contribute their Luck toward a single choice for the host. Each roll starts with one option. Luck adds another option at ranks 3, 9 and 18, and improves the chance of drawing expensive upgrades. Race unlocks belong to each fighter. Unlock Mouse, Rabbit, Cat and Dog on that fighter to unlock Wolf. The host can give individual players committed XP on defeat and let local leaders choose that handicap for their own players. Saves keep handicaps, balances, equipment, Luck and pending choices with their lobby slots. Optional profile progression awards one token for every ten campaign levels cleared, ten Arena matches won or ten Survival batteries survived. Spend tokens on cosmetic or gameplay unlocks from Profiles or a lobby player entry. Gameplay unlocks contributed by the lobby are shared from map start.</Description>
+    <Category>Gameplay</Category>
+    <Thumbnail>Data/Images/og-online-progression.jpg</Thumbnail>
+    <Version>1.19.0</Version>
+    <SupportedVersion>0.41.36</SupportedVersion>
+    <EnabledByDefault>true</EnabledByDefault>
+    <SupportsOnline>true</SupportsOnline>
+    <NeedsRestart>false</NeedsRestart>
+    <ModSettings>
+        <Setting key="meta_progression" label="Cosmetic progression" type="checkbox" default="0"/>
+        <Setting key="upgrade_progression" label="Non-cosmetic progression" type="checkbox" default="0"/>
+    </ModSettings>
+    <ProfileLayers>
+        <SubProfile id="collection" active_when="meta_progression"/>
+        <SubProfile id="upgrades"/>
+    </ProfileLayers>
+    <Session feature="progression" network_version="25" save_version="11">
+        <Rule key="stat_base" value="16"/>
+        <Rule key="stat_linear" value="5"/>
+        <Rule key="stat_quadratic" value="2"/>
+        <Rule key="restore_base" value="20"/>
+        <Rule key="restore_per_round" value="5"/>
+        <Rule key="bounty_rabbit" value="16"/>
+        <Rule key="bounty_wolf" value="48"/>
+        <Rule key="bounty_dog" value="24"/>
+        <Rule key="bounty_large_dog" value="34"/>
+        <Rule key="bounty_rat" value="10"/>
+        <Rule key="bounty_cat" value="24"/>
+        <Rule key="damage_loss_factor" value="0.4"/>
+        <Rule key="death_loss_factor" value="1"/>
+        <Rule key="checkpoint_xp" value="25"/>
+        <Rule key="round_win_xp" value="25"/>
+        <Rule key="match_win_xp" value="100"/>
+        <Rule key="weapon_dagger" value="400"/>
+        <Rule key="weapon_stick" value="800"/>
+        <Rule key="weapon_tool" value="1000"/>
+        <Rule key="weapon_staff" value="1900"/>
+        <Rule key="weapon_machete" value="1300"/>
+        <Rule key="weapon_hammer" value="2000"/>
+        <Rule key="weapon_sword" value="2300"/>
+        <Rule key="weapon_spear" value="3000"/>
+        <Rule key="weapon_broadsword" value="2300"/>
+        <Rule key="ai_hardcore" value="1800"/>
+        <Rule key="ai_expert" value="3400"/>
+        <Rule key="ai_nightmare" value="8600"/>
+        <Rule key="recruit_base" value="2400"/>
+        <Rule key="recruit_growth" value="2.25"/>
+        <LobbySetting key="progression" label="Progression" description="Configure XP, the shop and free upgrades for this mode." default="0" modes="campaign,arena,survival">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_shop" label="XP shop" description="Spend earned XP on upgrades after each completed campaign level, Arena match or Survival battery." default="1" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_shop_heal" label="Shop healing" description="Offer recovery for purchase. When off, fighters recover at level, match and battery transitions." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_free_buffs" label="Free upgrade choice" description="Roll for a free choice at campaign checkpoints, Arena round ends and Survival battery clears. With shared upgrades, humans and companion bots combine their chances and the host picks once. Start with one option. Luck ranks 3, 9 and 18 add another option each and improve the odds of expensive upgrades." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_shared" label="Upgrades" description="Shop individually or let the host manage all slots in one full-screen shop. Shared purchases use the selected team’s XP." default="1" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Independent</Choice>
+            <Choice>Shared by team</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_damage" label="Gain XP for damage dealt" description="Earn XP in proportion to the damage you deal to opponents." default="1" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_kill" label="Gain XP for kills" description="Earn an opponent's bounty when your team defeats them." default="1" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_loss_damage" label="Lose pooled XP on damage" description="Taking damage reduces your unbanked XP, down to zero. With this enabled, combat XP banks when an Arena round or Survival wave ends." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_loss_death" label="Lose XP on defeat" description="Defeat spends pooled XP first. Any unpaid cost comes from committed XP. With this enabled, combat XP banks when an Arena round or Survival wave ends." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_local_handicaps" label="Local leaders may set XP handicaps" description="Let each computer's local leader choose which of its players earn committed XP when defeated. The host can always choose for any human slot." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_checkpoint" label="Gain XP at checkpoints" description="Earn bonus XP for reaching a new campaign checkpoint." default="0" modes="campaign" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_round" label="Gain XP for round wins" description="Earn bonus XP for winning an Arena round, or clearing a Survival wave." default="1" modes="arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_match" label="Gain XP for match wins" description="Earn bonus XP for winning an Arena match, or clearing a Survival battery." default="1" modes="arena,survival" depends_on="progression">
+            <Choice>Off</Choice>
+            <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_timer" label="Multiplayer upgrade timer" description="Set how long the multiplayer shop waits for players to finish shopping." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Infinite</Choice>
+            <Choice>10 seconds</Choice>
+            <Choice>15 seconds</Choice>
+            <Choice>30 seconds</Choice>
+            <Choice>60 seconds</Choice>
+            <Choice>120 seconds</Choice>
+            <Choice modes="survival">0 seconds</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_shop_death" label="Open shop on defeat" description="Open an upgrade intermission when a fighter dies." modes="deathmatch,ctf" default="0" depends_on="progression_shop">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_shop_round" label="Open shop between rounds" description="Visit the shop before the next competitive round." modes="deathmatch,ctf" default="1" depends_on="progression_shop">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_buff_death" label="Roll free upgrades on defeat" description="Roll the defeated fighter’s chance for a free upgrade." modes="deathmatch,ctf" default="0" depends_on="progression_free_buffs">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_buff_round" label="Roll free upgrades between rounds" description="Roll for free upgrades before the next competitive round." modes="deathmatch,ctf" default="1" depends_on="progression_free_buffs">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+    </Session>
+</Mod>

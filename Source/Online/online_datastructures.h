@@ -42,7 +42,9 @@ using std::array;
 typedef uint32_t OnlineMessageID;
 typedef uint16_t OnlineMessageType;
 typedef uint8_t PeerID;
-typedef uint8_t PlayerID;
+// A transport peer may own several local players. Logical IDs must not wrap
+// into the peer namespace when a client adds its fifth (or 256th) player.
+typedef uint32_t PlayerID;
 typedef int32_t CommonObjectID;
 
 class OnlineMessageRef {
@@ -73,6 +75,13 @@ enum class MultiplayerMode : uint8_t {
 };
 
 struct PlayerState {
+    PlayerID player_id = 0;
+    PeerID peer_id = 255;  // machine that simulates this player; host is 255
+    uint32_t local_index = 0;
+    int team = 1;
+    int screen = 1;  // one-based screen in that peer's local context
+    bool connected = true;
+    bool is_bot = false;  // roster AI; no local input, screen or peer admission
     std::string playername = "UNKNOWN";
     ObjectID object_id = 1;
     uint16_t ping = 0;
@@ -80,6 +89,27 @@ struct PlayerState {
 
     // Invalid on clients
     int32_t camera_id = -1;  // Virtual camera id, used for character logic, some data may be syned to/from this camera from the client.
+};
+
+// A slot owns a persistent unit; transport/input ownership is kept separately
+// in PlayerState only while a human or bot occupies it.
+enum class BotAIStyle { Lobby, Mode, PvE, PvP };
+enum class BotDifficulty { Lobby, Mode, Casual, Hardcore, Expert };
+
+struct LobbySlot {
+    PlayerID id = 0;
+    uint32_t order = 0;
+    std::string uid;
+    std::string name;
+    int team = 1;
+    bool team_reserved = false;
+    int next_team = 0;
+    // Only the requested team is durable. A different body starts a new life.
+    ObjectID switching_body = static_cast<ObjectID>(-1);
+    bool observed_down = false;
+    bool is_bot = true;
+    BotAIStyle bot_ai = BotAIStyle::Lobby;
+    BotDifficulty bot_difficulty = BotDifficulty::Lobby;
 };
 
 struct MorphTargetStateStorage {

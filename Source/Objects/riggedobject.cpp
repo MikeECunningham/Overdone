@@ -44,6 +44,7 @@
 #include <Internal/collisiondetection.h>
 
 #include <Objects/group.h>
+#include <Objects/attachment_pose.h>
 #include <Objects/movementobject.h>
 #include <Objects/itemobject.h>
 #include <Objects/envobject.h>
@@ -87,6 +88,7 @@
 #include <Main/scenegraph.h>
 
 #include <Online/online.h>
+#include <Online/pvp_rules.h>
 #include <Online/online_datastructures.h>
 
 #include <Compat/fileio.h>
@@ -843,6 +845,15 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
 
         shaders->SetUniformMat4("mvp", proj_view_matrix);
         shaders->SetUniformMat4("projection_view_mat", proj_view_matrix);
+        // Draw-time overrides leave the saved outfit and its palette intact.
+        vec4 appearance(0.f);
+        if (char_id >= 0 && PvPRules::Active()) {
+            const int color = PvPRules::Trait(char_id, "color");
+            const int camo = PvPRules::Trait(char_id, "camo");
+            appearance = vec4(color > 0 ? Online::LobbyTeamColor(color) : vec3(0.f),
+                              camo == 2 ? .78f : camo == 1 ? .32f : 0.f);
+        }
+        shaders->SetUniformVec4("pvp_appearance", appearance);
         // A character shown from another machine's stream: its pose in every pass (the
         // depth and shadow passes come before Draw's ClientBeforeDraw, and skinning per
         // pass, they'd show PreDrawFrame's own pose: black patches where they disagree)
@@ -1339,6 +1350,7 @@ void UpdateAttachedItemRagdoll(AttachedItem& stuck_item, const Skeleton& skeleto
         // type = _at_sheathe;
     }
     int bone_id = stuck_item.bone_id;
+    if (unsigned(bone_id) >= skeleton.physics_bones.size() || !skeleton.physics_bones[bone_id].bullet_object) return;
     mat4 bone_mat = skeleton.physics_bones[bone_id].bullet_object->GetTransform();
     mat4 the_weap_mat = bone_mat * weapon_offset.find(item->GetID())->second;
     mat4 temp_weap_mat = the_weap_mat;
@@ -1701,9 +1713,25 @@ void ApplyNewEdgeCollapseToModel(const Model& base_model,
 }
 }  // namespace
 
-void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph* scenegraph_ptr, OGPalette& palette) {
-    // CharacterRef char_ref = Characters::Instance()->ReturnRef(character_path);
-    CharacterRef char_ref = Engine::Instance()->GetAssetManager()->LoadSync<Character>(character_path);
+void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph* scenegraph_ptr, OGPalette& palette, const std::string& outfit) {
+    auto* assets = Engine::Instance()->GetAssetManager();
+    CharacterRef body = assets->LoadSync<Character>(character_path);
+    CharacterRef char_ref = body;
+    SkeletonAssetRef physics_rig;
+    if (!outfit.empty() && outfit != character_path) {
+        CharacterRef look = assets->LoadSync<Character>(outfit);
+        if (look.valid() && look->GetTag("species") == body->GetTag("species")) {
+            auto visual_rig = assets->LoadSync<SkeletonAsset>(look->GetSkeletonPath());
+            physics_rig = assets->LoadSync<SkeletonAsset>(body->GetSkeletonPath());
+            if (visual_rig.valid() && physics_rig.valid()) {
+                const auto& anatomy = physics_rig->GetData().bone_parents;
+                const auto& binding = visual_rig->GetData().bone_parents;
+                const auto shared = std::min(anatomy.size(), binding.size());
+                if (shared && std::equal(binding.begin(), binding.begin() + shared, anatomy.begin()))
+                    char_ref = look;
+            }
+        }
+    }
     scenegraph_ = scenegraph_ptr;
 
     // ofc = ObjectFiles::Instance()->ReturnRef(char_ref->GetObjPath());
@@ -1747,13 +1775,16 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
 
     model_id[0] = Models::Instance()->CopyModel(the_model_id);
     Model* model = &Models::Instance()->GetModel(model_id[0]);
-    floor_height = model->min_coords[1];
+    ObjectFileRef physics_object = char_ref->path_ == body->path_ ? ofc : assets->LoadSync<ObjectFile>(body->GetObjPath());
+    const int physics_model = physics_object->model_name == ofc->model_name ? the_model_id :
+                              mi->loadModel(physics_object->model_name, _MDL_CENTER);
+    floor_height = mi->GetModel(physics_model).min_coords[1];
 
     SetTranslation(pos);
 
     skeleton_.SetBulletWorld(scenegraph_->bullet_world_);
 
-    const std::string& skeleton_path = char_ref->GetSkeletonPath();
+    const std::string& skeleton_path = body->GetSkeletonPath();
 
     // Overgrowth Online: streamed poses name their skeleton (FNV-1a of its
     // file), so another machine never shows one body's pose on another
@@ -1766,7 +1797,7 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
     }
 
     FZXAssetRef fzx_ref;
-    std::string fzx_path = ofc->model_name.substr(0, ofc->model_name.size() - 3) + "fzx";
+    std::string fzx_path = physics_object->model_name.substr(0, physics_object->model_name.size() - 3) + "fzx";
     if (FileExists(fzx_path.c_str(), kDataPaths | kModPaths)) {
         // fzx_ref = FZXAssets::Instance()->ReturnRef(fzx_path);
         fzx_ref = Engine::Instance()->GetAssetManager()->LoadSync<FZXAsset>(fzx_path);
@@ -1778,7 +1809,7 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
     model->morph_transform_vec.resize(num_verts);
 
     // SkeletonAssetRef skeleton_asset_ref = SkeletonAssets::Instance()->ReturnRef(skeleton_path);
-    SkeletonAssetRef skeleton_asset_ref = Engine::Instance()->GetAssetManager()->LoadSync<SkeletonAsset>(skeleton_path);
+    SkeletonAssetRef skeleton_asset_ref = assets->LoadSync<SkeletonAsset>(char_ref->GetSkeletonPath());
     const SkeletonFileData& data = skeleton_asset_ref->GetData();
     model->bone_weights = data.model_bone_weights;
     model->bone_ids = data.model_bone_ids;
@@ -1834,7 +1865,7 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
         mt.script_weight = 1.0f;
         morph_targets.push_back(mt);
     }
-    if (!LoadSimplificationCache(char_ref->path_)) {
+    if (!LoadSimplificationCache(char_ref->path_, skeleton_asset_ref->checksum())) {
         const Model& base_model = Models::Instance()->GetModel(model_id[0]);
         WOLFIRE_SIMPLIFY::SimplifyModelInput smi;
         // Prepare model to pass to simplify algorithm
@@ -2004,12 +2035,25 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
                     morph_target.CalcVertsModified(model_id[lod_index], lod_index);
                 }
             }
-            SaveSimplificationCache(char_ref->path_);
+            SaveSimplificationCache(char_ref->path_, skeleton_asset_ref->checksum());
         } else {
             LOGI << "Simplification failed!" << std::endl;
         }
     }
 
+    // Some outfits add cosmetic tail bones. Bind those vertices to the closest
+    // ancestor on the gameplay skeleton, after loading the outfit's LOD cache.
+    const auto body_bones = physics_rig.valid() ? physics_rig->GetData().bone_parents.size() : data.bone_parents.size();
+    if (char_ref->path_ != body->path_ && data.bone_parents.size() > body_bones) {
+        for (int id : model_id) if (id >= 0) {
+            for (auto& indices : mi->GetModel(id).bone_ids) for (int k = 0; k < 4; ++k) {
+                int bone = static_cast<int>(indices[k]);
+                while (bone >= static_cast<int>(body_bones) && bone < static_cast<int>(data.bone_parents.size()))
+                    bone = data.bone_parents[bone];
+                indices[k] = static_cast<float>(std::max(0, bone));
+            }
+        }
+    }
     Model* attach_model = &Models::Instance()->GetModel(model_id[0]);
     blood_surface.AttachToModel(attach_model);
     blood_surface.sleep_time = game_timer.game_time;
@@ -2033,7 +2077,7 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
     fur_tex = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>("Data/Textures/fur_fin.tga");
     Textures::Instance()->setWrap(GL_REPEAT, GL_REPEAT);
 
-    skeleton_.AlternateHull(ofc->model_name, Models::Instance()->GetModel(model_id[0]).old_center, model_char_scale);
+    skeleton_.AlternateHull(physics_object->model_name, mi->GetModel(physics_model).old_center, model_char_scale);
     display_bone_matrices.resize(skeleton_.physics_bones.size());
     display_bone_transforms.resize(skeleton_.physics_bones.size());
     animation_frame_bone_matrices.resize(skeleton_.physics_bones.size());
@@ -2084,6 +2128,7 @@ void RiggedObject::InvalidatedItem(ItemObjectScriptReader* invalidated) {
 
 mat4 LoadAttachPose(const std::string& anim_path, const std::string& ik_attach, const Skeleton& skeleton, int* bone_id_ptr, bool mirror, bool blade_orient, int chain_depth) {
     int& bone_id = *bone_id_ptr;
+    bone_id = -1;
     // AnimationRef anim_ref = Animations::Instance()->ReturnRef(anim_path);
     AnimationRef anim_ref = Engine::Instance()->GetAssetManager()->LoadSync<Animation>(anim_path);
     if (anim_ref.valid()) {
@@ -2092,6 +2137,7 @@ mat4 LoadAttachPose(const std::string& anim_path, const std::string& ik_attach, 
         AnimInput anim_input(blend_map, NULL);
         anim_ref->GetMatrices(0.0f, anim_output, anim_input);
 
+        if (anim_output.weapon_matrices.empty()) return mat4(1.0f);
         BoneTransform weapon_bt = anim_output.weapon_matrices[0];
         weapon_bt.origin += anim_output.center_offset;
 
@@ -2103,6 +2149,10 @@ mat4 LoadAttachPose(const std::string& anim_path, const std::string& ik_attach, 
             bone_id = skeleton.skeleton_asset_ref->GetData().symmetry[bone_id];
             anim_input.mirrored = mirror;
             anim_ref->GetMatrices(0.0f, anim_output, anim_input);
+        }
+        if (unsigned(bone_id) >= anim_output.matrices.size()) {
+            bone_id = -1;
+            return mat4(1.0f);
         }
         BoneTransform hand_bt = anim_output.matrices[bone_id];
         hand_bt.origin += anim_output.center_offset;
@@ -2165,7 +2215,7 @@ void RiggedObject::SetWeaponOffset(AttachedItem& stuck_item, AttachmentType type
     mat4& wo = weapon_offset[item->GetID()];
     mat4& wor = weapon_offset_retarget[item->GetID()];
 
-    int bone_id;
+    int bone_id = -1;
     const ItemRef& ir = item.GetAttached()->item_ref();
     std::string ir_attachanimpath = ir->GetAttachAnimPath(type);
     if (ir_attachanimpath.empty() == false) {
@@ -3370,6 +3420,7 @@ void RiggedObject::MPCutPlane(const vec3& normal, const vec3& pos, const vec3& d
 void UpdateAttachedItem(AttachedItem& attached_item, const Skeleton& skeleton, float char_scale, const std::map<int, mat4> weapon_offset, const WeapAnimInfoMap& weap_anim_info_map, const std::map<int, mat4>& weapon_offset_retarget) {
     ItemObjectScriptReader& item = attached_item.item;
     int bone = attached_item.bone_id;
+    if (unsigned(bone) >= skeleton.physics_bones.size() || !skeleton.physics_bones[bone].bullet_object) return;
     mat4 bone_mat = skeleton.physics_bones[bone].bullet_object->GetTransform();
     mat4 weap_mat = weapon_offset.find(item->GetID())->second;
     weap_mat.SetTranslationPart(weap_mat.GetTranslationPart() * char_scale);
@@ -3401,6 +3452,7 @@ void UpdateAttachedItem(AttachedItem& attached_item, const Skeleton& skeleton, f
 
 void UpdateStuckItem(AttachedItem& stuck_item, const Skeleton& skeleton, bool animated) {
     int bone = stuck_item.bone_id;
+    if (unsigned(bone) >= skeleton.physics_bones.size() || !skeleton.physics_bones[bone].bullet_object) return;
     mat4 bone_mat = skeleton.physics_bones[bone].bullet_object->GetTransform();
     mat4 the_weap_mat = bone_mat * stuck_item.rel_mat;
     const mat4& temp_weap_mat = the_weap_mat;
@@ -4060,7 +4112,9 @@ AnimationClient& RiggedObject::GetAnimClient() {
 
 static const int simp_cache_vers = 11;
 
-void RiggedObject::SaveSimplificationCache(const std::string& path) {
+const std::string& RiggedObject::AppearanceObjectPath() const { return ofc->path_; }
+
+void RiggedObject::SaveSimplificationCache(const std::string& path, unsigned short rig_checksum) {
     FILE* file;
     Path found_path = FindFilePath(path.c_str(), kAnyPath, false);
     if (found_path.isValid())
@@ -4069,7 +4123,8 @@ void RiggedObject::SaveSimplificationCache(const std::string& path) {
         LOGW << "Couldn't find path to \"" << path << "\" when saving simplification cache. This might result in a mod writing to the wrong directory" << std::endl;
         file = my_fopen((GetWritePath(CoreGameModID).c_str() + path + ".lod_cache").c_str(), "wb");
     }
-    unsigned short checksum = skeleton_.skeleton_asset_ref->checksum() +
+    if (!file) return;
+    unsigned short checksum = rig_checksum +
                               Models::Instance()->GetModel(model_id[0]).checksum;
     for (auto& morph_target : morph_targets) {
         checksum += morph_target.checksum;
@@ -4131,7 +4186,7 @@ void RiggedObject::SaveSimplificationCache(const std::string& path) {
     fclose(file);
 }
 
-bool RiggedObject::LoadSimplificationCache(const std::string& path) {
+bool RiggedObject::LoadSimplificationCache(const std::string& path, unsigned short rig_checksum) {
     char lod_cache_path[kPathSize];
     if (FindFilePath((path + ".lod_cache").c_str(), lod_cache_path, kPathSize, kAnyPath, false) == -1) {
         return false;
@@ -4141,18 +4196,15 @@ bool RiggedObject::LoadSimplificationCache(const std::string& path) {
         return false;
     }
     int vers;
-    fread(&vers, sizeof(int), 1, file);
-    if (vers != simp_cache_vers) {
-        return false;
-    }
-    unsigned short checksum = skeleton_.skeleton_asset_ref->checksum() +
+    std::unique_ptr<FILE, decltype(&fclose)> input(file, &fclose);
+    if (fread(&vers, sizeof(int), 1, file) != 1 || vers != simp_cache_vers) return false;
+    unsigned short checksum = rig_checksum +
                               Models::Instance()->GetModel(model_id[0]).checksum;
     for (auto& morph_target : morph_targets) {
         checksum += morph_target.checksum;
     }
     unsigned short file_checksum;
-    fread(&file_checksum, sizeof(unsigned short), 1, file);
-    if (file_checksum != checksum) {
+    if (fread(&file_checksum, sizeof(unsigned short), 1, file) != 1 || file_checksum != checksum) {
         return false;
     }
     for (unsigned i = 1; i < 4; ++i) {
@@ -4229,7 +4281,6 @@ bool RiggedObject::LoadSimplificationCache(const std::string& path) {
             }
         }
     }
-    fclose(file);
     return true;
 }
 
@@ -4817,6 +4868,7 @@ void RiggedObject::SetPrimaryWeaponID(int id) {
 void DrawAvailableAttachmentSlot(const ItemRef& item_ref, AttachmentType type, const Skeleton& skeleton, bool mirrored, std::list<AttachmentSlot>* list) {
     int bone_id;
     mat4 rel_mat = LoadAttachPose(item_ref->GetAttachAnimPath(type), item_ref->GetIKAttach(type), skeleton, &bone_id, mirrored, true, 0);
+    if (unsigned(bone_id) >= skeleton.physics_bones.size() || !skeleton.physics_bones[bone_id].bullet_object) return;
     mat4 bone_mat = skeleton.physics_bones[bone_id].bullet_object->GetTransform();
     mat4 world_mat = bone_mat * rel_mat;
 
@@ -4830,6 +4882,7 @@ void DrawAvailableAttachmentSlot(const ItemRef& item_ref, AttachmentType type, c
 void DrawAvailableAttachment(const AttachmentRef attachment_ref, const Skeleton& skeleton, bool mirrored, AttachmentSlotList* list) {
     int bone_id;
     mat4 rel_mat = LoadAttachPose(attachment_ref->anim, attachment_ref->ik_chain_label, skeleton, &bone_id, mirrored, false, attachment_ref->ik_chain_bone);
+    if (unsigned(bone_id) >= skeleton.physics_bones.size() || !skeleton.physics_bones[bone_id].bullet_object) return;
     mat4 bone_mat = skeleton.physics_bones[bone_id].bullet_object->GetTransform();
     mat4 world_mat = bone_mat * rel_mat;
 
@@ -4874,6 +4927,8 @@ void RiggedObject::AttachItemToSlot(ItemObject* item_object, AttachmentType type
     ItemObjectScriptReader& item = stuck_item.item;
     item.char_id = char_id;
     item.holding = true;
+    item.attachment_type = type;
+    item.attachment_mirror = mirrored;
     if (attachment_ref) {
         item.attachment_ref = *attachment_ref;
     }

@@ -1,0 +1,31 @@
+<Mod>
+    <Id>og-online-deathmatch</Id>
+    <Name>Competitive modes</Name>
+    <Author>Overgrowth Online</Author>
+    <Description>Deathmatch, Heavenly Blade, King of the Hill, Big Bad Wolf, Infection, VIP, Territories and Assault.</Description>
+    <Thumbnail>Data/Images/deathmatch.jpg</Thumbnail>
+    <Category>Gameplay</Category><Version>1.0</Version><SupportedVersion>0.41.36</SupportedVersion>
+    <EnabledByDefault>true</EnabledByDefault><SupportsOnline>true</SupportsOnline><NeedsRestart>false</NeedsRestart>
+    <Item category="PvP" title="Objective zone" path="Data/Objects/pvp/zone.xml" thumbnail="Data/Images/deathmatch.jpg"/>
+    <Item category="PvP" title="Powerup" path="Data/Objects/pvp/powerup.xml" thumbnail="Data/Images/deathmatch.jpg"/>
+    <Session feature="deathmatch" network_version="4" save_version="1">
+        <LobbySetting key="og-online-deathmatch.limit" label="Kills to win a round" modes="deathmatch" default="2">
+            <Choice>5</Choice><Choice>10</Choice><Choice>25</Choice><Choice>50</Choice><Choice>100</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-deathmatch.lives" label="Death budget" modes="deathmatch" default="0">
+            <Choice>Unlimited</Choice><Choice>1</Choice><Choice>2</Choice><Choice>3</Choice><Choice>5</Choice><Choice>10</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-deathmatch.rounds" label="Rounds per match" modes="deathmatch" default="0">
+            <Choice>1</Choice><Choice>3</Choice><Choice>5</Choice><Choice>7</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-deathmatch.ffa" label="Free for all" default="0" modes="deathmatch">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-deathmatch.convert" modes="infection" placement="team" label="Can convert" default="0">
+            <Choice>Inherit</Choice><Choice>No</Choice><Choice>Yes</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-deathmatch.convertible" modes="infection" placement="team" label="Can be converted" default="0">
+            <Choice>Inherit</Choice><Choice>No</Choice><Choice>Yes</Choice>
+        </LobbySetting>
+    </Session>
+</Mod>

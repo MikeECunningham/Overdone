@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="640" height="360" viewBox="0 0 640 360">
+ <defs>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#0f2028"/><stop offset="1" stop-color="#355356"/></linearGradient>
+  <path id="blade" d="M-8 44V-63L0-85 8-63V44H32L25 53H5V82H10V91H-10V82H-5V53H-25L-32 44Z"/>
+ </defs>
+ <path fill="url(#sky)" d="M0 0h640v360H0z"/>
+ <circle cx="320" cy="133" r="91" fill="#fecc73"/>
+ <path fill="#1b3339" d="M0 133l94 54 43-25 90 62 47-31 62 29 108-62 34 21 94-75 68 29v225H0z"/>
+ <path fill="#0d1f26" d="M0 180l120 46 48-22 83 40 161-14 73-51 45 18 110-60v223H0z"/>
+ <g fill="#11272d">
+  <use xlink:href="#blade" transform="translate(320 133) rotate(44)"/>
+  <use xlink:href="#blade" transform="translate(320 133) rotate(-44)"/>
+ </g>
+ <text x="320" y="298" font-family="DejaVu Sans" font-weight="bold" letter-spacing="7" text-anchor="middle" font-size="52" fill="#fff5db">OVERHAUL</text>
+</svg>

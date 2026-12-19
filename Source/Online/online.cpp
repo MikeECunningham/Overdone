@@ -21,9 +21,17 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Online/match_score.h>
+#include <Online/player_sight.h>
+#include <Online/pvp_rules.h>
+#include <Online/local_profiles.h>
+#include <Online/host_directory.h>
 #include <thread>
 #include <chrono>
 #include "online.h"
+#include <Online/friendly_progression.h>
+#include <Online/session_saves.h>
+#include <Online/session_mods.h>
 #include <Scripting/angelscript/ascontext.h>
 #include <algorithm>
 
@@ -51,6 +59,9 @@
 #include <Online/online_file_transfer_handler.h>
 #include <Online/online_utility.h>
 #include <Online/package_header.h>
+#include <Online/network_scheduling.h>
+#include <Online/bot_follow_assignments.h>
+#include <unordered_set>
 
 #include <Compat/compat.h>
 #include <Compat/time.h>
@@ -60,6 +71,8 @@
 #include <Compat/fileio.h>
 #include <XML/level_loader.h>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <iterator>
 #include <cctype>
 #include <Objects/reflectioncaptureobject.h>
@@ -71,6 +84,7 @@
 #include <Internal/modloading.h>
 #include <Game/scriptablecampaign.h>
 #include <Physics/bulletworld.h>
+#include <BulletCollision/NarrowPhaseCollision/btRaycastCallback.h>
 
 std::string g_launch_lobby;  // (online.h)
 #include <Logging/logdata.h>
@@ -136,17 +150,26 @@ void Online::GetConnectionStatus(const Peer& peer, ConnectionStatus* status) con
 }
 
 void Online::RegisterHostObjectID(CommonObjectID hostid, ObjectID clientid) {
+    // Local object numbers can be recycled independently on each machine.
+    const auto old_local = to_object_id.find(hostid);
+    if (old_local != to_object_id.end()) to_common_id.erase(old_local->second);
+    const auto old_host = to_common_id.find(clientid);
+    if (old_host != to_common_id.end()) to_object_id.erase(old_host->second);
     to_object_id[hostid] = clientid;
     to_common_id[clientid] = hostid;
 }
 
 void Online::DeRegisterHostClientIDTranslation(ObjectID clientid) {
-    // check if we need to remove a translation
-    auto translation = GetOriginalID(clientid);
-
-    if (translation) {
-        to_object_id.erase(translation);
-        to_common_id.erase(clientid);
+    PlayerSight::Forget(clientid);
+    PvPRules::Forget(clientid);
+    // A removed party actor must not leave a cinematic hold behind if a new
+    // character later receives the same local object ID on this replica.
+    coop_cutscene_players.erase(clientid);
+    coop_hidden.erase(std::remove(coop_hidden.begin(), coop_hidden.end(), clientid), coop_hidden.end());
+    const auto translation = to_common_id.find(clientid);
+    if (translation != to_common_id.end()) {
+        to_object_id.erase(translation->second);
+        to_common_id.erase(translation);
     }
 }
 
@@ -169,15 +192,58 @@ CommonObjectID Online::GetOriginalID(ObjectID clientid) const {
 }
 
 void Online::ClearIDTranslations() {
+    PlayerSight::Reset();
+    PvPRules::Reset();
     to_object_id.clear();
     to_common_id.clear();
+    // This hook runs after scene disposal on hosts and clients, including
+    // same-map retries. Object IDs can be reused by the next scene; saved
+    // cutscene physics and ownership must never follow those numeric IDs.
+    ResetCampaignDifficulty(true);
+    progression_equipment.reset();
+    ChallengeSceneChanged();
+    FriendlyProgression::NewWorld();
+    ResetCampaignFactions();
+    coop_cutscene_players.clear();
+    coop_hidden.clear();
+    coop_cutscene = false;
+    coop_regroup_pending = coop_regroup_ready = false;
+    coop_regroup_anchor = -1; coop_regroup_waiting.clear(); coop_regroup_next_ms = 0.0;
+    coop_restart_avatar = -1;
+    campaign_main_avatar_id_ = static_cast<ObjectID>(-1);
+    held_hits.clear(); pending_revives.clear(); pending_avatar_characters.clear();
+    pending_unsticks.clear(); pending_drop_orders.clear(); pending_item_launches.clear();
+    owner_overrides.clear(); handed_back_ms.clear();
+    stream_latest.clear(); stream_sent.clear(); stream_owned.clear(); stream_next_capture_ms = 0.0;
+    item_stream_sent.clear(); pending_hit_requests.clear();
+    last_safe_ground.clear(); coop_lost_since_ms = -1.0; client_player_key_states_.clear();
+    own_character_applied.clear();
+    if (online_session) {
+        online_session->player_inputs.clear();
+        online_session->free_avatars.clear(); online_session->taken_avatars.clear();
+        for (auto& player : online_session->player_states) player.second.object_id = static_cast<ObjectID>(-1);
+    }
+    // remote_cutscene_active_ is authoritative session metadata. A late
+    // joiner's snapshot may arrive before its level; retain that render/input
+    // guard until the host explicitly ends the cutscene.
 }
 
 bool Online::SendingRemovePackages() const {
-    return !loading;
+    return !loading && !lobby_waiting_;
 }
 
 void Online::RemoveObject(Object* o, ObjectID my_id) {
+    if (o->GetType() == _movement_object) {
+        PlayerSight::Forget(my_id);
+        PvPRules::Forget(my_id);
+        const CommonObjectID id = GetOriginalID(my_id);
+        stream_latest.erase(id);
+        stream_owned.erase(id);
+        for (auto it = stream_sent.begin(); it != stream_sent.end();) {
+            if (it->first.second == id) it = stream_sent.erase(it);
+            else ++it;
+        }
+    }
     if (NetworkRemoveableType(o) && SendingRemovePackages()) {
         Send<OnlineMessages::RemoveObject>(my_id, o->GetType());
     }
@@ -197,16 +263,31 @@ static bool Finite3(const vec3& v) {
     return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
 }
 
+static std::string CampaignForLevel(const Online& online, const std::string& path) {
+    // Freeplay can launch a map also listed in a campaign. Peers must use
+    // the lobby's selected rules even when both modes share the same XML.
+    if (online.LobbyMode() == "freeplay" || online.LobbyMode() == "sandbox" || online.IsSurvivalMode() || online.IsCompetitive())
+        return online.LobbyCampaign();
+    return ModLoading::Instance().WhichCampaignLevelBelongsTo(path);
+}
+
 void Online::ChangeLevel(const string& id) {
-    campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(id);
+    mode_teams_.clear();
+    campaign_id = CampaignForLevel(*this, id);
     host_started_level = false;
+    lobby_start_pending_ = true;
+    campaign_main_avatar_id_ = static_cast<ObjectID>(-1);
     level_name = id;
 
     RemoveAllAvatarIds();
     loading = true;
     held_hits.clear();
     coop_cutscene = false;  // (the new level's objects)
+    remote_cutscene_active_ = false;
     coop_hidden.clear();
+    coop_regroup_pending = coop_regroup_ready = false;
+    coop_regroup_anchor = -1; coop_regroup_waiting.clear(); coop_regroup_next_ms = 0.0;
+    coop_restart_avatar = -1;
     last_safe_ground.clear();
 
     online_session->outgoing_messages_lock.lock();
@@ -219,22 +300,28 @@ void Online::ChangeLevel(const string& id) {
     }
     online_session->outgoing_messages_lock.unlock();
 
-    // Reset every peer to a pending connection state.
-    online_session->client_connection_manager.ResetConnections();
-
     // Reset every player's possession
     online_session->connected_peers_lock.lock();
     for (auto& it : online_session->player_states) {
         it.second.object_id = -1;
     }
     online_session->connected_peers_lock.unlock();
+    client_player_key_states_.clear();
+    BroadcastLobby();
 
     // Overgrowth Online: the clients load it now, together with us (the
     // network thread sends it while we load); the handshake that follows
     // used to tell them only once we had finished
     SendLevelFile(0, level_name);  // (a level of the host's own: the file first)
     Send<OnlineMessages::PCSFileTransferMetadataMessage>(level_name, campaign_id, true);
+    // Queue the preload before the admitted peers' map-sync confirmation, so
+    // the latter acknowledges the same load instead of scheduling it twice.
+    online_session->client_connection_manager.ResetConnections();
 }
+
+// Logging takes these integral constants by reference, requiring storage.
+const size_t Online::kScriptChannelMax;
+const size_t Online::kScriptTextMax;
 
 Online::Online() : mode(MultiplayerMode::NoMultiplayer),
                    initial_ts(0),
@@ -251,6 +338,7 @@ Online::Online() : mode(MultiplayerMode::NoMultiplayer),
 }
 
 void Online::Dispose() {
+    CloseHostBrowser();
     StopMultiplayer();
 }
 
@@ -284,28 +372,57 @@ void Online::PossessAvatar(PlayerID player_id, ObjectID object_id) {
 ObjectID Online::CreateCharacter() {
     SceneGraph* scenegraph = Engine::Instance()->GetSceneGraph();
 
-    ObjectID id = scenegraph->map_editor->CreateObject(default_hot_join_characte_path);
     std::string team = "";
     vec3 position = vec3(0.0f);
+    ObjectID course_anchor = -1;
 
     // Attempt to move character close to an existing one.
     vector<ObjectID> local_avatar_ids = GetLocalAvatarIDs();
+    if (local_avatar_ids.empty() && CampaignMainAvatarID() != static_cast<ObjectID>(-1)) local_avatar_ids.push_back(CampaignMainAvatarID());
     if (local_avatar_ids.size() > 0) {
-        MovementObject* mymo = static_cast<MovementObject*>(scenegraph->GetObjectFromID(local_avatar_ids[0]));
-        team = mymo->GetScriptParams()->GetStringVal("Teams");
+        Object* anchor = scenegraph->GetObjectFromID(local_avatar_ids[0]);
+        if (!anchor || anchor->GetType() != _movement_object) return static_cast<ObjectID>(-1);
+        MovementObject* mymo = static_cast<MovementObject*>(anchor);
+        if (mymo->GetScriptParams()->HasParam("Teams")) team = mymo->GetScriptParams()->GetStringVal("Teams");
         // Overgrowth Online: near the host's character on solid ground (not in the water)
-        position = SafeSpotNear(mymo->position, mymo->GetFacing(), (int)online_session->player_states.size());
+        position = mymo->position;  // a safe fallback, never the world's origin
+        course_anchor = mymo->GetID();
+        bool placed = false;
+        for (const auto& entry : online_session->player_states) {
+            Object* object = scenegraph->GetObjectFromID(entry.second.object_id);
+            if (!object || object->GetType() != _movement_object) continue;
+            MovementObject* anchor = static_cast<MovementObject*>(object);
+            for (int candidate = 1; candidate <= 8; ++candidate) {
+                vec3 spot;
+                if (!FindSafeSpot(anchor->position, anchor->GetFacing(), candidate, &spot, anchor->GetID())) continue;
+                bool occupied = false;
+                for (Object* character : scenegraph->movement_objects_) {
+                    vec3 d = static_cast<MovementObject*>(character)->position - spot;
+                    if (std::fabs(d.y()) < 1.5f && d.x()*d.x() + d.z()*d.z() < 1.0f) { occupied = true; break; }
+                }
+                if (!occupied) { position = spot; course_anchor = anchor->GetID(); placed = true; break; }
+            }
+            if (placed) break;
+        }
     } else {
         LOGW << "Unable to find locally controlled character while creating character for new connection, using fallback parameters" << std::endl;
     }
 
-    MovementObject* mo = static_cast<MovementObject*>(scenegraph->GetObjectFromID(id));
+    const ObjectID id = scenegraph->map_editor->CreateObject(default_hot_join_characte_path);
+    Object* created = scenegraph->GetObjectFromID(id);
+    if (!created || created->GetType() != _movement_object) return static_cast<ObjectID>(-1);
+    MovementObject* mo = static_cast<MovementObject*>(created);
     mo->SetTranslation(position);
     mo->is_player = true;
     mo->created_on_the_fly = true;
+    mo->exclude_from_save = true;
+    mo->exclude_from_undo = true;
 
     // Overgrowth Online: create it everywhere first, or the clients drop its Teams update
     Send<OnlineMessages::CreateEntity>(default_hot_join_characte_path, position, id);
+    if (course_anchor >= 0 && scenegraph->level) {
+        scenegraph->level->Message("coop_course_rebase " + to_string(id) + " " + to_string(course_anchor));
+    }
 
     ScriptParams* sp = mo->GetScriptParams();
     sp->ASSetString("Teams", team);
@@ -321,6 +438,195 @@ ObjectID Online::CreateCharacter() {
     return id;
 }
 
+ObjectID Online::CreateLobbyBot(PlayerID id) {
+    if (!IsHosting() || !online_session) return static_cast<ObjectID>(-1);
+    const auto player = online_session->player_states.find(id);
+    if (player == online_session->player_states.end() || !player->second.is_bot) return static_cast<ObjectID>(-1);
+    SceneGraph* graph = Engine::Instance()->GetSceneGraph();
+    if (!graph || !graph->level) return static_cast<ObjectID>(-1);
+    const ObjectID main = CampaignMainAvatarID();
+    Object* anchor_object = graph->GetObjectFromID(main != static_cast<ObjectID>(-1) ? main : HostAvatarID());
+    if (!anchor_object || anchor_object->GetType() != _movement_object) return static_cast<ObjectID>(-1);
+    auto* anchor = static_cast<MovementObject*>(anchor_object);
+    vec3 position = anchor->position;
+    bool placed = false;
+    for (const auto& entry : online_session->player_states) {
+        Object* object = graph->GetObjectFromID(entry.second.object_id);
+        if (!object || object->GetType() != _movement_object) continue;
+        auto* beside = static_cast<MovementObject*>(object);
+        for (int candidate = 1; candidate <= 8; ++candidate) {
+            vec3 spot;
+            if (!FindSafeSpot(beside->position, beside->GetFacing(), candidate, &spot, beside->GetID())) continue;
+            bool occupied = false;
+            for (Object* character : graph->movement_objects_) {
+                const vec3 offset = static_cast<MovementObject*>(character)->position - spot;
+                if (std::fabs(offset.y()) < 1.5f && offset.x() * offset.x() + offset.z() * offset.z() < 1.0f) {
+                    occupied = true;
+                    break;
+                }
+            }
+            if (!occupied) { position = spot; placed = true; break; }
+        }
+        if (placed) break;
+    }
+
+    const std::string path = "Data/Objects/IGF_Characters/IGF_GuardActor.xml";
+    EntityDescriptionList descriptions;
+    std::string file_type;
+    Path source;
+    ActorsEditor_LoadEntitiesFromFile(path, descriptions, &file_type, &source);
+    for (auto& description : descriptions) {
+        if (GetTypeFromDesc(description) != _movement_object) continue;
+        // Set position and NPC status before physics and script initialization.
+        description.fields.erase(std::remove_if(description.fields.begin(), description.fields.end(), [](const EntityDescriptionField& field) {
+            return field.type == EDF_TRANSLATION || field.type == EDF_IS_PLAYER;
+        }), description.fields.end());
+        description.AddVec3(EDF_TRANSLATION, position);
+        description.AddBool(EDF_IS_PLAYER, false);
+        Object* object = MapEditor::AddEntityFromDesc(graph, description, false);
+        if (!object || object->GetType() != _movement_object) return static_cast<ObjectID>(-1);
+        auto* bot = static_cast<MovementObject*>(object);
+        bot->is_player = false;
+        bot->controlled = false;
+        bot->controller_id = -1;
+        // NPC eye animation reads a valid view camera, as stock NPCs do.
+        // This references the existing camera; it allocates no player view.
+        bot->camera_id = 0;
+        bot->created_on_the_fly = true;
+        bot->exclude_from_save = true;
+        bot->exclude_from_undo = true;
+        bot->SetRotation(anchor->GetRotation());
+        bot->SetName(player->second.playername);
+        bot->ChangeControlScript(graph->level->GetNPCScript(bot));
+        if (bot->ASHasVar("lobby_pvp_ai")) bot->ASSetBoolVar("lobby_pvp_ai", LobbyBotUsesPvP(id));
+        if (bot->ASHasVar("lobby_bot_difficulty")) bot->ASSetFloatVar("lobby_bot_difficulty", LobbyBotBaseDifficulty(id));
+        // The ordinary host NPC stream owns its AI, combat, ragdolls and sound.
+        Send<OnlineMessages::CreateEntity>(path, position, bot->GetID());
+        ScriptParams* params = bot->GetScriptParams();
+        if (anchor->GetScriptParams()->HasParam("Teams"))
+            params->ASSetString("Teams", anchor->GetScriptParams()->GetStringVal("Teams"));
+        params->ASSetString("Bot Name", player->second.playername);
+        params->ASAddIntCheckbox("No Save", true);
+        bot->UpdateScriptParams();
+        if (lobby_mode_ == "com-wolfire-arena" || lobby_campaign_ == "com-wolfire-arena")
+            bot->ReceiveScriptMessage("set_combat_allowed false");
+        PossessAvatar(id, bot->GetID());  // roster association only; no possession/input slot
+        ApplyAssignedTeam(bot->GetID());
+        const bool escorts = !IsCompetitive() && lobby_mode_ != "com-wolfire-arena" && lobby_campaign_ != "com-wolfire-arena";
+        if (bot->ASHasVar("lobby_escort_bot")) bot->ASSetBoolVar("lobby_escort_bot", escorts);
+        if (bot->ASHasVar("lobby_escort_player_id")) {
+            ObjectID buddy = -1;
+            if (escorts) for (const auto& member : online_session->player_states) {
+                if (member.second.is_bot || !member.second.connected) continue;
+                Object* candidate = graph->GetObjectFromID(member.second.object_id);
+                if (!candidate || candidate->GetType() != _movement_object || !candidate->enabled_) continue;
+                auto* human = static_cast<MovementObject*>(candidate);
+                if (human->ASHasVar("knocked_out") && human->ASGetIntVar("knocked_out") == 0 && bot->ASOnSameTeam(human)) {
+                    buddy = human->GetID(); break;
+                }
+            }
+            bot->ASSetIntVar("lobby_escort_player_id", buddy);
+        }
+        // Intro dialogue and paused menus can render a new bot before its
+        // first ordinary script Update selects an animation. Seed a real pose
+        // without running AI or moving it while the world is held.
+        if (bot->HasFunction("void ApplyIdle(float, bool)"))
+            bot->Execute("if(this_mo.rigged_object().anim_client().GetCurrAnim()==\"\"){ApplyIdle(5.0f,true);FixDiscontinuity();}");
+        return bot->GetID();
+    }
+    return static_cast<ObjectID>(-1);
+}
+
+void Online::AssignLobbyBots() {
+    if (!IsHosting() || !online_session || loading || lobby_waiting_ || !Engine::Instance()->IsLevelLoaded()) return;
+    SceneGraph* graph = Engine::Instance()->GetSceneGraph();
+    if (!graph || !graph->level) return;
+    bool changed = false;
+    const bool escorts = !IsCompetitive() && lobby_mode_ != "com-wolfire-arena" && lobby_campaign_ != "com-wolfire-arena";
+    for (auto& entry : online_session->player_states) {
+        if (!entry.second.is_bot) continue;
+        Object* object = graph->GetObjectFromID(entry.second.object_id);
+        if (!object || object->GetType() != _movement_object) {
+            entry.second.object_id = static_cast<ObjectID>(-1);
+            changed = CreateLobbyBot(entry.first) != static_cast<ObjectID>(-1) || changed;
+        }
+        object = graph->GetObjectFromID(entry.second.object_id);
+        if (object && object->GetType() == _movement_object) {
+            auto* bot = static_cast<MovementObject*>(object);
+            if (bot->ASHasVar("lobby_pvp_ai")) bot->ASSetBoolVar("lobby_pvp_ai", LobbyBotUsesPvP(entry.first));
+            if (bot->ASHasVar("deathmatch_roamer")) bot->ASSetBoolVar("deathmatch_roamer", IsCompetitive() && !IsCTF());
+            if (bot->ASHasVar("lobby_escort_bot")) bot->ASSetBoolVar("lobby_escort_bot", escorts);
+            if (!escorts && bot->ASHasVar("lobby_escort_player_id")) bot->ASSetIntVar("lobby_escort_player_id", -1);
+        }
+    }
+    if (changed) BroadcastLobby();
+
+    // Reuse the game's escort/navigation behavior outside Arena, whose match
+    // controller decides when AI may fight. Resume following after combat,
+    // without interrupting an attack, investigation, weapon pickup or ragdoll.
+    static double next_escort_ms = 0.0;
+    const double now = OnlineClockMs();
+    if (!host_started_level || coop_cutscene || FriendlyProgression::ShopOpen() || graph->level->DialogueCameraControl() ||
+        lobby_mode_ == "com-wolfire-arena" || lobby_campaign_ == "com-wolfire-arena" || IsCompetitive() || now < next_escort_ms) return;
+    next_escort_ms = now + 500.0;
+    // Keep logical-player assignments across combat and chapter changes. The
+    // current escort_id alone is insufficient while AI temporarily investigates
+    // or attacks, and proximity must not concentrate every bot on one couch seat.
+    static std::map<PlayerID, PlayerID> escort_assignments;
+    std::map<PlayerID, MovementObject*> humans, bots;
+    for (const auto& entry : online_session->player_states) {
+        Object* object = graph->GetObjectFromID(entry.second.object_id);
+        if (!object || object->GetType() != _movement_object) continue;
+        auto* actor = static_cast<MovementObject*>(object);
+        if (!actor->enabled_ || !actor->ASHasVar("knocked_out") || actor->ASGetIntVar("knocked_out") != 0) continue;
+        if (entry.second.is_bot) {
+            if (actor->ASHasVar("goal") && actor->ASHasVar("escort_id")) bots[entry.first] = actor;
+        } else if (entry.second.connected) {
+            humans[entry.first] = actor;
+        }
+    }
+    std::vector<BotFollowAssignments::Follower> followers;
+    for (const auto& entry : bots) {
+        BotFollowAssignments::Follower follower;
+        follower.bot = entry.first;
+        const auto previous = escort_assignments.find(entry.first);
+        if (previous != escort_assignments.end()) follower.previous = previous->second;
+        for (const auto& human : humans) {
+            if (!entry.second->ASOnSameTeam(human.second)) continue;
+            follower.candidates.push_back({human.first, distance_squared(entry.second->position, human.second->position)});
+            if (previous == escort_assignments.end() && entry.second->ASGetIntVar("escort_id") == human.second->GetID())
+                follower.previous = human.first;
+        }
+        followers.push_back(follower);
+    }
+    escort_assignments = BotFollowAssignments::Assign(followers);
+    for (const auto& entry : bots) {
+        MovementObject* bot = entry.second;
+        const auto assignment = escort_assignments.find(entry.first);
+        MovementObject* leader = assignment != escort_assignments.end() ? humans.at(assignment->second) : nullptr;
+        // The buddy survives temporary combat/investigation goals, whose
+        // ordinary escort_id may be cleared by the game's AI state machine.
+        if (bot->ASHasVar("lobby_escort_player_id"))
+            bot->ASSetIntVar("lobby_escort_player_id", leader ? leader->GetID() : -1);
+        const int previous_escort = bot->ASGetIntVar("escort_id");
+        bool previous_available = false;
+        for (const auto& human : humans)
+            previous_available = previous_available || (human.second->GetID() == previous_escort && bot->ASOnSameTeam(human.second));
+        // Do not retain a stale return-to-escort target during combat either;
+        // clearing its ID leaves the current attack/investigation goal intact.
+        if (previous_escort >= 0 && !previous_available) bot->ASSetIntVar("escort_id", -1);
+        // enemycontrol.as AIGoal: _patrol=0, _escort=4. Other AI goals keep
+        // their normal priorities; an idle ally resumes its assigned escort.
+        const int goal = bot->ASGetIntVar("goal");
+        if (leader && (goal == 0 || (goal == 4 && bot->ASGetIntVar("escort_id") != leader->GetID())))
+            bot->ReceiveScriptMessage("escort_me " + to_string(leader->GetID()));
+        else if (!leader && goal == 4)
+            // Death, disconnection and team changes must not retain an escort
+            // character that is unavailable or now belongs to an enemy.
+            bot->Execute("escort_id = -1; SetGoal(_patrol);");
+    }
+}
+
 void Online::SetNoDataInterpStepOverRide(float override) {
     no_data_interpstep_override = override;
 }
@@ -331,37 +637,61 @@ float Online::GetNoDataInterpStepOverRide() const {
 
 // Client side sending camera info to host
 void Online::SendPlayerCameraState() {
-    Camera* camera = ActiveCameras::Instance()->GetCamera(0);
-    Send<OnlineMessages::CameraTransformMessage>(camera->GetPos(), camera->GetFlatFacing(), camera->GetFacing(), camera->GetUpVector(), camera->GetXRotation(), camera->GetYRotation());
+    for (const auto& player : GetLocalPlayerStates()) {
+        Camera* camera = ActiveCameras::GetCamera(std::max(0, player.screen - 1));
+        if (camera == nullptr || player.object_id == static_cast<ObjectID>(-1)) continue;
+        Send<OnlineMessages::CameraTransformMessage>(camera->GetPos(), camera->GetFlatFacing(), camera->GetFacing(),
+            camera->GetUpVector(), camera->GetXRotation(), camera->GetYRotation(), player.player_id,
+            online_session->host_supports_compact_camera);
+    }
 }
 
 void Online::SendPlayerInputState() {
-    // Assume player one control. For split screen multiplayer we have to start dealing with multiplayer controllers here.
-    PlayerInput* player_input = Input::Instance()->GetController(0);
-
-    for (const string& binding : Input::Instance()->GetAllAvailableBindings()) {
-        // TODO Can we make it so these bindings don't even show up in available bindings?
-        if (binding == "look_left" || binding == "look_right" || binding == "look_up" || binding == "look_down") {
-            continue;
-        }
-
-        KeyState local_keystate = player_input->key_down[binding];
-        KeyState remote_keystate = client_key_down_map_state[binding];
-
-        // Ownership: our character runs here, so the host only needs what is
-        // held (its scripts may read it), not every frame a key stays down
-        bool changed = std::fabs(local_keystate.depth - remote_keystate.depth) > 0.05f ||
-                       (local_keystate.depth == 0.0f) != (remote_keystate.depth == 0.0f) ||
-                       (local_keystate.count > 0) != (remote_keystate.count > 0) ||
-                       (local_keystate.depth_count > 0) != (remote_keystate.depth_count > 0);
-        if (changed) {
-            Send<OnlineMessages::PlayerInputMessage>(local_keystate.depth, local_keystate.depth_count, local_keystate.count, online_session->binding_id_map_[binding]);
-            client_key_down_map_state[binding] = local_keystate;
+    for (const auto& player : GetLocalPlayerStates()) {
+        const int input_id = Input::Instance()->GetLocalPlayerInputID(player.local_index);
+        PlayerInput* input = Input::Instance()->GetController(input_id);
+        if (input == nullptr || player.object_id == static_cast<ObjectID>(-1)) continue;
+        const bool menu_open = Engine::Instance()->PlayerHasMenu(input_id) ||
+            ((CoopCutscene() || RemoteCutsceneActive()) && player.object_id != CampaignMainAvatarID());
+        auto& previous = client_player_key_states_[player.player_id];
+        // The handshake already supplies the actions this host can decode.
+        for (const auto& action : online_session->binding_id_map_) {
+            const string& binding = action.first;
+            if (binding == "look_left" || binding == "look_right" || binding == "look_up" || binding == "look_down") continue;
+            KeyState local;
+            const auto key = input->key_down.find(binding);
+            if (!menu_open && key != input->key_down.end()) local = key->second;
+            KeyState remote = previous[binding];
+            if (std::fabs(local.depth - remote.depth) > 0.05f || (local.depth == 0.0f) != (remote.depth == 0.0f) ||
+                (local.count > 0) != (remote.count > 0) || (local.depth_count > 0) != (remote.depth_count > 0)) {
+                Send<OnlineMessages::PlayerInputMessage>(local.depth, local.depth_count, local.count,
+                    action.second, player.player_id);
+                previous[binding] = local;
+            }
         }
     }
 }
 
 void Online::LateUpdate(SceneGraph* scenegraph) {
+    // Solo session mods can need a roster without a network connection.
+    // Keep only persistent events for an explicit later invitation.
+    if (IsLocalOnlySession() && !socket_thread.joinable()) {
+        SendMessageObjects();
+        message_handler.FreeUnreferencedMessagesOnePass();
+    }
+    if (!online_session) HostDirectory::Update(net);
+    if (IsClient()) UpdateDirectConnection();
+    UpdateLobbyHostMigration();
+    UpdateRespawnTeams(scenegraph);
+    MatchScore::Update(scenegraph);
+    if (!loading && host_started_level && IsActive()) {
+        if (IsCompetitive()) PvPRules::Update(scenegraph);
+        if (IsHosting()) {
+            PlayerSight::Update(scenegraph);
+            if (IsCompetitive()) PlayerSight::Equipment(scenegraph);
+        }
+    }
+    FriendlyProgression::Update();
     UpdateScriptApi();  // (Overgrowth Online: the script API's sends, deliveries and player events)
     UpdateEditing(scenegraph);  // (Overgrowth Online: building a level together)
 
@@ -384,7 +714,30 @@ void Online::LateUpdate(SceneGraph* scenegraph) {
             Send<OnlineMessages::Ping>(online_session->last_ping_id, OnlineClockMs());
         }
 
-        online_session->client_connection_manager.Update();
+        {
+            // GNS admission adds peers on its network thread. Keep map/state
+            // transitions serialized with those additions and queue readers.
+            lock_guard<mutex> guard(online_session->connected_peers_lock);
+            online_session->client_connection_manager.Update();
+        }
+        if (IsHosting() && lobby_start_pending_ && !lobby_waiting_ && !loading &&
+            Engine::Instance()->IsLevelLoaded() && AllClientsReady()) {
+            SessionStarted(true);
+            Engine::Instance()->waiting_for_input_ = false;
+            lobby_start_pending_ = false;
+        }
+        if (lobby_waiting_ || scenegraph == nullptr || scenegraph->level == nullptr) {
+            if (IsHosting()) {
+                HandleConnectionsToBeClosed();
+                SyncHostSessionFlags();
+                if (OnlineClockMs() - last_role_message_ms > 2000.0) {
+                    last_role_message_ms = OnlineClockMs();
+                    OpenToFriends(false);
+                    UpdateFriendPresence(nullptr);
+                }
+            }
+            return;
+        }
 
         if (OnlineClockMs() - last_link_log_ms > 10000.0) {
             last_link_log_ms = OnlineClockMs();
@@ -419,7 +772,15 @@ void Online::LateUpdate(SceneGraph* scenegraph) {
             }
         }
 
+        AssignLobbyBots();
+        if (CoopCampaign()) {
+            RefreshCampaignFactions();
+            for (const auto& player : GetPlayerStates()) if (player.object_id >= 0) ApplyAssignedTeam(player.object_id);
+        }
         CoopUpdate(scenegraph);
+        UpdateModeChallenge(scenegraph);
+        UpdateCampaignDifficulty(scenegraph);
+        ApplyProgressionEquipment(scenegraph);
         CoopSpectateUpdate(scenegraph);
         ResolveHeldHits();
 
@@ -510,6 +871,7 @@ bool Online::CheckLoadedMapAndCampaignState(const string& campagin, const string
 
 void Online::SetLevelLoaded() {
     if (IsClient()) {
+        loading = false;
         // We notify the host about having loaded, the host can only finish loading if we have.
         // From the client's perspective! The host might already be ingame, client doesn't know.
         Send<OnlineMessages::PCSLoadingCompletedMessage>();
@@ -519,13 +881,21 @@ void Online::SetLevelLoaded() {
     // Host finished loading
     if (IsHosting()) {
         loading = false;
+        SceneGraph* graph = Engine::Instance()->GetSceneGraph();
+        if (local_only_session_ && graph) level_name = graph->level_path_.GetOriginalPathStr();
         RemoveAllAvatarIds();
         AddFreeAvatarsIds();
-        ObjectID avatar = GetFreeAvatarID();
+        campaign_main_avatar_id_ = online_session->free_avatars.empty() ? static_cast<ObjectID>(-1) : online_session->free_avatars.front();
+        if (!online_session->player_states.count(campaign_main_player_id_)) campaign_main_player_id_ = LobbyPlayerIDForLocalIndex(0);
+        AssignPeerAvatars(LocalPeerID());
+        BroadcastLobby();
 
-        campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(level_name);
-        // (the empty level, Data/Levels/nothing.xml, loads as a new level: no path of its own)
-        LOG_ASSERT(!Engine::Instance()->GetSceneGraph()->level_path_.isValid() || level_name == Engine::Instance()->GetSceneGraph()->level_path_.GetOriginalPathStr());
+        campaign_id = CampaignForLevel(*this, level_name);
+        // Empty levels have no source path. Some stock campaign manifests use
+        // different capitalization from the resolved level on disk.
+        const Path& loaded_path = graph->level_path_;
+        LOG_ASSERT(!loaded_path.isValid() || level_name == loaded_path.GetOriginalPathStr() ||
+                   FindFilePath(level_name, kAnyPath, false).GetFullPathStr() == loaded_path.GetFullPathStr());
     }
 }
 
@@ -610,7 +980,20 @@ bool Online::IsAwaitingShutdown() const {
     return mode == MultiplayerMode::AwaitingShutdown;
 }
 
-void Online::StartMultiplayer(MultiplayerMode multiplayerMode) {
+void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_world) {
+    if (!adopting_world) ClearSinglePlayer();
+    CloseHostBrowser();
+    local_only_session_ = false;
+    campaign_main_player_id_ = LobbyAuthority::InvalidPlayer;
+    campaign_main_avatar_id_ = static_cast<ObjectID>(-1);
+    remote_cutscene_active_ = false;
+    lobby_migration_transport_lost_ = false;
+    client_player_key_states_.clear();
+    if (local_lobby_profiles_.empty()) {
+        LocalLobbyProfile profile; profile.name = OnlineUtility::GetPlayerName();
+        local_lobby_profiles_.push_back(profile);
+    }
+    if (multiplayerMode == MultiplayerMode::Client) lobby_waiting_ = true;
     // for(string binding : Input::Instance()->GetAllAvailableBindings()) {
     //     LOGI << binding << " " << (int)Input::Instance()->GetBindID(binding) << endl;
     // }
@@ -624,17 +1007,28 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode) {
         // TODO can we close the application here with a big error? This should be a fatal issue!
     }
 
-    if (OnlineUtility::HasActiveIncompatibleMods()) {
+    if (!SinglePlayerRun() && OnlineUtility::HasActiveIncompatibleMods()) {
         LOGE << "Online multiplayer was enabled despite using unsupported mods, this might cause issues!" << std::endl;
         LOGE << "Incompatible mods: " << OnlineUtility::GetActiveIncompatibleModsString() << std::endl;
     }
 
+    if (!adopting_world && !SessionSaves::Loading()) SessionMods::Clear();
+    FriendlyProgression::NewSession();
+    PlayerSight::Reset();
+    PvPRules::Reset();
+    LocalProfiles::ResetLobby();
+    lobby_slots_.clear();
+    lobby_ai_style_ = BotAIStyle::Mode;
+    lobby_auto_admission_ = true;
+    lobby_allow_latecomers_ = true;
+    if (!SinglePlayerRun()) lobby_honour_mode_ = false;
     online_session = new OnlineSession();
 
     host_started_level = false;
     online_session->host_session_flags[OnlineFlags::ALLOWSEDITOR] = false;
 
     mode = multiplayerMode;
+    Input::Instance()->SetUpForXPlayers(static_cast<unsigned>(LocalLobbyNames().size()), true);
 
     Engine* engine = Engine::Instance();
     SceneGraph* graph = engine->GetSceneGraph();
@@ -648,7 +1042,7 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode) {
     if (mode == MultiplayerMode::Host) {
         // assert(scenegraph);
         // TODO this might never be true due to how we handle starting multiplayer now
-        if (engine->GetSceneGraph() != nullptr) {
+        if (engine->IsLevelLoaded() && engine->GetSceneGraph() != nullptr) {
             RemoveAllAvatarIds();
             AddFreeAvatarsIds();
             host_started_level = true;
@@ -670,27 +1064,42 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode) {
             AssignBindID(binding);
         }
 
-        online_session->local_player_id = -1;
-        online_session->player_states[online_session->local_player_id] = GenerateHostPlayerState();
+        online_session->local_player_id = 255;
+        next_local_player_id_ = 256;
+        EstablishPeerPlayers(255, LocalLobbyNames());
     }
-
-    net.Initialize();
 
     engine->menu_paused = false;
     engine->CommitPause();
 
     tick_period = 30;
-    socket_thread = (thread(&Online::NetworkDataThread, this));
+    if (!SinglePlayerRun()) StartNetworkWorker();
+}
+
+void Online::StartNetworkWorker() {
+    net.Initialize();
+    socket_thread = thread(&Online::NetworkDataThread, this);
 }
 
 void Online::StartHostingMultiplayer() {
     if (!IsActive()) {
         StartMultiplayer(MultiplayerMode::Host);
         CreateListenSocketIP("");
+    } else if (IsHosting() && local_only_session_) {
+        if (!socket_thread.joinable()) StartNetworkWorker();
+        const NetListenSocketID socket = net.CreateListenSocketIP("");
+        if (socket != 0) {
+            listen_sockets.insert(socket);
+            local_only_session_ = false;
+            single_player_run_ = false;
+        }
     }
 }
 
 void Online::PerformLevelChangeCleanUp() {
+    loading = true;
+    if (online_session) for (auto& player : online_session->player_states)
+        player.second.object_id = static_cast<ObjectID>(-1);
     lock_guard<mutex> guard(online_session->state_packages_lock);
     online_session->state_packages.clear();
 }
@@ -727,15 +1136,48 @@ vector<Peer>::iterator Online::GetPeerIt(NetConnectionID conn_id) {
     return online_session->connected_peers.end();
 }
 
-void Online::QueueStopMultiplayer() {
-    if (IsActive()) {
-        mode = MultiplayerMode::AwaitingShutdown;
+void Online::QueueStopMultiplayer(bool transport_lost) {
+    lobby_migration_transport_lost_ = transport_lost;
+    // Explicit Leave/Cancel also cancels a handoff while it is temporarily
+    // between sessions. It must not be mistaken for a recoverable link loss.
+    if (!transport_lost) OnLobbySessionStopping();
+    MultiplayerMode expected = mode.load();
+    while (expected == MultiplayerMode::Host || expected == MultiplayerMode::Client) {
+        if (mode.compare_exchange_weak(expected, MultiplayerMode::AwaitingShutdown)) break;
     }
 }
 
 void Online::StopMultiplayer() {
+    ClearSinglePlayer();
+    PlayerSight::Reset();
+    PvPRules::Reset();
+    direct_lookup_.reset();
+    direct_address_.clear();
+    direct_candidates_.clear();
+    direct_alternative_ = false;
+    retry_direct_ = false;
+    SessionMods::Clear();
+    SessionSaves::LeaveLobby();
+    remote_lobby_save_slot_ = -1;
+    OnLobbySessionStopping();
+    lobby_waiting_ = false;
+    lobby_start_pending_ = false;
+    local_only_session_ = false;
+    remote_cutscene_active_ = false;
+    client_player_key_states_.clear();
     if (IsActive() || mode == MultiplayerMode::AwaitingShutdown) {
         mode = MultiplayerMode::CleanUp;
+
+        // The worker may still be finishing a callback or a receive/send pass.
+        // Stop it before closing its handles or touching script-owned objects
+        // and session queues. Cancel used to dismantle these underneath it.
+        const bool had_transport = socket_thread.joinable();
+        if (had_transport) {
+            socket_thread.join();
+        }
+        // Connection IDs may be reused by the next attempt. Delayed packets
+        // from the cancelled session must never be delivered to that attempt.
+        net_sim_queue.clear();
 
         {  // Immediately disconnect all clients
             lock_guard<mutex> guard(online_session->connected_peers_lock);
@@ -755,6 +1197,10 @@ void Online::StopMultiplayer() {
             }
         }
 
+        // Also retire direct-IP greetings that never became gameplay peers.
+        // The migration listener and handoff probes have their own lifetime.
+        if (had_transport) net.Dispose();
+
         // Clear up on the fly
         SceneGraph* graph = Engine::Instance()->GetSceneGraph();
         if (graph != nullptr) {
@@ -762,8 +1208,9 @@ void Online::StopMultiplayer() {
 
             for (auto it : objects) {
                 if (it->created_on_the_fly) {
+                    const ObjectID removed_id = it->GetID();
                     graph->map_editor->RemoveObject(it, graph, true);
-                    DeRegisterHostClientIDTranslation(it->GetID());
+                    DeRegisterHostClientIDTranslation(removed_id);
                 }
             }
         }
@@ -781,10 +1228,6 @@ void Online::StopMultiplayer() {
             Steamworks::Instance()->GetMatchmaking()->LeaveAll();  // the lobby and the "Join Game" presence
         }
 #endif
-
-        if (socket_thread.joinable()) {
-            socket_thread.join();
-        }
 
         // Make sure we get booted into the main menu, if we aren't there already.
         if (Engine::Instance()->current_engine_state_.type != EngineStateType::kEngineScriptableUIState) {
@@ -813,7 +1256,7 @@ bool Online::IsLocalAvatar(const ObjectID avatar_id) const {
     // Is this avatar controlled by a playerstate? If yes, is it us?
     for (const auto& it : online_session->player_states) {
         if (it.second.object_id == avatar_id) {
-            return it.first == online_session->local_player_id;
+            return it.second.peer_id == LocalPeerID();
         }
     }
 
@@ -891,6 +1334,7 @@ bool Online::HostOnlyMessage(OnlineMessageType type) const {
         message_handler.GetMessageType<OnlineMessages::CutLine>(),
         message_handler.GetMessageType<OnlineMessages::AngelscriptData>(),
         message_handler.GetMessageType<OnlineMessages::HostSessionFlag>(),
+        message_handler.GetMessageType<OnlineMessages::CampaignScale>(),
         message_handler.GetMessageType<OnlineMessages::TimedSlowMotion>(),
         message_handler.GetMessageType<OnlineMessages::CreateEntity>(),
         message_handler.GetMessageType<OnlineMessages::RemoveObject>(),
@@ -928,7 +1372,7 @@ PlayerID Online::GetAvatarOwner(const ObjectID avatar_id) const {
     if (online_session != nullptr) {
         for (const auto& it : online_session->player_states) {
             if (it.second.object_id == avatar_id) {
-                return it.first;
+                return it.second.peer_id;
             }
         }
     }
@@ -971,7 +1415,7 @@ int MorphStep(float v) {
 }  // namespace
 
 void Online::StreamCharacters(SceneGraph* sg) {
-    if (!host_started_level || online_session == nullptr) {
+    if (local_only_session_ || !host_started_level || online_session == nullptr) {
         stream_latest.clear();
         stream_sent.clear();
         stream_owned.clear();
@@ -1050,14 +1494,10 @@ void Online::StreamCharacters(SceneGraph* sg) {
 
             StreamRecord& r = stream_latest[cid];
             r.bytes.clear();
-            int positions = 0;
-            CharSnapshot::Write(r.bytes, frame, &mo->rigged_object()->NetworkRig(), &positions);
             r.lite.clear();
-            if (IsHosting() && frame.vitals.valid) {
-                CharSnapshot::Frame lite = frame;
-                lite.vitals.valid = false;
-                CharSnapshot::Write(r.lite, lite, &mo->rigged_object()->NetworkRig());
-            }
+            int positions = 0;
+            CharSnapshot::Write(r.bytes, frame, &mo->rigged_object()->NetworkRig(), &positions,
+                                IsHosting() && frame.vitals.valid ? &r.lite : nullptr);
             r.vitals_version = owned.vitals_version;
             r.target = frame.vitals.valid ? frame.vitals.target_id : -1;
             r.attacker = frame.vitals.valid ? frame.vitals.attacked_by : -1;
@@ -1072,6 +1512,12 @@ void Online::StreamCharacters(SceneGraph* sg) {
     }
 
     // 2. Send what each receiver is due: a client sends to the host only
+    struct ViewInterest {
+        vec3 pos;
+        bool has_cam;
+        vec3 cam_pos, cam_dir;
+        CommonObjectID avatar;
+    };
     struct Receiver {
         PeerID peer;
         NetConnectionID conn;
@@ -1081,6 +1527,7 @@ void Online::StreamCharacters(SceneGraph* sg) {
         vec3 cam_pos;
         vec3 cam_dir;
         CommonObjectID avatar;
+        std::vector<ViewInterest> views;
     };
     vector<Receiver> receivers;
     {
@@ -1090,25 +1537,27 @@ void Online::StreamCharacters(SceneGraph* sg) {
         }
     }
     double budget = kSnapshotBudget / std::max<size_t>(1, receivers.size());  // bytes a second each
-    vector<CommonObjectID> players_in_stream;  // (filled once, for the first receiver)
+    std::unordered_set<CommonObjectID> players_in_stream;
+    for (const auto& entry : online_session->player_states) {
+        if (!entry.second.is_bot && entry.second.object_id >= 0)
+            players_in_stream.insert(GetOriginalID(entry.second.object_id));
+    }
 
     for (Receiver& rc : receivers) {
-        auto ps = online_session->player_states.find(rc.peer);
-        if (IsHosting() && ps != online_session->player_states.end()) {
-            Object* o = sg->GetObjectFromID(ps->second.object_id);
-            if (o != nullptr && o->GetType() == _movement_object) {
-                rc.has_pos = true;
-                rc.pos = static_cast<MovementObject*>(o)->position;
-                rc.avatar = GetOriginalID(ps->second.object_id);
-            }
-
-            // Their view (the camera they send us, 5 Hz)
-            Camera* cam = ps->second.camera_id >= 0 ? ActiveCameras::GetCamera(ps->second.camera_id) : nullptr;
-            if (cam != nullptr) {
-                rc.has_cam = true;
-                rc.cam_pos = cam->GetPos();
-                rc.cam_dir = cam->GetFacing();
-            }
+        if (IsHosting()) for (const auto& entry : online_session->player_states) {
+            const PlayerState& player = entry.second;
+            if (player.peer_id != rc.peer) continue;
+            Object* object = sg->GetObjectFromID(player.object_id);
+            if (object == nullptr || object->GetType() != _movement_object) continue;
+            ViewInterest view;
+            view.pos = static_cast<MovementObject*>(object)->position;
+            view.cam_pos = view.pos;
+            view.cam_dir = vec3(0.0f, 0.0f, 1.0f);
+            view.avatar = GetOriginalID(player.object_id);
+            Camera* camera = player.camera_id >= 0 ? ActiveCameras::GetCamera(player.camera_id) : nullptr;
+            view.has_cam = camera != nullptr;
+            if (camera) { view.cam_pos = camera->GetPos(); view.cam_dir = camera->GetFacing(); }
+            rc.views.push_back(view);
         }
 
         std::vector<uint8_t> bundle;
@@ -1117,35 +1566,35 @@ void Online::StreamCharacters(SceneGraph* sg) {
         // What they'd like (30 Hz times the priority), and the scale that fits their share
         struct Want {
             CommonObjectID cid;
-            double rate;
         };
         vector<Want> wants;
-        double want_bytes = 0.0;
-        if (players_in_stream.empty()) {
-            for (auto& it : stream_latest) {
-                if (it.second.player) {
-                    players_in_stream.push_back(it.first);
-                }
-            }
-        }
+        std::vector<NetworkScheduling::Demand> demands;
         for (auto& it : stream_latest) {
             const StreamRecord& r = it.second;
             if (r.owner == rc.peer || r.bytes.empty()) {
                 continue;  // their own character
             }
-            float dist = rc.has_pos ? distance(rc.pos, r.position) : 10.0f;
-            bool in_view = true;
-            if (rc.has_cam) {
-                vec3 to = r.position - rc.cam_pos;
-                in_view = length(to) < 12.0f || dot(normalize(to), rc.cam_dir) > 0.0f;  // (wide: the camera turns fast)
+            float dist = rc.views.empty() ? 10.0f : 1e30f;
+            double priority = rc.views.empty() ? 1.0 : 0.0;
+            bool critical = !IsHosting();
+            // One network connection watches all of its local cameras. A fight
+            // next to P2 must retain the same stream priority as one next to P1.
+            for (const auto& view : rc.views) {
+                const float view_distance = distance(view.pos, r.position);
+                dist = std::min(dist, view_distance);
+                const vec3 direction = r.position - view.cam_pos;
+                const bool visible = !view.has_cam || length_squared(direction) < 144.0f || dot(normalize(direction), view.cam_dir) > 0.0f;
+                const auto observer = stream_latest.find(view.avatar);
+                const bool engaged = r.target == view.avatar || r.attacker == view.avatar ||
+                    (observer != stream_latest.end() && (observer->second.target == it.first || observer->second.attacker == it.first));
+                critical = critical || engaged || (players_in_stream.count(it.first) != 0 && view_distance < 12.0f);
+                priority = std::max(priority, StreamPriority(view_distance, visible, engaged));
             }
-            bool engaged = rc.avatar >= 0 && (r.target == rc.avatar || r.attacker == rc.avatar);
-            double priority = StreamPriority(dist, in_view, engaged);
             // Players, and whoever fights one (a friend's fight is watched):
             // a few of them; full rate within 25 m, smooth however far (the
             // budget below still rules)
-            bool fights_player = std::find(players_in_stream.begin(), players_in_stream.end(), r.target) != players_in_stream.end() ||
-                                 std::find(players_in_stream.begin(), players_in_stream.end(), r.attacker) != players_in_stream.end();
+            bool fights_player = players_in_stream.count(r.target) != 0 ||
+                                 players_in_stream.count(r.attacker) != 0;
             if (r.player || fights_player) {
                 priority = std::max(priority, dist < 25.0f ? 1.0 : 0.5);
             }
@@ -1153,19 +1602,21 @@ void Online::StreamCharacters(SceneGraph* sg) {
                 priority = 1.0;  // to the host: its AI, its hit checks and every relay run on this stream
             }
             double rate = 30.0 * priority;
-            wants.push_back({it.first, rate});
-            want_bytes += rate * (r.lite.empty() ? r.bytes.size() : r.lite.size());
+            wants.push_back({it.first});
+            demands.push_back({rate, critical ? 20.0 : 1.0, (double)(r.lite.empty() ? r.bytes.size() : r.lite.size()), critical});
         }
-        double scale = want_bytes > budget ? budget / want_bytes : 1.0;
+        const auto rates = NetworkScheduling::Rates(demands, budget);
 
-        for (const Want& want : wants) {
+        for (size_t wi = 0; wi < wants.size(); ++wi) {
+            const Want& want = wants[wi];
+            if (rates[wi] <= 0.0) continue;
             const StreamRecord& r = stream_latest[want.cid];
             StreamSent& sent = stream_sent[std::make_pair(rc.peer, want.cid)];
             if (r.src_ms == sent.src_ms) {
                 continue;
             }
 
-            double interval = 1000.0 / std::max(1.0, std::min(30.0, want.rate * scale));
+            double interval = 1000.0 / std::min(30.0, rates[wi]);
             if (now - sent.sent_ms < interval - kStreamSlackMs) {
                 continue;
             }
@@ -1283,6 +1734,17 @@ void Online::ReceiveSnapshots(PeerID from, const uint8_t* data, size_t size) {
         if (frame.vitals.valid && frame.src_ms >= mo->net_slots_src_ms && mo->network_proxy && mo->NetworkVitalsSupported()) {
             mo->net_slots_src_ms = frame.src_ms;
             mo->ReconcileNetworkItems(frame.vitals);
+            // Disabled campaign opponents have no Update/playback tick. Their
+            // owner's revive must still reach the scripts before the host can
+            // confirm placement and enable the next encounter's deployment.
+            if (!mo->enabled_) {
+                // Start playback at the confirmed placement, rather than
+                // replaying a buffered corpse after the character is enabled.
+                mo->net_buffer.Clear();
+                mo->net_buffer.Push(frame, now);
+                mo->ApplyNetworkPose(frame);
+                mo->ApplyNetworkVitals(frame.vitals);
+            }
         }
         ++snapshot_records_in;
 
@@ -1380,13 +1842,19 @@ void Online::SetBuildSession(bool on) {
 
 // Freeze time: the session paused for everyone (builders' editors work on)
 void Online::SetTimeFrozen(bool on) {
-    if (!IsHosting() || on == time_frozen_) {
+    if (!IsHosting()) return;
+    menu_pausers_.clear();
+    if (on == time_frozen_) {
         return;
     }
     time_frozen_ = on;
     build_state_dirty_ = true;
     Engine::Instance()->CommitPause();
     LOGI << "Overgrowth Online editing: time " << (on ? "frozen" : "runs again") << std::endl;
+}
+
+void Online::ReleaseMenuPause(PlayerID player) {
+    if (menu_pausers_.erase(player) && menu_pausers_.empty()) SetTimeFrozen(false);
 }
 
 void Online::RestartLevel(SceneGraph* sg) {
@@ -1599,6 +2067,7 @@ void DrawObjectBox(Object* obj, const vec4& color) {
 
 void Online::UpdateEditing(SceneGraph* sg) {
     if (!IsActive() || sg == nullptr) {
+        menu_pausers_.clear();
         if (time_frozen_) {
             time_frozen_ = false;
             Engine::Instance()->CommitPause();
@@ -1816,7 +2285,7 @@ void Online::NoteHostSaved(SceneGraph* sg) {
     // somewhere new, that's the level's name from now on
     if (sg != nullptr && sg->level_path_.isValid() && sg->level_path_.GetOriginalPathStr() != level_name) {
         level_name = sg->level_path_.GetOriginalPathStr();
-        campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(level_name);
+        campaign_id = CampaignForLevel(*this, level_name);
         LOGI << "Overgrowth Online editing: joiners now load " << level_name << std::endl;
     }
     if (nav_current_unsaved_ && sg != nullptr && sg->GetNavMesh() != nullptr) {
@@ -1942,7 +2411,8 @@ void Online::TellPlayer(int player, const std::string& text) {
     if (!IsActive() || text.empty()) {
         return;
     }
-    if (player == OwnApiPlayerID()) {
+    const PeerID recipient = ApiPlayerPeer(player);
+    if (recipient != 0 && recipient == LocalPeerID()) {
         AddLocalChatMessage(text);
         return;
     }
@@ -1952,7 +2422,7 @@ void Online::TellPlayer(int player, const std::string& text) {
     OnlineMessageRef ref = message_handler.Create<OnlineMessages::ChatEntryMessage>(text);
     lock_guard<mutex> guard(online_session->connected_peers_lock);
     for (const Peer& peer : online_session->connected_peers) {
-        if (ApiPlayerID(peer.peer_id) == player) {
+        if (peer.peer_id == recipient) {
             SendTo(peer.conn_id, ref);
         }
     }
@@ -2027,7 +2497,7 @@ void Online::MaybeRebuildNavMesh(SceneGraph* sg) {
 static const size_t kLevelFileMaxBytes = 64u << 20;  // (as written; the biggest stock level is ~3 MB)
 static const size_t kLevelChunkBytes = 256u << 10;
 
-void Online::SendLevelFile(HSteamNetConnection conn, const std::string& level) {
+void Online::SendLevelFile(NetConnectionID conn, const std::string& level) {
     if (!IsHosting() || level.empty()) {
         return;
     }
@@ -2171,7 +2641,16 @@ int Online::OwnApiPlayerID() const {
     if (!IsActive()) {
         return -1;
     }
-    return ApiPlayerID(online_session->local_player_id);
+    return ApiPlayerID(LocalLobbyLeaderPlayerID());
+}
+
+PeerID Online::ApiPlayerPeer(int player) const {
+    if (IsActive() && online_session != nullptr) {
+        const PlayerID id = player == 0 ? LobbyHostPlayerID() : static_cast<PlayerID>(player);
+        const auto found = online_session->player_states.find(id);
+        if (found != online_session->player_states.end()) return found->second.peer_id;
+    }
+    return 0;
 }
 
 std::vector<int> Online::ApiPlayerIDs() const {
@@ -2265,8 +2744,9 @@ void Online::RelayScriptMessage(const OnlineMessageRef& ref, PeerID from) {
     if (m->to == OnlineMessages::ScriptMessage::kEveryone) {
         RelayFromPeer(ref, from);
     } else if (m->to > 0) {
+        const PeerID recipient = ApiPlayerPeer(m->to);
         for (const Peer& peer : online_session->connected_peers) {
-            if ((int)peer.peer_id == m->to) {
+            if (peer.peer_id == recipient) {
                 SendTo(peer.conn_id, ref);
             }
         }
@@ -2282,7 +2762,8 @@ void Online::UpdateScriptApi() {
         outgoing.swap(script_api_outgoing);
         lock_guard<mutex> guard(online_session->connected_peers_lock);
         for (const ScriptApiOutgoing& out : outgoing) {
-            if (out.to == me) {
+            const PeerID recipient = ApiPlayerPeer(out.to);
+            if (recipient != 0 && recipient == LocalPeerID()) {
                 QueueScriptDelivery(me, out.channel, out.text);  // (to ourselves: next update, like the rest)
             } else if (IsClient()) {
                 Send<OnlineMessages::ScriptMessage>(out.to, me, out.channel, out.text);  // (the host passes it on)
@@ -2291,7 +2772,7 @@ void Online::UpdateScriptApi() {
             } else {
                 OnlineMessageRef ref = message_handler.Create<OnlineMessages::ScriptMessage>(out.to, me, out.channel, out.text);
                 for (const Peer& peer : online_session->connected_peers) {
-                    if ((int)peer.peer_id == out.to) {
+                    if (peer.peer_id == recipient) {
                         SendTo(peer.conn_id, ref);
                     }
                 }
@@ -2353,7 +2834,9 @@ void Online::SendHitRequest(ObjectID target, const string& type, const string& a
 
     OnlineMessageRef ref = message_handler.Create<OnlineMessages::HitRequest>(
         GetOriginalID(attacker), GetOriginalID(target), type, attack_path, dir, pos, damage_mult, knockback_mult, max_range);
-    static_cast<OnlineMessages::HitRequest*>(ref.GetData())->src_ms = (uint32_t)OnlineClockMs();
+    auto* request = static_cast<OnlineMessages::HitRequest*>(ref.GetData());
+    request->src_ms = (uint32_t)OnlineClockMs();
+    pending_hit_requests[std::make_tuple(request->attacker, request->target, type)] = request->src_ms;
     SendToOwnerOf(target, ref, false);
     ++hits_requested;
 }
@@ -2410,15 +2893,15 @@ void Online::ReceiveHitRequest(const OnlineMessageRef& ref, OnlineMessages::HitR
     m->damage_mult = std::max(0.0f, std::min(m->damage_mult, 4.0f));  // (a guest's word: no one-hit kills)
     m->knockback_mult = std::max(0.0f, std::min(m->knockback_mult, 4.0f));
 
+    if (IsHosting() && GetAvatarOwner(attacker_id) != from) {
+        return;  // only the attacker's owner asks about its attacks
+    }
+
     if (!IsLocalAvatar(target_id)) {
         if (IsHosting()) {
             SendToOwnerOf(target_id, ref, true);  // a player's character: its machine decides
         }
         return;
-    }
-
-    if (IsHosting() && GetAvatarOwner(attacker_id) != from) {
-        return;  // only the attacker's owner asks about its attacks
     }
 
     // Shown in the past here (a proxy): hold it until we see the attacker land it
@@ -2450,12 +2933,11 @@ void Online::LogLinks() {
 // Held hits whose attacker we now show landing them (main thread, LateUpdate)
 void Online::ResolveHeldHits() {
     double now = OnlineClockMs();
-    size_t done = 0;
-    while (done < held_hits.size() && held_hits[done].resolve_at_ms <= now) {
-        ResolveHitRequest(static_cast<OnlineMessages::HitRequest*>(held_hits[done].ref.GetData()), false);
-        ++done;
+    for (auto it = held_hits.begin(); it != held_hits.end();) {
+        if (it->resolve_at_ms > now) { ++it; continue; }
+        ResolveHitRequest(static_cast<OnlineMessages::HitRequest*>(it->ref.GetData()), false);
+        it = held_hits.erase(it);
     }
-    held_hits.erase(held_hits.begin(), held_hits.begin() + done);
 }
 
 void Online::ResolveHitRequest(OnlineMessages::HitRequest* m, bool peers_locked) {
@@ -2470,8 +2952,20 @@ void Online::ResolveHitRequest(OnlineMessages::HitRequest* m, bool peers_locked)
     int result = 0;  // _miss
     // Within the attacker's reach as it saw it, and within any melee reach here
     // whatever it claims (a guest's word: no hits from across the map)
-    float d = distance(attacker->position, target->position);
-    bool in_melee = d <= kMaxMeleeReach;
+    vec3 attacker_position = attacker->position;
+    bool expired_pose = false;
+    if (attacker->network_proxy && m->src_ms != 0) {
+        // Validate against the received owner pose at this attack, rather than
+        // the older pose chosen solely to make visual playback smooth.
+        uint32_t oldest = 0, newest = 0;
+        if (attacker->net_buffer.SourceTimeRange(oldest, newest)) {
+            expired_pose = (m->src_ms < oldest && oldest - m->src_ms > CharSnapshot::Buffer::kMaxExtrapolateMs) ||
+                           (m->src_ms < newest && newest - m->src_ms > 1500);
+        }
+        if (!expired_pose) attacker->net_buffer.PositionAt(m->src_ms, attacker_position);
+    }
+    float d = distance(attacker_position, target->position);
+    bool in_melee = !expired_pose && d <= kMaxMeleeReach;
     bool reaches = in_melee && (m->max_range <= 0.0f || d <= m->max_range + kHitRangeSlack);
 
     if (!reaches) {
@@ -2484,7 +2978,7 @@ void Online::ResolveHitRequest(OnlineMessages::HitRequest* m, bool peers_locked)
     }
 
     ++hits_resolved;
-    SendToOwnerOf(attacker_id, message_handler.Create<OnlineMessages::HitResult>(m->attacker, m->target, m->type, result), peers_locked);
+    SendToOwnerOf(attacker_id, message_handler.Create<OnlineMessages::HitResult>(m->attacker, m->target, m->type, result, m->src_ms), peers_locked);
 }
 
 // We run the attacker: act on the defender's answer (a block or dodge staggers us)
@@ -2497,7 +2991,7 @@ void Online::ReceiveHitResult(const OnlineMessageRef& ref, OnlineMessages::HitRe
     ObjectID target_id = GetObjectID(m->target);
     MovementObject* attacker = CharacterByID(attacker_id);
 
-    if (attacker == nullptr) {
+    if (attacker == nullptr || (IsHosting() && GetAvatarOwner(target_id) != from)) {
         return;
     }
 
@@ -2508,6 +3002,15 @@ void Online::ReceiveHitResult(const OnlineMessageRef& ref, OnlineMessages::HitRe
         return;
     }
 
+    const auto key = std::make_tuple(m->attacker, m->target, m->type);
+    const auto pending = pending_hit_requests.find(key);
+    if (pending == pending_hit_requests.end() ||
+        (m->request_ms != 0 && pending->second != m->request_ms) ||
+        static_cast<uint32_t>(static_cast<uint32_t>(OnlineClockMs()) - pending->second) > 1500) {
+        ++stale_hit_results;
+        return;
+    }
+    pending_hit_requests.erase(pending);
     ++hit_results;
 
     string t = to_string(target_id), r = to_string(m->result);
@@ -2524,16 +3027,20 @@ void Online::ReceiveHitResult(const OnlineMessageRef& ref, OnlineMessages::HitRe
             " HandleAIEvent(_attack_failed); SwitchToBlockedAnim(); }"
             " else if(" + r + " == _going_to_dodge) { HandleAIEvent(_attack_failed); block_stunned = 0.5f; block_stunned_by_id = " + t + "; } }");
     } else {
+        // A delayed impact from a previous opponent cannot grant that opponent
+        // a fresh counter-throw after this attack has ended or changed target.
         attacker->Execute(
-            "if(" + r + " == _block_impact) { block_stunned = 0.5f; block_stunned_by_id = " + t + "; }"
-            " else if(" + r + " == _going_to_dodge) { HandleAIEvent(_attack_failed); block_stunned = 0.5f; block_stunned_by_id = " + t + "; }");
+            "if(state == _attack_state && target_id == " + t + ") {"
+            " if(" + r + " == _block_impact) { block_stunned = 0.5f; block_stunned_by_id = " + t + "; }"
+            " else if(" + r + " == _going_to_dodge) { HandleAIEvent(_attack_failed); block_stunned = 0.5f; block_stunned_by_id = " + t + "; } }");
     }
 }
 
 // ---- temporary ownership (throws, chokes, drags) ----------------------------------
 
-void Online::BroadcastOwnerOverride(CommonObjectID cid, PlayerID owner, bool active, float max_seconds, PeerID except, bool peers_locked) {
+void Online::BroadcastOwnerOverride(CommonObjectID cid, PlayerID owner, bool active, float max_seconds, PeerID except, bool peers_locked, CommonObjectID choke_actor) {
     OnlineMessageRef ref = message_handler.Create<OnlineMessages::OwnerOverride>(cid, (int32_t)owner, active, max_seconds);
+    static_cast<OnlineMessages::OwnerOverride*>(ref.GetData())->choke_actor = choke_actor;
 
     if (IsClient()) {
         Send(ref);
@@ -2560,7 +3067,7 @@ void Online::BroadcastOwnerOverride(CommonObjectID cid, PlayerID owner, bool act
 
 // Take a character another machine runs, for a throw, choke or drag that
 // starts now on ours. True if we run it now (or always did).
-bool Online::TakeOver(ObjectID id, float max_seconds) {
+bool Online::TakeOver(ObjectID id, float max_seconds, ObjectID choke_actor) {
     if (!IsActive() || online_session == nullptr) {
         return true;
     }
@@ -2601,7 +3108,8 @@ bool Online::TakeOver(ObjectID id, float max_seconds) {
     e.since_ms = OnlineClockMs();
     e.max_ms = max_seconds * 1000.0;
     static_cast<MovementObject*>(o)->SetNetworkProxy(false);  // now, not next update: the caller acts on it at once
-    BroadcastOwnerOverride(cid, e.owner, true, max_seconds, online_session->local_player_id, false);
+    BroadcastOwnerOverride(cid, e.owner, true, max_seconds, online_session->local_player_id, false,
+                           choke_actor == -1 ? -1 : GetOriginalID(choke_actor));
     ++takeovers;
     LOGI << "Took over character " << id << " for up to " << max_seconds << " s" << std::endl;
     return true;
@@ -2621,7 +3129,24 @@ void Online::ReleaseTakeOver(ObjectID id) {
     LOGI << "Handed back character " << id << std::endl;
 }
 
-void Online::ReceiveOwnerOverride(CommonObjectID cid, PlayerID owner, bool active, float max_seconds, PeerID from) {
+static bool CanStartRemoteGrab(MovementObject& holder, MovementObject& victim, bool rear_choke, float seconds) {
+    vec3 position = holder.position;
+    uint32_t oldest, latest;
+    if (holder.net_buffer.SourceTimeRange(oldest, latest)) holder.net_buffer.PositionAt(latest, position);
+    const vec3 delta = position - victim.position;
+    if (&holder == &victim || !Finite3(delta) || length_squared(delta) > 25.0f) return false;
+    // Legacy tether requests have no explicit holder. A long lease on a
+    // standing, conscious character also needs to satisfy the stealth check.
+    const bool standing = victim.NetworkVitalsSupported() &&
+                          victim.ASGetIntVar("state") != 4 && victim.ASGetIntVar("knocked_out") == 0;
+    if (!rear_choke && (seconds <= 5.0f || !standing)) return true;
+    if (!standing || length_squared(delta) > 9.0f || std::abs(delta.y()) > 0.75f) return false;
+    const int species = victim.ASHasVar("species") ? victim.ASGetIntVar("species") : -1;
+    if (species == 1 || species == 2 || !PlayerSight::UnawareOf(victim.GetID(), holder.GetID())) return false;
+    return (victim.ASHasVar("asleep") && victim.ASGetBoolVar("asleep")) || dot(victim.GetFacing(), delta) < 0.0f;
+}
+
+void Online::ReceiveOwnerOverride(CommonObjectID cid, PlayerID owner, bool active, float max_seconds, PeerID from, CommonObjectID choke_actor) {
     if (!host_started_level || online_session == nullptr) {
         return;
     }
@@ -2630,13 +3155,29 @@ void Online::ReceiveOwnerOverride(CommonObjectID cid, PlayerID owner, bool activ
     max_seconds = std::isfinite(max_seconds) ? std::max(0.0f, std::min(max_seconds, 60.0f)) : 0.0f;  // (a choke holds 60 s at most)
 
     if (IsHosting() && active && from != online_session->local_player_id) {
-        // A guest takes over what its own character grabs: beside it
-        SceneGraph* sg = Engine::Instance()->GetSceneGraph();
-        auto ps = online_session->player_states.find(from);
-        Object* taker = (sg != nullptr && ps != online_session->player_states.end()) ? sg->GetObjectFromID(ps->second.object_id) : nullptr;
-        Object* target = sg != nullptr ? sg->GetObjectFromID(GetObjectID(cid)) : nullptr;
-        if (taker == nullptr || target == nullptr || taker->GetType() != _movement_object || target->GetType() != _movement_object ||
-            distance(static_cast<MovementObject*>(taker)->position, static_cast<MovementObject*>(target)->position) > 5.0f) {
+        MovementObject* victim = CharacterByID(GetObjectID(cid));
+        bool nearby_owner = false;
+        if (victim) {
+            for (const auto& entry : online_session->player_states) {
+                const PlayerState& player = entry.second;
+                if (!player.connected || player.is_bot || player.peer_id != from ||
+                    (choke_actor != -1 && GetOriginalID(player.object_id) != choke_actor)) continue;
+                MovementObject* holder = CharacterByID(player.object_id);
+                if (holder && CanStartRemoteGrab(*holder, *victim, choke_actor != -1, max_seconds)) {
+                    nearby_owner = true;
+                    break;
+                }
+            }
+        }
+        if (!nearby_owner) {
+            // Roll back the requester's optimistic lease. Other peers did not take it.
+            if (Peer* peer = GetPeerFromID(from)) {
+                bool held = it != owner_overrides.end();
+                auto answer = message_handler.Create<OnlineMessages::OwnerOverride>(cid, held ? it->second.owner : 0,
+                    held, held ? (float)(it->second.max_ms / 1000.0) : 0.0f);
+                static_cast<OnlineMessages::OwnerOverride*>(answer.GetData())->choke_actor = choke_actor;
+                SendTo(peer->conn_id, answer);
+            }
             return;
         }
     }
@@ -2644,13 +3185,20 @@ void Online::ReceiveOwnerOverride(CommonObjectID cid, PlayerID owner, bool activ
     if (IsHosting()) {
         // The host keeps the table: the first taker holds it until it lets go
         if (active && it != owner_overrides.end() && it->second.owner != from) {
-            BroadcastOwnerOverride(cid, it->second.owner, true, (float)(it->second.max_ms / 1000.0), 0, true);  // tells the latecomer
+            BroadcastOwnerOverride(cid, it->second.owner, true, (float)(it->second.max_ms / 1000.0), 0, true, choke_actor);  // tells the latecomer
             return;
         }
         if (!active && (it == owner_overrides.end() || it->second.owner != from)) {
             return;
         }
         owner = from;
+    } else if (choke_actor != -1 && (!active || owner != online_session->local_player_id)) {
+        auto* holder = CharacterByID(GetObjectID(choke_actor));
+        if (holder && IsLocalAvatar(holder->GetID()) && holder->NetworkVitalsSupported() &&
+            holder->ASGetIntVar("tethered") == 1 && holder->ASGetIntVar("tether_id") == GetObjectID(cid)) {
+            holder->Execute("SetTetherID(-1); UnTether();");
+            handed_back_ms[cid] = OnlineClockMs();
+        }
     }
 
     if (active) {
@@ -2981,16 +3529,17 @@ void Online::UnstickHere(SceneGraph* sg, ItemObject* item) {
 }
 
 vector<ObjectID> Online::GetLocalAvatarIDs() const {
-    vector<ObjectID> local_avatar_ids;
+    vector<ObjectID> result;
     SceneGraph* sg = Engine::Instance()->GetSceneGraph();
-    if (sg != nullptr) {
-        for (const auto& it : sg->GetControllableMovementObjects()) {
-            if (IsLocalAvatar(it->GetID())) {
-                local_avatar_ids.push_back(it->GetID());
-            }
+    if (sg == nullptr) return result;
+    if (online_session != nullptr) {
+        for (const auto& player : GetLocalPlayerStates()) {
+            if (player.object_id != static_cast<ObjectID>(-1) && sg->GetObjectFromID(player.object_id)) result.push_back(player.object_id);
         }
+    } else {
+        for (const auto& character : sg->GetControllableMovementObjects()) if (IsLocalAvatar(character->GetID())) result.push_back(character->GetID());
     }
-    return local_avatar_ids;
+    return result;
 }
 
 PlayerState Online::GenerateHostPlayerState() const {
@@ -3001,6 +3550,8 @@ PlayerState Online::GenerateHostPlayerState() const {
     }
 
     PlayerState host_player_state;
+    host_player_state.player_id = 255;
+    host_player_state.peer_id = 255;
     host_player_state.ping = 0;
     host_player_state.playername = OnlineUtility::GetPlayerName();
     host_player_state.object_id = -1;
@@ -3027,7 +3578,7 @@ const vector<ChatMessage>& Online::GetChatMessages() const {
     return online_session->chat_messages;
 }
 
-void Online::AddPeer(NetFrameworkConnectionStatusChanged* data) {
+void Online::AddPeer(NetFrameworkConnectionStatusChanged* data, bool greeted) {
     if (IsHosting()) {
         if (IsLobbyFull()) {
             CloseConnection(data->conn_id, ConnectionClosedReason::LOBBY_FULL);
@@ -3040,7 +3591,7 @@ void Online::AddPeer(NetFrameworkConnectionStatusChanged* data) {
             {
                 lock_guard<mutex> guard(online_session->connected_peers_lock);
                 online_session->connected_peers.push_back(peer);
-                online_session->client_connection_manager.AddConnection(peer.peer_id, data->conn_id);
+                online_session->client_connection_manager.AddConnection(peer.peer_id, data->conn_id, greeted);
             }
         }
     } else {
@@ -3078,42 +3629,43 @@ void Online::CloseConnectionImmediate(NetConnectionID conn_id, ConnectionClosedR
 
     vector<Peer>::iterator peer = GetPeerIt(conn_id);
     if (peer != online_session->connected_peers.end()) {
-        PlayerID player_id = peer->peer_id;  // TODO We assume peer_id == player_id
-        if (online_session->player_states.find(player_id) != online_session->player_states.end()) {
-            auto& player_state = online_session->player_states[player_id];
-
-            SendRawChatMessage(player_state.playername + " disconnected!");
-
-            // Clean up objects assigned to disconnected player
-            SceneGraph* graph = Engine::Instance()->GetSceneGraph();
+        const PeerID departed = peer->peer_id;
+        SyncLobbySlotDefinitions();
+        std::vector<PlayerID> removed;
+        for (const auto& entry : online_session->player_states) if (entry.second.peer_id == departed) removed.push_back(entry.first);
+        SceneGraph* graph = Engine::Instance()->GetSceneGraph();
+        for (PlayerID id : removed) {
+            const PlayerState state = online_session->player_states[id];
             if (graph != nullptr) {
-                Object* o = graph->GetObjectFromID(player_state.object_id);
-                if (o != nullptr) {
-                    if (o->created_on_the_fly) {
-                        graph->map_editor->RemoveObject(o, graph);
-                    } else {
-                        online_session->free_avatars.push_back(player_state.object_id);
+                Object* object = graph->GetObjectFromID(state.object_id);
+                if (object != nullptr) {
+                    if (object->created_on_the_fly) graph->map_editor->RemoveObject(object, graph);
+                    else {
+                        online_session->free_avatars.push_back(state.object_id);
+                        static_cast<MovementObject*>(object)->remote = false;
+                        static_cast<MovementObject*>(object)->controlled = false;
                     }
-                    ((MovementObject*)o)->remote = false;
                 }
             }
-
-            // Hand back what they held for a throw, choke or drag
-            for (auto ov = owner_overrides.begin(); ov != owner_overrides.end();) {
-                if (ov->second.owner == player_id) {
-                    BroadcastOwnerOverride(ov->first, 0, false, 0.0f, player_id, true);
-                    ov = owner_overrides.erase(ov);
-                } else {
-                    ++ov;
-                }
+            if (PlayerInput* input = Input::Instance()->GetController(state.controller_id)) {
+                input->enabled = false;
+                input->key_down.clear();
             }
-
-            // Remove playerstate
-            online_session->player_states.erase(player_id);
-            Send<OnlineMessages::RemovePlayerState>(player_id);
-
-            // TODO do we need to clean the camera and controller of the player?
+            ActiveCameras::Instance()->FreeVirtualCameraInstance(state.camera_id);
+            online_session->player_inputs.erase(id);
+            ReleaseMenuPause(id);
+            // Keep the slot and its upgrades available for a replacement human.
+            online_session->player_states.erase(id);
+            Send<OnlineMessages::RemovePlayerState>(id);
         }
+        for (auto ov = owner_overrides.begin(); ov != owner_overrides.end();) {
+            if (ov->second.owner == departed) {
+                BroadcastOwnerOverride(ov->first, 0, false, 0.0f, departed, true);
+                ov = owner_overrides.erase(ov);
+            } else ++ov;
+        }
+        RefreshLobbyAuthorities();
+        BroadcastLobby();
 
         online_session->client_connection_manager.RemoveConnection(peer->peer_id);
         online_session->connected_peers.erase(peer);
@@ -3132,6 +3684,8 @@ void Online::CheckPendingMessages() {
         lock_guard<mutex> guard(online_session->incoming_messages_lock);
 
         for (auto& it : online_session->incoming_messages) {
+            const auto category = static_cast<OnlineMessageBase*>(it.message.GetData())->cat;
+            if (lobby_waiting_ && category != OnlineMessageCategory::TRANSIENT) continue;
             // Overgrowth Online: a guest sending what only the host sends: refused
             if (IsHosting() && HostOnlyMessage(message_handler.GetMessageType(it.message))) {
                 if (net_refused++ % 50 == 0) {
@@ -3182,7 +3736,7 @@ void Online::ApplyPlayerInput() {
         unordered_map<uint8_t, int> depth;
 
         for (list<OnlineMessageRef>::iterator i = it.second.begin(); i != it.second.end();) {
-            PlayerInputMessage* piks = static_cast<PlayerInputMessage*>(it.second.front().GetData());
+            PlayerInputMessage* piks = static_cast<PlayerInputMessage*>(i->GetData());
 
             // Get player involved in the input, discard input if missing
             if (online_session->player_states.find(it.first) == online_session->player_states.end()) {
@@ -3226,12 +3780,26 @@ void Online::ApplyPlayerInput() {
 }
 
 PlayerState Online::GetOwnPlayerState() {
+    PlayerState fallback;
+    fallback.object_id = -1;
+    if (online_session == nullptr) {
+        return fallback;
+    }
     std::lock_guard<std::mutex> guard(online_session->connected_peers_lock);
 
-    auto it = online_session->player_states.find(online_session->local_player_id);
-    if (it != online_session->player_states.end()) {
+    const PeerID own_peer = LocalPeerID();
+    auto it = online_session->player_states.find(LocalLobbyLeaderPlayerID());
+    if (it != online_session->player_states.end() && it->second.peer_id == own_peer) {
         own_state_missing_logged = false;
         return it->second;
+    }
+    // A couch's original primary may have left. Transport peer IDs remain
+    // stable; they are not logical player IDs after removal or host migration.
+    for (const auto& entry : online_session->player_states) {
+        if (!entry.second.is_bot && entry.second.peer_id == own_peer) {
+            own_state_missing_logged = false;
+            return entry.second;
+        }
     }
 
     // Overgrowth Online: a joining client has none until the host assigns it,
@@ -3241,8 +3809,6 @@ PlayerState Online::GetOwnPlayerState() {
         own_state_missing_logged = true;
         LOGW << "Tried to get own players state, but there is no state registered for player id: " << std::to_string(online_session->local_player_id) << std::endl;
     }
-    PlayerState fallback;
-    fallback.object_id = -1;
     return fallback;
 }
 
@@ -3343,7 +3909,11 @@ vector<PlayerState> Online::GetPlayerStates() {
         vector<PlayerState> player_states;
         for (const auto& it : online_session->player_states) {
             player_states.push_back(it.second);
+            player_states.back().player_id = it.first;
         }
+        std::sort(player_states.begin(), player_states.end(), [](const PlayerState& a, const PlayerState& b) {
+            return a.peer_id != b.peer_id ? (a.peer_id == 255 || (b.peer_id != 255 && a.peer_id < b.peer_id)) : a.local_index < b.local_index;
+        });
         return player_states;
     }
 
@@ -3454,6 +4024,43 @@ bool Online::IsAvatarCameraAttached() const {
 }
 
 void Online::SendLevelMessage(const string& msg) {
+    int restart_peer = -1, restart_avatar = -1;
+    char trailing = 0;
+    const int restart_fields = sscanf(msg.c_str(), "ohr %d coop_checkpoint_restart #%d %c", &restart_peer, &restart_avatar, &trailing);
+    if (restart_fields >= 2) {
+        // SendLevelMessage::Execute inserts the authenticated sender's peer
+        // and translates its #avatar token before this local dispatch.
+        if (restart_fields == 2 && IsHosting() && delivering_network_level_message && restart_peer >= 0 && restart_peer <= 255 &&
+            CanCoopCheckpointRestart(static_cast<PeerID>(restart_peer), restart_avatar)) {
+            coop_restart_peer = static_cast<PeerID>(restart_peer);
+            coop_restart_avatar = restart_avatar;
+        }
+        return;
+    }
+    if (msg.compare(0, 24, "coop_checkpoint_regroup ") == 0) {
+        // This notification comes only from the host's authored CheckReset,
+        // after its human checkpoint transforms have been restored. Never
+        // accept a network request or reflect this private hook to clients.
+        int anchor = -1;
+        if (IsHosting() && !delivering_network_level_message && coop_regroup_pending &&
+            CoopCampaign() && sscanf(msg.c_str() + 24, "%d", &anchor) == 1 && CampaignCharacterOnMainTeam(anchor)) {
+            coop_regroup_anchor = anchor;
+            coop_regroup_waiting.clear();
+            for (const auto& player : GetPlayerStates())
+                if (player.object_id >= 0 && player.object_id != anchor && CampaignPlayerOnMainTeam(player.player_id))
+                    coop_regroup_waiting.insert(player.object_id);
+            coop_regroup_ready = true;
+            coop_regroup_next_ms = 0.0;
+        }
+        return;
+    }
+    if (msg == "reset" && IsHosting() && !delivering_network_level_message) {
+        coop_restart_avatar = -1;
+        coop_regroup_pending = host_started_level && CoopCampaign() && CampaignPartySize() > 1;
+        coop_regroup_ready = false;
+        coop_regroup_anchor = -1; coop_regroup_waiting.clear(); coop_regroup_next_ms = 0.0;
+        pending_revives.clear();
+    }
     // Overgrowth Online: level scripts' own channel to the clients ("ohl ...")
     if (msg.compare(0, 4, "ohl ") == 0) {
         Send<OnlineMessages::SendLevelMessage>(msg);  // the host's ids are the common ones
@@ -3510,7 +4117,7 @@ static bool InBox(const vec3& l) {
 // A fall death checkpoint kills only once the level's progress has reached it (its
 // level script acts on the message only then). Before, its box is air over the climb:
 // Sky Ark's checkpoint 7 box holds checkpoints 0-4, and every spot there was refused
-static bool FallDeathActive(SceneGraph* sg, Hotspot* h) {
+static bool FallDeathActive(SceneGraph* sg, Hotspot* h, ObjectID context) {
     ScriptParams* params = h->GetScriptParams();
     if (!params->HasParam("checkpoint_id") || !params->HasParam("level_hotspot_id")) {
         return true;
@@ -3523,10 +4130,13 @@ static bool FallDeathActive(SceneGraph* sg, Hotspot* h) {
     if (!level->HasScript() || !level->ASHasVar("progress")) {
         return true;
     }
+    if (context >= 0 && level->HasFunction("int CoopCourseProgressForCharacter(int)")) {
+        return level->QueryIntFunction("int CoopCourseProgressForCharacter(int)", context) >= params->ASGetInt("checkpoint_id");
+    }
     return level->ASGetIntVar("progress") >= params->ASGetInt("checkpoint_id");
 }
 
-bool Online::GroundHazard(const vec3& ground) const {
+bool Online::GroundHazard(const vec3& ground, ObjectID context) const {
     SceneGraph* sg = Engine::Instance()->GetSceneGraph();
     if (sg == nullptr) {
         return false;
@@ -3539,7 +4149,7 @@ bool Online::GroundHazard(const vec3& ground) const {
         const string& file = h->GetScriptFile();
         bool water = file.find("wet_cube") != string::npos || file.find("wet_cylinder") != string::npos;
         bool lethal = file.find("kill") != string::npos || file.find("spike") != string::npos ||
-                      (file.find("checkpoint") != string::npos && h->GetScriptParams()->HasParam("fall_death") && FallDeathActive(sg, h));
+                      (file.find("checkpoint") != string::npos && h->GetScriptParams()->HasParam("fall_death") && FallDeathActive(sg, h, context));
         if (water) {
             // Deeper than a wade (the surface is the top of the box), or lethal water
             vec3 l = HotspotLocal(h, ground);
@@ -3561,7 +4171,44 @@ bool Online::GroundHazard(const vec3& ground) const {
     return false;
 }
 
-bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3* spot) {
+// A center hit can be the lip of a cliff, a sloping bevel or even a rail.
+// Check the leg collider's footprint, including the diagonals. PvP also needs
+// room for the first step in any direction after control returns to the player.
+static bool SpawnFooting(BulletWorld& world, const vec3& floor, bool competitive) {
+    constexpr float d = .70710678f;
+    static const vec3 directions[] = {
+        vec3(1,0,0), vec3(-1,0,0), vec3(0,0,1), vec3(0,0,-1),
+        vec3(d,0,d), vec3(d,0,-d), vec3(-d,0,d), vec3(-d,0,-d)
+    };
+    auto supported = [&](float radius, float step) {
+        for (const vec3& direction : directions) {
+            const vec3 p = floor + direction * radius;
+            vec3 hit, normal;
+            if (!world.CheckRayCollision(p + vec3(0,.7f,0), p - vec3(0,step,0), &hit, &normal) ||
+                std::abs(hit.y() - floor.y()) > step || normal.y() < .7f) return false;
+        }
+        return true;
+    };
+    if (!supported(.45f, .30f)) return false;
+    if (!competitive) return true;
+    if (!supported(1.1f, .55f)) return false;
+    // A search anchored partway up a stack can hit the joint between two
+    // blocks. From inside the solid an upward ray exits through the *top*.
+    // An ordinary ceiling presents its underside and is safe above headroom.
+    SimpleRayTriResultCallback ceiling;
+    ceiling.m_flags = btTriangleRaycastCallback::kF_KeepUnflippedNormal;
+    world.CheckRayTriCollisionInfo(floor + vec3(0, kStandHeight, 0), floor + vec3(0, 64, 0), ceiling);
+    if (ceiling.hasHit() && ceiling.m_hit_normal.y() > 0) return false;
+    // A clear vertical ray alone doesn't prevent a nearby wall from pushing
+    // the avatar sideways on the first physics tick.
+    for (float height : {kStandHeight, 1.35f}) {
+        const vec3 center = floor + vec3(0, height, 0);
+        if (distance_squared(world.CheckSphereCollisionSlide(center, .45f), center) > .001f) return false;
+    }
+    return true;
+}
+
+bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3* spot, ObjectID context) {
     SceneGraph* sg = Engine::Instance()->GetSceneGraph();
     if (sg == nullptr || sg->bullet_world_ == nullptr) {
         return false;
@@ -3576,7 +4223,8 @@ bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3*
     }
     const float ground = hit.y();
     float above = base.y() - ground;  // how high a standing character's position sits over its ground
-    if (above < 0.3f || above > 1.3f) {
+    const bool competitive = IsCompetitive();
+    if (competitive || above < 0.3f || above > 1.3f) {
         above = kStandHeight;  // (the base wasn't a standing character)
     }
 
@@ -3612,8 +4260,8 @@ bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3*
             continue;
         }
         // Solid ground at about the same height (no drop, no sea floor)
-        vec3 g;
-        if (world->CheckRayCollision(c + up * 1.5f, c - up * 2.5f, &g) == nullptr) {
+        vec3 g, normal;
+        if (!world->CheckRayCollision(c + up * 1.5f, c - up * 2.5f, &g, &normal) || normal.y() < .82f) {
             continue;
         }
         if (!is_base && std::fabs(g.y() - ground) > 0.6f) {
@@ -3623,14 +4271,7 @@ bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3*
         if (world->CheckRayCollision(g + up * 0.1f, g + up * 1.8f) != nullptr) {
             continue;
         }
-        // Ground all around it (not on the very edge of a drop)
-        bool footing = true;
-        for (int s = 0; s < 4 && footing; ++s) {
-            vec3 o = (s < 2 ? right : f) * (s % 2 == 0 ? 0.45f : -0.45f);
-            vec3 g2;
-            footing = world->CheckRayCollision(g + o + up * 0.6f, g + o - up * 0.9f, &g2) != nullptr;
-        }
-        if (!footing || GroundHazard(g)) {
+        if (!SpawnFooting(*world, g, competitive) || GroundHazard(g, context)) {
             continue;
         }
         *spot = vec3(g.x(), g.y() + above, g.z());
@@ -3664,7 +4305,7 @@ void Online::TrackSafeGround(SceneGraph* sg) {
             continue;
         }
         vec3 g;
-        if (sg->bullet_world_->CheckRayCollision(mo->position, mo->position - vec3(0.0f, 1.5f, 0.0f), &g) != nullptr && !GroundHazard(g)) {
+        if (sg->bullet_world_->CheckRayCollision(mo->position, mo->position - vec3(0.0f, 1.5f, 0.0f), &g) != nullptr && !GroundHazard(g, mo->GetID())) {
             last_safe_ground[id] = mo->position;
         }
     }
@@ -3679,27 +4320,32 @@ static bool SpotBeside(Online* online, SceneGraph* sg, ObjectID anchor_id, int i
     }
     MovementObject* anchor = static_cast<MovementObject*>(o);
     *facing = anchor->GetFacing();
-    if (online->FindSafeSpot(anchor->position, *facing, index, spot)) {
+    if (online->FindSafeSpot(anchor->position, *facing, index, spot, anchor_id)) {
         return true;
     }
     auto it = online->last_safe_ground.find(anchor_id);
-    return it != online->last_safe_ground.end() && online->FindSafeSpot(it->second, *facing, index, spot);
+    return it != online->last_safe_ground.end() && online->FindSafeSpot(it->second, *facing, index, spot, anchor_id);
 }
 
 ObjectID Online::HostAvatarID() const {
     if (online_session == nullptr) {
         return -1;
     }
-    // The host's own player state (its local_player_id, -1 as a PlayerID) on every machine
-    auto it = online_session->player_states.find((PlayerID)-1);
-    if (it != online_session->player_states.end() && it->second.object_id >= 0) {
+    // Logical IDs survive host migration; the server's transport peer remains
+    // 255. Prefer its decision host, then any surviving seat on that couch.
+    auto it = online_session->player_states.find(LobbyHostPlayerID());
+    if (it != online_session->player_states.end() && it->second.peer_id == 255 && it->second.object_id >= 0) {
         return it->second.object_id;
     }
-    if (IsHosting()) {
-        vector<ObjectID> mine = GetLocalAvatarIDs();
-        return mine.empty() ? -1 : mine[0];
+    const PlayerState* first = nullptr;
+    for (const auto& entry : online_session->player_states) {
+        const PlayerState& state = entry.second;
+        if (!state.is_bot && state.peer_id == 255 && state.object_id >= 0 &&
+            (first == nullptr || state.local_index < first->local_index)) {
+            first = &state;
+        }
     }
-    return -1;
+    return first != nullptr ? first->object_id : -1;
 }
 
 int Online::GuestIndex(ObjectID id) const {
@@ -3747,55 +4393,8 @@ void Online::ReceiveAvatarCharacter(CommonObjectID character, const string& path
     }
 }
 
-static bool ParseColor(const string& s, vec3* c) {
-    float r = 0.0f, g = 0.0f, b = 0.0f;
-    if (sscanf(s.c_str(), "%f %f %f", &r, &g, &b) != 3) {
-        return false;
-    }
-    *c = vec3(std::max(0.0f, std::min(1.0f, r)), std::max(0.0f, std::min(1.0f, g)), std::max(0.0f, std::min(1.0f, b)));
-    return true;
-}
-
 void Online::ApplyOwnCharacter(SceneGraph* sg) {
-    // Ours: on a client its player state's (a joined character isn't in
-    // GetLocalAvatarIDs there), on the host the first local one
-    vector<ObjectID> mine = IsHosting() ? GetLocalAvatarIDs() : vector<ObjectID>(1, GetOwnPlayerState().object_id);
-    if (sg == nullptr || !host_started_level || mine.empty() || mine[0] < 0) {
-        return;
-    }
-    Object* o = sg->GetObjectFromID(mine[0]);
-    if (o == nullptr || o->GetType() != _movement_object) {
-        return;
-    }
-    MovementObject* mo = static_cast<MovementObject*>(o);
-    string key = level_name + "|" + to_string((int)mine[0]);
-    if (mo->network_proxy || key == own_character_applied) {
-        return;
-    }
-    own_character_applied = key;
-
-    // The character (stock aschar.as SwitchCharacter: drops weapons, rebuilds, random colours)
-    string path = config["mp_character"].str();
-    if (!path.empty() && path != mo->character_path && FileExists(path, kAnyPath) &&
-        mo->HasFunction("void SwitchCharacter(string)")) {
-        LOGI << "Overgrowth Online: playing as " << path << std::endl;
-        mo->Execute("SwitchCharacter(\"" + path + "\");");
-    }
-
-    // The colours, by what each palette channel is (fur, cloth)
-    vec3 fur, cloth;
-    bool has_fur = ParseColor(config["mp_fur"].str(), &fur);
-    bool has_cloth = ParseColor(config["mp_cloth"].str(), &cloth);
-    if ((has_fur || has_cloth) && mo->HasFunction("void RandomizeColors()")) {
-        string code = "Object@ obj = ReadObjectFromID(this_mo.GetID()); for(int i = 0; i < 4; ++i) { string ch = character_getter.GetChannel(i);";
-        if (has_fur) {
-            code += " if(ch == \"fur\") { obj.SetPaletteColor(i, vec3(" + to_string(fur.x()) + ", " + to_string(fur.y()) + ", " + to_string(fur.z()) + ")); }";
-        }
-        if (has_cloth) {
-            code += " if(ch == \"cloth\") { obj.SetPaletteColor(i, vec3(" + to_string(cloth.x()) + ", " + to_string(cloth.y()) + ", " + to_string(cloth.z()) + ")); }";
-        }
-        mo->Execute(code + " }");
-    }
+    ApplyLobbyAppearances(sg);
 }
 
 // ---- Co-op rules (story campaigns) -------------------------------------------
@@ -3816,6 +4415,128 @@ static bool AvatarUp(SceneGraph* sg, ObjectID id) {
            static_cast<MovementObject*>(o)->ASGetIntVar("knocked_out") == 0;  // aschar.as _awake
 }
 
+int Online::CoopRosterSize() const {
+    SceneGraph* sg = Engine::Instance()->GetSceneGraph();
+    int count = 0;
+    if (sg && online_session) for (const auto& entry : online_session->player_states) {
+        Object* object = sg->GetObjectFromID(entry.second.object_id);
+        if (object && object->GetType() == _movement_object) ++count;
+    }
+    return count;
+}
+
+bool Online::CanCoopCheckpointRestart(PeerID peer, ObjectID avatar) {
+    SceneGraph* sg = Engine::Instance()->GetSceneGraph();
+    if (!IsHosting() || !online_session || !host_started_level || !sg || !sg->level || !CoopCampaign()) return false;
+    bool requester = false, main_human = false;
+    for (const auto& entry : online_session->player_states) {
+        const PlayerState& player = entry.second;
+        if (player.is_bot) continue;
+        Object* object = sg->GetObjectFromID(player.object_id);
+        if (!object || object->GetType() != _movement_object) continue;
+        const bool up = AvatarUp(sg, player.object_id);
+        if (!up && player.connected && player.peer_id == peer && player.object_id == avatar) requester = true;
+        if (CampaignPlayerOnMainTeam(entry.first)) {
+            main_human = true;
+            if (up) return false;
+        }
+    }
+    return requester && main_human;
+}
+
+bool Online::RequestCoopCheckpointRestart(ObjectID avatar) {
+    SceneGraph* sg = Engine::Instance()->GetSceneGraph();
+    if (!IsActive() || !host_started_level || !sg || !CoopCampaign()) return false;
+    bool mine = false;
+    for (const auto& player : GetLocalPlayerStates()) {
+        if (player.is_bot || !player.connected ||
+            (avatar >= 0 && player.object_id != avatar)) continue;
+        Object* object = sg->GetObjectFromID(player.object_id);
+        if (object && object->GetType() == _movement_object && !AvatarUp(sg, player.object_id)) {
+            avatar = player.object_id; mine = true; break;
+        }
+    }
+    if (!mine) return false;
+    if (IsClient()) return SendLevelRequest("ohr coop_checkpoint_restart #" + to_string(avatar));
+    if (!CanCoopCheckpointRestart(LocalPeerID(), avatar)) return false;
+    coop_restart_peer = LocalPeerID(); coop_restart_avatar = avatar;
+    return true;
+}
+
+static float CoopPlacementRadius(MovementObject* actor) {
+    return 0.1f + 0.35f * std::max(0.1f, actor->rigged_object()->GetCharScale());
+}
+
+static bool CoopRegroupSpot(Online* online, SceneGraph* sg, MovementObject* anchor, MovementObject* member, int index,
+                           const std::set<ObjectID>& moving, const vector<std::pair<vec3, float>>& reserved, vec3* position) {
+    if (!sg->bullet_world_ || !Finite3(anchor->position)) return false;
+    const float radius = CoopPlacementRadius(member);
+    const vec3 up(0, 1, 0);
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        vec3 base = anchor->position;
+        if (attempt >= 8) {
+            const float ring = 1.8f + 1.4f * ((attempt - 8) / 8);
+            const float angle = ((index + attempt) % 8) * 0.7853981634f;
+            base += vec3(std::cos(angle) * ring, 0, std::sin(angle) * ring);
+        }
+        vec3 candidate;
+        if (!online->FindSafeSpot(base, anchor->GetFacing(), attempt < 8 ? index + attempt : 0, &candidate, anchor->GetID()) ||
+            std::fabs(candidate.y() - anchor->position.y()) > 0.6f ||
+            sg->bullet_world_->CheckRayCollision(anchor->position, candidate) ||
+            sg->bullet_world_->CheckRayCollision(anchor->position + up * 0.6f, candidate + up * 0.6f)) continue;
+        bool occupied = false;
+        for (Object* object : sg->movement_objects_) {
+            auto* actor = static_cast<MovementObject*>(object);
+            if (!actor->enabled_ || moving.count(actor->GetID())) continue;
+            const vec3 offset = actor->position - candidate;
+            const float clearance = radius + CoopPlacementRadius(actor);
+            if (std::fabs(offset.y()) < 1.8f && offset.x() * offset.x() + offset.z() * offset.z() < clearance * clearance) { occupied = true; break; }
+        }
+        if (occupied) continue;
+        for (const auto& spot : reserved) {
+            const vec3 offset = spot.first - candidate;
+            const float clearance = radius + spot.second;
+            if (std::fabs(offset.y()) < 1.8f && offset.x() * offset.x() + offset.z() * offset.z() < clearance * clearance) { occupied = true; break; }
+        }
+        if (!occupied) { *position = candidate; return true; }
+    }
+    return false;
+}
+
+void Online::CoopResetRegroup(SceneGraph* sg) {
+    if (!coop_regroup_pending || !coop_regroup_ready || !IsHosting() || !host_started_level ||
+        !sg || !sg->level || coop_cutscene || sg->level->DialogueCameraControl() || OnlineClockMs() < coop_regroup_next_ms) return;
+    coop_regroup_next_ms = OnlineClockMs() + 350.0;
+    MovementObject* anchor = nullptr;
+    for (const auto& player : GetPlayerStates()) {
+        if (player.is_bot || !CampaignPlayerOnMainTeam(player.player_id) || !AvatarUp(sg, player.object_id)) continue;
+        auto* human = static_cast<MovementObject*>(sg->GetObjectFromID(player.object_id));
+        if (!anchor || player.object_id == coop_regroup_anchor) anchor = human;
+    }
+    // Surviving bots may still be at their creation transforms. A human at
+    // the authored checkpoint, never a bot, anchors the whole regroup.
+    if (!anchor) return;
+    const std::set<ObjectID> moving = coop_regroup_waiting;
+    vector<std::pair<vec3, float>> reserved;
+    int index = 1;
+    for (auto it = coop_regroup_waiting.begin(); it != coop_regroup_waiting.end();) {
+        const ObjectID id = *it;
+        Object* object = sg->GetObjectFromID(id);
+        if (!object || object->GetType() != _movement_object || id == anchor->GetID() || !IsPlayerCharacter(id) || !CampaignCharacterOnMainTeam(id)) {
+            it = coop_regroup_waiting.erase(it);
+            continue;
+        }
+        auto* member = static_cast<MovementObject*>(object);
+        vec3 position;
+        if (!CoopRegroupSpot(this, sg, anchor, member, index++, moving, reserved, &position)) { ++it; continue; }
+        reserved.push_back({position, CoopPlacementRadius(member)});
+        PlaceAvatar(id, position, anchor->GetFacing(), anchor->GetID());
+        LOGI << "Overgrowth Online: checkpoint regroup, player character " << id << " beside " << anchor->GetID() << std::endl;
+        it = coop_regroup_waiting.erase(it);
+    }
+    if (coop_regroup_waiting.empty()) coop_regroup_pending = coop_regroup_ready = false;
+}
+
 bool Online::AllowScriptReset() {
     if (!IsActive() || !host_started_level) {
         return true;
@@ -3831,9 +4552,9 @@ bool Online::AllowScriptReset() {
     if (!mine.empty() && AvatarUp(sg, mine[0])) {
         return true;  // the host stands: Retry or a script, on purpose
     }
-    for (ObjectID id : PlayerAvatarIDs()) {
-        if (!IsLocalAvatar(id) && AvatarUp(sg, id)) {
-            LOGI << "Overgrowth Online: reset held, player character " << id << " is still up" << std::endl;
+    for (const auto& player : GetPlayerStates()) {
+        if (!player.is_bot && CampaignCharacterOnMainTeam(player.object_id) && (mine.empty() || player.object_id != mine[0]) && AvatarUp(sg, player.object_id)) {
+            LOGI << "Overgrowth Online: reset held, player character " << player.object_id << " is still up" << std::endl;
             return false;
         }
     }
@@ -3868,6 +4589,7 @@ void Online::CoopUpdate(SceneGraph* sg) {
     }
     TrackSafeGround(sg);
     CoopCutsceneUpdate(sg);
+    CoopResetRegroup(sg);
 
     // Revives: a client's own character, as the host asked
     // (one a teammate still drags comes back first: wait for it, a while)
@@ -3891,7 +4613,15 @@ void Online::CoopUpdate(SceneGraph* sg) {
                 waiting.push_back(r);
                 continue;
             }
+            if (r.course_anchor >= 0 && sg->level) sg->level->Message("coop_course_rebase " + to_string(r.id) + " " + to_string(r.course_anchor));
             ReviveAvatar(mo, r.pos, r.facing);
+            if (r.vitals.knocked_out >= 0 && mo->ASHasVar("knocked_out")) {
+                if (r.vitals.knocked_out && mo->HasFunction("void Ragdoll(RagdollType)")) mo->Execute("Ragdoll(_RGDL_LIMP);");
+                mo->ASSetIntVar("knocked_out", r.vitals.knocked_out);
+                mo->ASSetFloatVar("temp_health", r.vitals.temp_health);
+                mo->ASSetFloatVar("blood_health", r.vitals.blood_health);
+                mo->ASSetFloatVar("permanent_health", r.vitals.permanent_health);
+            }
         } else if (OwnPlayerCharacter(r.id) && now_ms - r.queued_ms < 5000.0) {
             waiting.push_back(r);
         }
@@ -3904,10 +4634,25 @@ void Online::CoopUpdate(SceneGraph* sg) {
         return;
     }
 
-    vector<ObjectID> players = PlayerAvatarIDs();
+    if (coop_restart_avatar >= 0) {
+        const ObjectID avatar = coop_restart_avatar;
+        coop_restart_avatar = -1;
+        if (CanCoopCheckpointRestart(coop_restart_peer, avatar)) {
+            coop_all_down_ms = -1.0;
+            LOGI << "Overgrowth Online: down human " << avatar << " requested a checkpoint restart" << std::endl;
+            sg->level->Message("reset");
+            sg->level->Message("skip_dialogue");
+            return;
+        }
+    }
 
-    // Everyone down for 5 s in a story level: the level starts over for all
-    if (players.size() < 2 || !CoopCampaign()) {
+    vector<ObjectID> players;
+    for (const auto& player : GetPlayerStates())
+        if (!player.is_bot && player.object_id >= 0 && CampaignCharacterOnMainTeam(player.object_id)) players.push_back(player.object_id);
+
+    // Every human down for 5 s in a story level: restart the checkpoint. AI cannot
+    // revive humans and must not trap them watching a surviving escort bot.
+    if (CoopRosterSize() < 2 || players.empty() || !CoopCampaign()) {
         coop_all_down_ms = -1.0;
         return;
     }
@@ -3921,7 +4666,7 @@ void Online::CoopUpdate(SceneGraph* sg) {
         coop_all_down_ms = OnlineClockMs();
     } else if (OnlineClockMs() - coop_all_down_ms > 5000.0) {
         coop_all_down_ms = -1.0;
-        LOGI << "Overgrowth Online: every player is down, the level starts over" << std::endl;
+        LOGI << "Overgrowth Online: all human teammates are down; restarting the checkpoint" << std::endl;
         sg->level->Message("reset");
         sg->level->Message("skip_dialogue");
     }
@@ -3929,23 +4674,27 @@ void Online::CoopUpdate(SceneGraph* sg) {
 
 // Host, from the level's "coop_checkpoint" message (Level::Message): everyone
 // who is down gets up beside the one who reached the checkpoint (else the
-// host, else anyone up), on safe ground
+// host, else another human up), on safe ground. Surviving AI cannot rescue a
+// human-team wipe; downed bots are revived beside the same human anchors.
 void Online::CoopCheckpoint(ObjectID by) {
     SceneGraph* sg = Engine::Instance()->GetSceneGraph();
     if (!IsHosting() || !host_started_level || sg == nullptr) {
         return;
     }
     vector<ObjectID> players = PlayerAvatarIDs();
+    players.erase(std::remove_if(players.begin(), players.end(), [this](ObjectID id) { return !CampaignCharacterOnMainTeam(id); }), players.end());
+    std::set<ObjectID> humans;
+    for (const auto& player : GetPlayerStates()) if (!player.is_bot && CampaignCharacterOnMainTeam(player.object_id)) humans.insert(player.object_id);
     vector<ObjectID> anchors;
-    if (by >= 0 && AvatarUp(sg, by)) {
+    if (humans.count(by) && AvatarUp(sg, by)) {
         anchors.push_back(by);
     }
     vector<ObjectID> mine = GetLocalAvatarIDs();
-    if (!mine.empty() && AvatarUp(sg, mine[0])) {
+    if (!mine.empty() && CampaignCharacterOnMainTeam(mine[0]) && AvatarUp(sg, mine[0])) {
         anchors.push_back(mine[0]);
     }
     for (ObjectID id : players) {
-        if (AvatarUp(sg, id)) {
+        if (humans.count(id) && AvatarUp(sg, id)) {
             anchors.push_back(id);
         }
     }
@@ -3969,107 +4718,168 @@ void Online::CoopCheckpoint(ObjectID by) {
             continue;
         }
         LOGI << "Overgrowth Online: checkpoint, player character " << id << " back up beside " << beside << std::endl;
+        if (sg->level) sg->level->Message("coop_course_rebase " + to_string(id) + " " + to_string(beside));
         if (IsLocalAvatar(id)) {
             ReviveAvatar(static_cast<MovementObject*>(o), pos, facing);
         } else {
             Send<OnlineMessages::SendLevelMessage>("ohg revive " + to_string((int)GetOriginalID(id)) + " " +
                                                    to_string(pos.x()) + " " + to_string(pos.y()) + " " + to_string(pos.z()) + " " +
-                                                   to_string(facing.x()) + " " + to_string(facing.z()));
+                                                   to_string(facing.x()) + " " + to_string(facing.z()) + " " + to_string((int)GetOriginalID(beside)));
         }
     }
 }
 
 void Online::CoopZoneRespawn(SceneGraph* sg) {
-    const double kRespawnMs = 4000.0;  // (seen dying, and watching a teammate, a while first)
-    ObjectID me = IsHosting() ? HostAvatarID() : GetOwnPlayerState().object_id;
-    Object* o = sg != nullptr && me >= 0 && host_started_level && !coop_cutscene && IsLocalAvatar(me) ? sg->GetObjectFromID(me) : nullptr;
-    MovementObject* mo = o != nullptr && o->GetType() == _movement_object ? static_cast<MovementObject*>(o) : nullptr;
-    bool lost = mo != nullptr && mo->NetworkVitalsSupported() && mo->ASHasVar("zone_killed") && mo->ASHasVar("fall_death") &&
-                mo->ASGetIntVar("knocked_out") != 0 &&
-                (mo->ASGetIntVar("zone_killed") != 0 || mo->ASGetBoolVar("fall_death") || mo->position[1] < -90.0f) &&
-                PlayerAvatarIDs().size() >= 2 && CoopCampaign();
-    if (!lost) {
-        coop_lost_since_ms = -1.0;
+    const double kRespawnMs = 4000.0;
+    static std::map<ObjectID, double> lost_since;
+    if (sg == nullptr || !host_started_level || coop_cutscene || PlayerAvatarIDs().size() < 2 || !CoopCampaign()) {
+        lost_since.clear();
         return;
     }
-    double now = OnlineClockMs();
-    if (coop_lost_since_ms < 0.0) {
-        coop_lost_since_ms = now;
-        LOGI << "Overgrowth Online: player character " << me << " died where nobody can reach it (zone " << mo->ASGetIntVar("zone_killed")
-             << ", fall " << mo->ASGetBoolVar("fall_death") << ", y " << mo->position[1] << ")" << std::endl;
-    }
-    if (now - coop_lost_since_ms < kRespawnMs) {
-        return;
-    }
-
-    // Beside the nearest teammate who is up (none: everyone down, the host's reset comes)
-    vector<std::pair<float, ObjectID>> up;
-    for (ObjectID id : PlayerAvatarIDs()) {
-        if (id != me && AvatarUp(sg, id)) {
-            up.push_back({distance_squared(static_cast<MovementObject*>(sg->GetObjectFromID(id))->position, mo->position), id});
+    const double now = OnlineClockMs();
+    for (const auto& player : GetLocalPlayerStates()) {
+        const ObjectID me = player.object_id;
+        if (!CampaignCharacterOnMainTeam(me)) { lost_since.erase(me); continue; }
+        Object* object = IsLocalAvatar(me) ? sg->GetObjectFromID(me) : nullptr;
+        auto* mo = object && object->GetType() == _movement_object ? static_cast<MovementObject*>(object) : nullptr;
+        const bool lost = mo && mo->NetworkVitalsSupported() && mo->ASHasVar("zone_killed") && mo->ASHasVar("fall_death") &&
+            mo->ASGetIntVar("knocked_out") != 0 &&
+            (mo->ASGetIntVar("zone_killed") != 0 || mo->ASGetBoolVar("fall_death") || mo->position[1] < -90.0f);
+        if (!lost) { lost_since.erase(me); continue; }
+        auto timer = lost_since.emplace(me, now).first;
+        if (now - timer->second < kRespawnMs) continue;
+        vector<std::pair<float, ObjectID>> anchors;
+        for (const auto& teammate : GetPlayerStates()) {
+            const ObjectID id = teammate.object_id;
+            if (!teammate.is_bot && id != me && CampaignPlayerOnMainTeam(teammate.player_id) && AvatarUp(sg, id))
+                anchors.push_back({distance_squared(static_cast<MovementObject*>(sg->GetObjectFromID(id))->position, mo->position), id});
         }
-    }
-    std::sort(up.begin(), up.end());
-    for (const auto& a : up) {
-        vec3 pos, facing;
-        if (SpotBeside(this, sg, a.second, std::max(1, GuestIndex(me)), &pos, &facing)) {
-            LOGI << "Overgrowth Online: player character " << me << " back up beside " << a.second << std::endl;
-            coop_lost_since_ms = -1.0;
-            ReviveAvatar(mo, pos, facing);
-            return;
+        std::sort(anchors.begin(), anchors.end());
+        bool revived = false;
+        for (const auto& anchor : anchors) {
+            vec3 position, facing;
+            if (SpotBeside(this, sg, anchor.second, std::max(1, GuestIndex(me)), &position, &facing)) {
+                if (sg->level) sg->level->Message("coop_course_rebase " + to_string(me) + " " + to_string(anchor.second));
+                ReviveAvatar(mo, position, facing);
+                lost_since.erase(me);
+                revived = true;
+                break;
+            }
         }
+        if (!revived) timer->second = now - kRespawnMs + 1000.0;
     }
-    coop_lost_since_ms = now - kRespawnMs + 1000.0;  // (no safe ground beside anyone: again in a second)
 }
 
-// Every machine. A dialogue is the host's character's scene: the guests'
-// characters aren't in it (hidden here; level.as holds a client's own one
-// still). When it ends, each guest stands up beside the host
+// Every machine, every frame. The authored story actor keeps its scripted
+// choreography. Extra humans, including later joins, wait outside that scene.
 void Online::CoopCutsceneUpdate(SceneGraph* sg) {
-    bool cutscene = host_started_level && sg != nullptr && sg->level != nullptr && sg->level->DialogueCameraControl();
-    ObjectID host = HostAvatarID();
-
-    if (cutscene && host >= 0) {
+    const bool cutscene = sg != nullptr && sg->level != nullptr &&
+        (sg->level->DialogueCameraControl() || (IsClient() && RemoteCutsceneActive()));
+    const ObjectID main = CampaignMainAvatarID();
+    // ChangeLevel clears the old objects/hidden IDs before the new scene can
+    // reuse their IDs. Its saved state must never be applied to those objects.
+    if (!coop_cutscene && coop_hidden.empty()) coop_cutscene_players.clear();
+    if (cutscene && main >= 0) {
         for (ObjectID id : PlayerAvatarIDs()) {
-            Object* o = id != host ? sg->GetObjectFromID(id) : nullptr;
+            Object* o = id != main ? sg->GetObjectFromID(id) : nullptr;
             if (o == nullptr || o->GetType() != _movement_object) {
                 continue;
             }
-            static_cast<MovementObject*>(o)->visible = false;  // (every frame: aschar.as Reset shows it again)
-            if (std::find(coop_hidden.begin(), coop_hidden.end(), id) == coop_hidden.end()) {
+            MovementObject* actor = static_cast<MovementObject*>(o);
+            auto saved = coop_cutscene_players.find(id);
+            if (saved == coop_cutscene_players.end()) {
+                CutscenePlayerState state;
+                state.visible = actor->visible;
+                state.position = actor->position;
+                if (actor->ASHasVar("dialogue_control")) state.dialogue_control = actor->ASGetBoolVar("dialogue_control");
+                if (actor->ASHasVar("coop_cutscene_hold")) state.hold = actor->ASGetBoolVar("coop_cutscene_hold");
+                if (auto* position = static_cast<vec3*>(actor->as_context->GetVarPtr("dialogue_position"))) state.dialogue_position = *position;
+                if (actor->ASHasVar("dialogue_rotation")) state.dialogue_rotation = actor->ASGetFloatVar("dialogue_rotation");
+                if (actor->rigged_object()) {
+                    const auto& bones = actor->rigged_object()->skeleton_.physics_bones;
+                    state.bones.resize(bones.size());
+                    for (size_t bone = 0; bone < bones.size(); ++bone)
+                        if (bones[bone].bullet_object) state.bones[bone] = bones[bone].bullet_object->GetTransform();
+                }
+                saved = coop_cutscene_players.emplace(id, state).first;
                 coop_hidden.push_back(id);
                 LOGI << "Overgrowth Online: cutscene, player character " << id << " hidden" << std::endl;
             }
+            // Do not depend on an enter event: resets and joins can happen in
+            // the middle of a dialogue, and received snapshots can show a proxy.
+            actor->visible = false;
+            actor->position = saved->second.position;
+            actor->velocity = vec3(0.0f);
+            if (actor->ASHasVar("coop_cutscene_hold")) actor->ASSetBoolVar("coop_cutscene_hold", true);
+            if (actor->rigged_object() && !actor->rigged_object()->animated) {
+                auto& bones = actor->rigged_object()->skeleton_.physics_bones;
+                for (size_t bone = 0; bone < std::min(bones.size(), saved->second.bones.size()); ++bone) {
+                    if (BulletObject* body = bones[bone].bullet_object) {
+                        body->SetTransform(saved->second.bones[bone]);
+                        body->SetLinearVelocity(vec3(0.0f));
+                        body->SetAngularVelocity(vec3(0.0f));
+                        body->UpdateTransform();
+                    }
+                }
+            }
         }
     }
-    if (cutscene == coop_cutscene) {
-        return;
-    }
+    const bool changed = coop_cutscene != cutscene;
     coop_cutscene = cutscene;
-    if (cutscene) {
-        return;
-    }
+    if (changed && IsHosting()) BroadcastLobby();
+    if (cutscene) return;
+    if (coop_cutscene_players.empty()) return;
 
-    for (ObjectID id : coop_hidden) {
+    std::map<PlayerID, ObjectID> ordered_players;
+    for (const auto& player : GetPlayerStates())
+        if (player.object_id != main && player.object_id != static_cast<ObjectID>(-1)) ordered_players[player.player_id] = player.object_id;
+    std::map<ObjectID, int> placement_slots;
+    int placement_index = 1;
+    for (const auto& player : ordered_players) placement_slots[player.second] = placement_index++;
+    for (const auto& entry : coop_cutscene_players) {
+        const ObjectID id = entry.first;
         Object* o = sg != nullptr ? sg->GetObjectFromID(id) : nullptr;
-        if (o != nullptr && o->GetType() == _movement_object) {
-            static_cast<MovementObject*>(o)->visible = true;
+        if (o == nullptr || o->GetType() != _movement_object) continue;
+        MovementObject* actor = static_cast<MovementObject*>(o);
+        const CutscenePlayerState& saved = entry.second;
+        if (actor->ASHasVar("coop_cutscene_hold")) actor->ASSetBoolVar("coop_cutscene_hold", saved.hold);
+        if (actor->ASHasVar("dialogue_control")) {
+            actor->ASSetBoolVar("dialogue_control", saved.dialogue_control);
         }
+        if (auto* position = static_cast<vec3*>(actor->as_context->GetVarPtr("dialogue_position"))) *position = saved.dialogue_position;
+        if (actor->ASHasVar("dialogue_rotation")) actor->ASSetFloatVar("dialogue_rotation", saved.dialogue_rotation);
+        actor->visible = saved.visible;
+        if (!IsLocalAvatar(id) || id == main || saved.dialogue_control || saved.hold || !CampaignCharacterOnMainTeam(id)) continue;
+        // Every local extra is placed, not just the client's first player.
+        // Keep its combat/health state; this is a teleport, not a revive.
+        vec3 position, facing;
+        const auto slot = placement_slots.find(id);
+        if (SpotBeside(this, sg, main, slot != placement_slots.end() ? slot->second : placement_index++, &position, &facing)) {
+            if (sg->level) sg->level->Message("coop_course_rebase " + to_string(id) + " " + to_string(main));
+            const vec3 offset = position - actor->position;
+            if (actor->rigged_object() && !actor->rigged_object()->animated) {
+                for (auto& bone : actor->rigged_object()->skeleton_.physics_bones) {
+                    if (BulletObject* body = bone.bullet_object) {
+                        mat4 transform = body->GetTransform();
+                        transform.SetTranslationPart(transform.GetTranslationPart() + offset);
+                        body->SetTransform(transform);
+                        body->SetLinearVelocity(vec3(0.0f));
+                        body->SetAngularVelocity(vec3(0.0f));
+                        body->UpdateTransform();
+                    }
+                }
+            }
+            actor->position = position;
+            actor->velocity = vec3(0.0f);
+            actor->SetRotationFromFacing(facing);
+            actor->Execute("SetCameraFromFacing(); FixDiscontinuity();");
+        }
+        pending_revives.erase(std::remove_if(pending_revives.begin(), pending_revives.end(),
+                                             [id](const PendingRevive& revive) { return revive.id == id; }),
+                              pending_revives.end());
     }
     coop_hidden.clear();
-
-    // Our own character, a guest's: beside the host, facing its way (a revive
-    // that came during the cutscene is this now)
-    ObjectID me = IsHosting() ? -1 : GetOwnPlayerState().object_id;
-    pending_revives.erase(std::remove_if(pending_revives.begin(), pending_revives.end(),
-                                         [&](const PendingRevive& r) { return r.id == me; }),
-                          pending_revives.end());
-    Object* o = me >= 0 && me != host && IsLocalAvatar(me) ? sg->GetObjectFromID(me) : nullptr;
-    vec3 pos, facing;
-    if (o != nullptr && o->GetType() == _movement_object && SpotBeside(this, sg, host, std::max(1, GuestIndex(me)), &pos, &facing)) {
-        LOGI << "Overgrowth Online: cutscene over, player character " << me << " beside the host's " << host << std::endl;
-        ReviveAvatar(static_cast<MovementObject*>(o), pos, facing);
-    }
+    coop_cutscene_players.clear();
 }
 
 // Every machine, once a frame after the game updates: while our own character
@@ -4096,11 +4906,11 @@ void Online::CoopSpectateUpdate(SceneGraph* sg) {
         }
         spectate_target = -1;
         spectate_name.clear();
-        spectate_next = false;
+        spectate_next = spectate_previous = false;
         return;
     }
 
-    // Whose: the same one while they stay up; attack: the next; else the nearest
+    // Keep the same target while it stays up; previous/next wrap the roster.
     auto at = std::find(up.begin(), up.end(), spectate_target);
     ObjectID target = spectate_target;
     if (at == up.end()) {
@@ -4115,8 +4925,10 @@ void Online::CoopSpectateUpdate(SceneGraph* sg) {
         }
     } else if (spectate_next) {
         target = *(++at == up.end() ? up.begin() : at);
+    } else if (spectate_previous) {
+        target = *(at == up.begin() ? up.end() - 1 : at - 1);
     }
-    spectate_next = false;
+    spectate_next = spectate_previous = false;
 
     MovementObject* mo = static_cast<MovementObject*>(sg->GetObjectFromID(target));
     Camera* cam = ActiveCameras::GetCamera(0);  // (ours: a host's other cameras are its players' virtual ones)
@@ -4153,12 +4965,51 @@ void Online::CoopSpectateUpdate(SceneGraph* sg) {
 
 // Client: "ohg revive <common id> x y z"; runs in LateUpdate
 void Online::CoopReviveRequest(const string& msg) {
-    int cid = 0;
+    int cid = 0, anchor = -1;
     float x = 0.0f, y = 0.0f, z = 0.0f, fx = 0.0f, fz = 0.0f;
-    int n = sscanf(msg.c_str(), "ohg revive %d %f %f %f %f %f", &cid, &x, &y, &z, &fx, &fz);
-    if (n == 4 || n == 6) {
-        pending_revives.push_back({GetObjectID(cid), vec3(x, y, z), vec3(fx, 0.0f, fz), OnlineClockMs()});
+    SavedVitals vitals;
+    int n = sscanf(msg.c_str(), "ohg revive %d %f %f %f %f %f %d %d %f %f %f", &cid, &x, &y, &z, &fx, &fz, &anchor,
+                   &vitals.knocked_out, &vitals.temp_health, &vitals.blood_health, &vitals.permanent_health);
+    if (n == 11 && (vitals.knocked_out < 0 || vitals.knocked_out > 2 || !std::isfinite(vitals.temp_health) ||
+                    !std::isfinite(vitals.blood_health) || !std::isfinite(vitals.permanent_health))) return;
+    if (n == 4 || n == 6 || n == 7 || n == 11) {
+        pending_revives.push_back({GetObjectID(cid), vec3(x, y, z), vec3(fx, 0.0f, fz), OnlineClockMs(), anchor >= 0 ? GetObjectID(anchor) : -1, vitals});
     }
+}
+
+static MovementObject* RestoreCharacter(ObjectID id) {
+    SceneGraph* graph = Engine::Instance()->GetSceneGraph();
+    Object* object = graph && id >= 0 ? graph->GetObjectFromID(id) : nullptr;
+    return object && object->GetType() == _movement_object ? static_cast<MovementObject*>(object) : nullptr;
+}
+
+bool Online::CanProgressionRestoreHealth(PlayerID player) const {
+    if (!online_session) return false;
+    auto seat = online_session->player_states.find(player);
+    if (seat == online_session->player_states.end()) return false;
+    auto* character = RestoreCharacter(seat->second.object_id);
+    return character && character->GetHealthRestoreState().Injured();
+}
+
+bool Online::ProgressionRestoreHealth(PlayerID player, float fraction) {
+    if (!IsHosting() || !(fraction > 0 && fraction <= 1) || !CanProgressionRestoreHealth(player)) return false;
+    auto* character = RestoreCharacter(online_session->player_states.at(player).object_id);
+    const bool phase = !character->net_restore_phase;
+    character->RequestHealthRestore(phase, fraction);
+    if (!local_only_session_) {
+        // All peers remember the request in case another machine takes over
+        // the character for a throw or a grab while it is in flight.
+        std::ostringstream command;
+        command << "ohg heal " << GetOriginalID(character->GetID()) << ' ' << int(phase) << ' '
+                << std::setprecision(std::numeric_limits<float>::max_digits10) << fraction;
+        Send<OnlineMessages::SendLevelMessage>(command.str());
+    }
+    return true;
+}
+
+void Online::ReceiveHealthRestore(CommonObjectID id, bool phase, float fraction) {
+    if (!IsClient() || !(fraction > 0 && fraction <= 1)) return;
+    if (auto* character = RestoreCharacter(GetObjectID(id))) character->RequestHealthRestore(phase, fraction);
 }
 
 // Our player's character (by the player states: a teammate dragging it runs it for now)
@@ -4168,7 +5019,7 @@ bool Online::OwnPlayerCharacter(ObjectID id) const {
     }
     for (const auto& it : online_session->player_states) {
         if (it.second.object_id == id) {
-            return it.first == online_session->local_player_id;
+            return it.second.peer_id == LocalPeerID();
         }
     }
     return false;
@@ -4186,16 +5037,23 @@ static bool OwnPlayerCharacterOfAnyone(ObjectID id) {
 
 // Host: a player's character up at `pos` (facing `facing`, if any) on the
 // machine whose player it is (online arenas: round starts; co-op revives)
-void Online::PlaceAvatar(ObjectID id, const vec3& pos, const vec3& facing) {
+void Online::PlaceAvatar(ObjectID id, const vec3& pos, const vec3& facing, ObjectID course_anchor, const SavedVitals* vitals) {
     if (!IsHosting()) {
         return;
     }
+    if (!vitals || vitals->knocked_out <= 0) {
+        PlayerState seat;
+        if (TryGetPlayerState(seat, id)) CommitRespawnTeam(seat.player_id);
+    }
     if (OwnPlayerCharacter(id) || (IsLocalAvatar(id) && !OwnPlayerCharacterOfAnyone(id))) {
-        pending_revives.push_back({id, pos, facing, OnlineClockMs()});  // (CoopUpdate, outside the calling script)
+        pending_revives.push_back({id, pos, facing, OnlineClockMs(), course_anchor, vitals ? *vitals : SavedVitals{}});  // (CoopUpdate, outside the calling script)
     } else {
-        Send<OnlineMessages::SendLevelMessage>("ohg revive " + to_string((int)GetOriginalID(id)) + " " + to_string(pos.x()) + " " +
-                                               to_string(pos.y()) + " " + to_string(pos.z()) + " " + to_string(facing.x()) + " " +
-                                               to_string(facing.z()));
+        std::string message = "ohg revive " + to_string((int)GetOriginalID(id)) + " " + to_string(pos.x()) + " " +
+                              to_string(pos.y()) + " " + to_string(pos.z()) + " " + to_string(facing.x()) + " " +
+                              to_string(facing.z()) + " " + to_string(course_anchor >= 0 ? (int)GetOriginalID(course_anchor) : -1);
+        if (vitals) message += " " + to_string(vitals->knocked_out) + " " + to_string(vitals->temp_health) +
+                               " " + to_string(vitals->blood_health) + " " + to_string(vitals->permanent_health);
+        Send<OnlineMessages::SendLevelMessage>(message);
     }
 }
 
@@ -4231,7 +5089,7 @@ void Online::ReviveAvatar(MovementObject* mo, const vec3& pos, const vec3& facin
     if (length_squared(facing) > 0.01f) {  // turned that way, the camera behind
         vec3 f = normalize(facing);
         mo->Execute("this_mo.SetRotationFromFacing(vec3(" + to_string(f.x()) + ", 0.0f, " + to_string(f.z()) +
-                    ")); SetCameraFromFacing(); SetOnGround(true); FixDiscontinuity();");
+                    ")); " + (mo->controlled ? "SetCameraFromFacing(); " : "") + "SetOnGround(true); FixDiscontinuity();");
     }
 }
 
@@ -4288,6 +5146,11 @@ void Online::UpdateObjects(SceneGraph* scenegraph_) {
 
     if (IsHosting()) {
         if (is_tick) {
+            for (auto it = item_stream_sent.begin(); it != item_stream_sent.end();) {
+                Object* item = scenegraph_->GetObjectFromID(it->first);
+                if (!item || item->GetType() != _item_object) it = item_stream_sent.erase(it);
+                else ++it;
+            }
             for (Object* o : scenegraph_->objects_) {
                 switch (o->GetType()) {
                     case _env_object:
@@ -4300,8 +5163,22 @@ void Online::UpdateObjects(SceneGraph* scenegraph_) {
 
                     case _item_object: {
                         ItemObject* item = static_cast<ItemObject*>(o);
-                        if (!item->IsHeld() && item->StuckInWhom() == -1) {  // those follow their character everywhere
-                            Send<OnlineMessages::ItemUpdate>(item);
+                        if (!item->IsHeld() && item->StuckInWhom() == -1) {
+                            const mat4 transform = item->GetNetworkTransform();
+                            auto previous = item_stream_sent.find(item->GetID());
+                            bool changed = previous == item_stream_sent.end();
+                            if (!changed) for (int i = 0; i < 16; ++i) {
+                                if (std::fabs(transform.entries[i] - previous->second.transform.entries[i]) > 0.0005f) changed = true;
+                            }
+                            if (changed || OnlineClockMs() - previous->second.sent_ms >= 1000.0) {
+                                Send<OnlineMessages::ItemUpdate>(item);
+                                item_stream_sent[item->GetID()] = {transform, OnlineClockMs()};
+                                ++item_updates_sent;
+                            } else {
+                                ++item_updates_idle_skipped;
+                            }
+                        } else {
+                            item_stream_sent.erase(item->GetID());
                         }
                         break;
                     }
@@ -4358,7 +5235,7 @@ bool Online::IsLobbyFull() {
     }
     // Overgrowth Online: connections still joining count too (a flood of
     // half-open ones can't go past the limit; connection ids are 8 bits)
-    return GetPlayerLimit() <= std::max<size_t>(GetPlayerCount(), peers + 1);
+    return peers >= 254;  // transport peer IDs are bytes; local player IDs are independent
 }
 
 void Online::AddFreeAvatarsIds() {
@@ -4398,7 +5275,14 @@ ObjectID Online::GetFreeAvatarID() {
     return avatarID;
 }
 
-void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
+void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data, bool greeted) {
+    if (!IsActive()) {
+        // Callbacks already queued by GNS/Steam can arrive after Cancel or a
+        // terminal callback. They belong to the retiring session, not a new
+        // peer, and must not touch its shutdown queues.
+        net.CloseConnection(data->conn_id, ConnectionClosedReason::DISCONNECTED);
+        return;
+    }
     switch (data->conn_info.connection_state) {
         case NetFrameworkConnectionState::Connecting: {
             if (IsHosting()) {
@@ -4427,7 +5311,7 @@ void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
             ConnectionClosedReason reason = data->conn_info.end_reason;
             CloseConnection(data->conn_id, reason);
             if (IsClient()) {
-                QueueStopMultiplayer();  // the main loop stops it (we may be on the network thread)
+                QueueStopMultiplayer(true);  // preserve an unfinished handoff for rollback
 
                 if (ConnectionClosedReasonUtil::IsUnusualReason(reason)) {
                     string error = ConnectionClosedReasonUtil::GetErrorMessage(reason);
@@ -4439,12 +5323,17 @@ void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
         }
 
         case NetFrameworkConnectionState::ProblemDetectedLocally: {
+            if (IsClient() && direct_alternative_.exchange(false)) {
+                net.CloseConnection(data->conn_id, ConnectionClosedReason::DISCONNECTED);
+                retry_direct_ = true;
+                break;
+            }
             ConnectionClosedReason reason = data->conn_info.end_reason;
             CloseConnection(data->conn_id, reason);
 
             if (IsClient()) {
                 // Lost the host: leave the session (it used to stay half open)
-                QueueStopMultiplayer();
+                QueueStopMultiplayer(true);
 
                 if (ConnectionClosedReasonUtil::IsUnusualReason(reason)) {
                     string error = ConnectionClosedReasonUtil::GetErrorMessage(reason);
@@ -4461,7 +5350,8 @@ void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
         }
 
         case NetFrameworkConnectionState::Connected: {
-            AddPeer(data);
+            direct_alternative_ = false;
+            AddPeer(data, greeted);
             break;
         }
 
@@ -4503,6 +5393,7 @@ void Online::ActivateGameOverlayInviteDialog() {
 // lobby carries the invite and "Join Game"; open from the level's start, so
 // friends can join without one (Join a friend)
 bool Online::OpenToFriends(bool overlay) {
+    if (local_only_session_) return false;
 #if ENABLE_STEAMWORKS
     SteamworksMatchmaking* matchmaking = Steamworks::Instance()->GetMatchmaking();
     if (matchmaking == nullptr || !IsHosting()) {
@@ -4525,6 +5416,7 @@ bool Online::OpenToFriends(bool overlay) {
 // Overgrowth Online (host, Steam): what friends see in Join a friend: the
 // campaign and level, the player count, our mods (they must match)
 void Online::UpdateFriendPresence(SceneGraph* scenegraph) {
+    if (local_only_session_) return;
 #if ENABLE_STEAMWORKS
     SteamworksMatchmaking* matchmaking = Steamworks::Instance()->GetMatchmaking();
     Engine* engine = Engine::Instance();
@@ -4546,6 +5438,7 @@ void Online::UpdateFriendPresence(SceneGraph* scenegraph) {
             }
         }
     }
+    if (game.empty() && lobby_waiting_) game = lobby_mode_.empty() ? "Lobby" : "Lobby: " + lobby_mode_;
     if (game.empty() && scenegraph != nullptr) {
         game = scenegraph->level_name_;
     }
@@ -4634,19 +5527,39 @@ void Online::ConnectP2P(uint64_t steam_id) {
     }
 }
 
+void Online::CloseHostBrowser() { HostDirectory::Close(net); }
+
 void Online::ConnectByIPAddress(const string& address) {
-    if (!IsActive()) {
-        StartMultiplayer(MultiplayerMode::Client);
+    if (IsActive() || online_session) return;
+    StartMultiplayer(MultiplayerMode::Client);
+    direct_address_ = address;
+    direct_lookup_ = HostDirectory::Resolve(address);
+    UpdateDirectConnection();
+}
 
-        NetConnectionID conn_id;
-
-        if (net.ConnectByIPAddress(address, &conn_id) == false) {
-            StopMultiplayer();
-        } else {
-            pending_connection = conn_id;  // (closed if the player cancels: StopMultiplayer)
+void Online::UpdateDirectConnection() {
+    if (direct_lookup_) {
+        if (!HostDirectory::Resolved(direct_lookup_, direct_candidates_)) return;
+        direct_lookup_.reset();
+    } else if (!retry_direct_.exchange(false)) return;
+    has_pending_connection = false;
+    while (!direct_candidates_.empty()) {
+        auto candidate = direct_candidates_.front();
+        direct_candidates_.erase(direct_candidates_.begin());
+        direct_alternative_ = !direct_candidates_.empty();
+#ifdef USE_GNS_NETWORK_FRAMEWORK
+        // Leave time for other DNS answers inside the connecting menu deadline.
+        bool opened = net.ConnectByIPAddress(candidate, &pending_connection, direct_candidates_.empty() ? 0 : 3000);
+#else
+        bool opened = net.ConnectByIPAddress(candidate, &pending_connection);
+#endif
+        if (opened) {
             has_pending_connection = true;
+            return;
         }
     }
+    Engine::Instance()->QueueErrorMessage("Connection failed", "Could not resolve or connect to " + direct_address_);
+    QueueStopMultiplayer();
 }
 
 uint8_t Online::GetBindID(string binding_name) {
@@ -4666,8 +5579,13 @@ void Online::NetworkDataThread() {
     while (IsActive()) {
         uint64_t sent_before = net_msgs_out.load();
         net.Update();
+        // A terminal connection callback can queue shutdown inside Update.
+        // Its socket is already closed; do not receive or send on it again.
+        if (!IsActive()) break;
         int received = CheckNewMessages();
+        if (!IsActive()) break;
         SendMessages();
+        if (!IsActive()) break;
         FlushDelayedSends();
 
         if (received == 0 && net_msgs_out.load() == sent_before) {
@@ -4688,6 +5606,38 @@ void Online::SendMessages() {
     if (IsHosting()) {
         SendStateMessages();
     }
+}
+
+namespace {
+int MessageLane(OnlineMessageType type) {
+    static const std::vector<OnlineMessageType> state = {
+        message_handler.GetMessageType<OnlineMessages::CharacterSnapshots>(),
+        message_handler.GetMessageType<OnlineMessages::ItemUpdate>(),
+        message_handler.GetMessageType<OnlineMessages::EnvObjectUpdate>(),
+        message_handler.GetMessageType<OnlineMessages::MorphTargetUpdate>(),
+        message_handler.GetMessageType<OnlineMessages::CameraTransformMessage>()};
+    static const std::vector<OnlineMessageType> cosmetic = {
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupGainMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupRelativeMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupRelativeGainMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundGroupVoiceMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlayGroupPriorityMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundLocationMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundImpactItemMessage>(),
+        message_handler.GetMessageType<OnlineMessages::AudioPlaySoundMessage>(),
+        message_handler.GetMessageType<OnlineMessages::MaterialSoundEvent>(),
+        message_handler.GetMessageType<OnlineMessages::WhooshSoundMessage>()};
+    if (std::find(state.begin(), state.end(), type) != state.end()) return 1;
+    if (std::find(cosmetic.begin(), cosmetic.end(), type) != cosmetic.end()) return 2;
+    return 0;
+}
+bool ImmediateControl(OnlineMessageType type) {
+    return type == message_handler.GetMessageType<OnlineMessages::HitRequest>() ||
+           type == message_handler.GetMessageType<OnlineMessages::HitResult>() ||
+           type == message_handler.GetMessageType<OnlineMessages::OwnerOverride>() ||
+           type == message_handler.GetMessageType<OnlineMessages::ItemLaunch>();
+}
 }
 
 void Online::SendMessageObjects() {
@@ -4735,11 +5685,12 @@ void Online::SendMessageObjects() {
             package_header.package_type = PackageHeader::Type::MESSAGE_OBJECT;
             package_header.message_ref = outgoing_message.message;
 
-            binn* l = package_header.Serialize();
-
-            size_t compressed_size = CompressData(compressed_serialization_buffer, binn_ptr(l), binn_size(l));
-
-            binn_free(l);
+            size_t compressed_size = 0;
+            if (!online_session->connected_peers.empty()) {
+                binn* l = package_header.Serialize();
+                compressed_size = CompressData(compressed_serialization_buffer, binn_ptr(l), binn_size(l));
+                binn_free(l);
+            }
 
             for (auto& peer : online_session->connected_peers) {
                 bool send_message = true;
@@ -4752,7 +5703,11 @@ void Online::SendMessageObjects() {
                 }
 
                 if (send_message) {
-                    SendMessageToConnection(peer.conn_id, compressed_serialization_buffer.data(), compressed_size, omb->reliable_delivery, i + 1 == online_session->outgoing_messages.size());
+                    const auto type = message_handler.GetMessageType(outgoing_message.message);
+                    const int lane = MessageLane(type);
+                    SendMessageToConnection(peer.conn_id, compressed_serialization_buffer.data(), compressed_size,
+                                            omb->reliable_delivery && lane != 2,
+                                            ImmediateControl(type) || i + 1 == online_session->outgoing_messages.size(), lane);
                 }
             }
 
@@ -4772,6 +5727,14 @@ void Online::SendMessageObjects() {
                             }
                         }
                     }
+                    if (message_handler.GetMessageType(outgoing_message.message) == message_handler.GetMessageType<OnlineMessages::CampaignScale>()) {
+                        auto& stored = online_session->persistent_outgoing_messages;
+                        const auto character = static_cast<OnlineMessages::CampaignScale*>(omb)->character;
+                        stored.erase(std::remove_if(stored.begin(), stored.end(), [character](const OnlineMessageRef& old) {
+                            return message_handler.GetMessageType(old) == message_handler.GetMessageType<OnlineMessages::CampaignScale>() &&
+                                static_cast<OnlineMessages::CampaignScale*>(old.GetData())->character == character;
+                        }), stored.end());
+                    }
                     online_session->persistent_outgoing_messages.push_back(outgoing_message.message);
                 }
             }
@@ -4781,9 +5744,7 @@ void Online::SendMessageObjects() {
     }
 
     online_session->outgoing_messages.clear();
-
     online_session->outgoing_messages_lock.unlock();
-
     online_session->connected_peers_lock.unlock();
 }
 
@@ -4810,7 +5771,7 @@ static double NetSimNowMs() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-void Online::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush) {
+void Online::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint32_t bytes, bool reliable, bool flush, int lane) {
     int latency = net_sim_latency_ms.load() + net_sim_conn_latency_ms[conn_id].load();
     int jitter = net_sim_jitter_ms.load() + net_sim_conn_jitter_ms[conn_id].load();
     float loss = net_sim_loss.load();
@@ -4818,7 +5779,11 @@ void Online::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint
     if (latency <= 0 && jitter <= 0 && loss <= 0.0f && net_sim_queue.empty()) {
         net_bytes_out += bytes;
         ++net_msgs_out;
+#ifdef USE_GNS_NETWORK_FRAMEWORK
+        net.SendMessageToConnection(conn_id, buffer, bytes, reliable, flush, lane);
+#else
         net.SendMessageToConnection(conn_id, buffer, bytes, reliable, flush);
+#endif
         return;
     }
 
@@ -4830,13 +5795,13 @@ void Online::SendMessageToConnection(NetConnectionID conn_id, char* buffer, uint
     double release = NetSimNowMs() + latency + (jitter > 0 ? rand() % (jitter + 1) : 0);
 
     for (auto it = net_sim_queue.rbegin(); it != net_sim_queue.rend(); ++it) {
-        if (it->conn_id == conn_id) {
-            release = std::max(release, it->release_ms);  // keep order per connection
+        if (it->conn_id == conn_id && it->lane == lane) {
+            release = std::max(release, it->release_ms);  // keep order within each lane
             break;
         }
     }
 
-    net_sim_queue.push_back({conn_id, std::vector<char>(buffer, buffer + bytes), reliable, release});
+    net_sim_queue.push_back({conn_id, std::vector<char>(buffer, buffer + bytes), reliable, release, lane});
 }
 
 void Online::FlushDelayedSends() {
@@ -4862,7 +5827,11 @@ void Online::FlushDelayedSends() {
         if (connected) {
             net_bytes_out += it->data.size();
             ++net_msgs_out;
+#ifdef USE_GNS_NETWORK_FRAMEWORK
+            net.SendMessageToConnection(it->conn_id, it->data.data(), (uint32_t)it->data.size(), it->reliable, true, it->lane);
+#else
             net.SendMessageToConnection(it->conn_id, it->data.data(), (uint32_t)it->data.size(), it->reliable, true);
+#endif
         }
 
         it = net_sim_queue.erase(it);

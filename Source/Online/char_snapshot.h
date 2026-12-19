@@ -64,6 +64,10 @@ struct Morph {
 const uint8_t kVitalOnGround = 1;
 const uint8_t kVitalStartled = 2;
 const uint8_t kVitalBlocking = 4;
+const uint8_t kVitalHasWound = 8;       // active bleeding, burning or depleted knockout shield
+const uint8_t kVitalRestorePhase = 16;  // acknowledges the last in-place heal on the simulation owner
+const uint8_t kVitalRestoreSucceeded = 32;
+const uint8_t kVitalUnaware = 64;
 
 struct Vitals {
     bool valid = false;
@@ -116,7 +120,10 @@ struct Frame {
 //    uint8 primary slot, uint8 filled slots, per: uint8 slot, int32 item]
 //   flags byte: 1 = morphs, 2 = vitals, 4 = resumed after standing still
 // With a rig, bones whose joints hold go without a position (most of them)
-void Write(std::vector<uint8_t>& out, const Frame& f, const Rig* rig = nullptr, int* positions_sent = nullptr);
+// An optional second, distinct buffer receives the same record without vitals.
+// Both outputs append, so each can also be used to build a bundle.
+void Write(std::vector<uint8_t>& out, const Frame& f, const Rig* rig = nullptr, int* positions_sent = nullptr,
+           std::vector<uint8_t>* without_vitals = nullptr);
 
 // Reads the record at offset and advances it. False on malformed data.
 // Bones sent without a position are marked derived: call Resolve.
@@ -162,6 +169,13 @@ class Buffer {
     // Morphs are not interpolated (applied on arrival).
     bool Sample(double now_ms, Frame& out);
 
+    // Received root position at owner-clock time, independently of visual
+    // playback. Reject queries before retained history or >100 ms ahead.
+    // Failure leaves out untouched; this never advances the jitter buffer.
+    bool PositionAt(uint32_t source_ms, vec3& out) const;
+    // False when empty, leaving both outputs untouched.
+    bool SourceTimeRange(uint32_t& oldest, uint32_t& newest) const;
+
     // Diagnostics
     double RenderSrcMs() const { return render_src_; }  // owner time shown by the last Sample
     double DelayMs() const;                              // playback offset over the fastest path
@@ -171,9 +185,15 @@ class Buffer {
 
    private:
     std::deque<Frame> frames_;  // oldest first
+    struct RootPose { uint32_t src_ms; vec3 position; vec3 velocity; };
+    std::deque<RootPose> root_history_;  // bounded received poses, not rendered/synthetic frames
     std::deque<double> lags_;   // arrival - src
     std::deque<double> gaps_;   // src deltas between frames
 
+    std::deque<double> bracket_offsets_;  // offset needed for the next real record to arrive before playback passes the last one
+    double target_offset_ = 0.0;
+    vec3 last_position_{0.0f}, recovery_offset_{0.0f};
+    uint32_t last_sampled_newest_ = 0;
     bool started_ = false;
     bool extrapolating_ = false;
     double play_offset_ = 0.0;  // now - shown src time

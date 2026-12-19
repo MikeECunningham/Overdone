@@ -42,6 +42,7 @@
 #include <imgui-1.85/implot.h>
 #include <imgui-1.85/implot_internal.h>
 
+#include <Online/online.h>
 #include <SDL.h>
 #include <SDL_syswm.h>
 #include <Graphics/graphics.h>
@@ -51,17 +52,29 @@
 #include <Graphics/shaders.h>
 #include <Graphics/textures.h>
 #include <Graphics/vboringcontainer.h>
+#include <UserInput/input.h>
+#include <UserInput/window_pointer.h>
+#include <Internal/filesystem.h>
+#include <Internal/config.h>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+#include <algorithm>
 #include <cstddef>
+#include <iterator>
 
 // Data
 static double g_Time = 0.0f;
 static bool g_MousePressed[3] = {false, false, false};
 static float g_MouseWheel = 0.0f;
 static TextureRef g_FontTexture;
+static ImFont* g_MenuBodyFont = nullptr;
+static ImFont* g_MenuHeadingFont = nullptr;
+
+ImFont* ImGui_ImplSdlGL3_MenuFont(bool heading) {
+    return heading ? g_MenuHeadingFont : g_MenuBodyFont;
+}
 
 // This is the main rendering function that you have to implement and provide to ImGui (via setting up 'RenderDrawListsFn' in the ImGuiIO structure)
 // If text or lines are blurry when integrating ImGui in your engine:
@@ -185,7 +198,14 @@ int KeyRemap(int key) {
     }
 }
 
+static bool LobbyBlocksKeyboardMouse() {
+    auto* online = Online::Instance();
+    return online->IsActive() && online->LobbyWaiting() &&
+           !online->CanDriveLobbyMenu(Input::Instance()->LocalKeyboardPlayerIndex());
+}
+
 bool ImGui_ImplSdlGL3_ProcessEvent(SDL_Event* event) {
+    if (LobbyBlocksKeyboardMouse() && event->type != SDL_KEYUP) return false;
     ImGuiIO& io = ImGui::GetIO();
     switch (event->type) {
         case SDL_MOUSEWHEEL: {
@@ -208,7 +228,7 @@ bool ImGui_ImplSdlGL3_ProcessEvent(SDL_Event* event) {
         case SDL_KEYDOWN:
         case SDL_KEYUP: {
             int key = KeyRemap(event->key.keysym.sym);
-            if (key >= 0 && key < 512) {
+            if (key >= 0 && key < 512 && !event->key.repeat) {
                 io.KeysDown[key] = (event->type == SDL_KEYDOWN);
             }
             io.KeyShift = ((SDL_GetModState() & KMOD_SHIFT) != 0);
@@ -256,6 +276,18 @@ void ImGui_ImplSdlGL3_InvalidateDeviceObjects() {
 
 bool ImGui_ImplSdlGL3_Init(SDL_Window* window) {
     ImGuiIO& io = ImGui::GetIO();
+    // Retain the editor's default font; game menus opt into their own faces.
+    io.FontDefault = io.Fonts->AddFontDefault();
+    g_MenuBodyFont = g_MenuHeadingFont = io.FontDefault;
+    const Path body = FindFilePath("Data/Fonts/Cella.ttf", kAnyPath, false);
+    const Path heading = FindFilePath("Data/Fonts/edosz.ttf", kAnyPath, false);
+    if (body.isValid()) {
+        if (ImFont* font = io.Fonts->AddFontFromFileTTF(body.GetFullPath(), 22.0f)) g_MenuBodyFont = font;
+    }
+    if (heading.isValid()) {
+        if (ImFont* font = io.Fonts->AddFontFromFileTTF(heading.GetFullPath(), 28.0f)) g_MenuHeadingFont = font;
+    }
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.KeyMap[ImGuiKey_Tab] = KeyRemap(SDLK_TAB);  // Keyboard mapping. ImGui will use those indices to peek into the io.KeyDown[] array.
     io.KeyMap[ImGuiKey_LeftArrow] = KeyRemap(SDLK_LEFT);
     io.KeyMap[ImGuiKey_RightArrow] = KeyRemap(SDLK_RIGHT);
@@ -268,6 +300,7 @@ bool ImGui_ImplSdlGL3_Init(SDL_Window* window) {
     io.KeyMap[ImGuiKey_Delete] = KeyRemap(SDLK_DELETE);
     io.KeyMap[ImGuiKey_Backspace] = KeyRemap(SDLK_BACKSPACE);
     io.KeyMap[ImGuiKey_Enter] = KeyRemap(SDLK_RETURN);
+    io.KeyMap[ImGuiKey_Space] = KeyRemap(SDLK_SPACE);
     io.KeyMap[ImGuiKey_Escape] = KeyRemap(SDLK_ESCAPE);
     io.KeyMap[ImGuiKey_A] = KeyRemap(SDLK_a);
     io.KeyMap[ImGuiKey_C] = KeyRemap(SDLK_c);
@@ -302,6 +335,97 @@ void ImGui_ImplSdlGL3_Shutdown() {
     ImGui::DestroyContext();
 }
 
+static float MenuInputDepth(const PlayerInput& input, const char* binding) {
+    const auto key = input.key_down.find(binding);
+    if (key == input.key_down.end() || key->second.count <= 0) return 0.0f;
+    const float value = key->second.depth;
+    return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+}
+
+static void UpdateMenuNavigation(ImGuiIO& io, bool ignore_input) {
+    for (int i = 0; i < ImGuiNavInput_COUNT; ++i) io.NavInputs[i] = 0.0f;
+    io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+    Input* devices = Input::Instance();
+    Online* online = Online::Instance();
+    int actual = devices->GetLocalPlayerInputID(0);
+    static uint64_t last_input_serial = 0;
+    if (online->IsActive() && online->LobbyWaiting()) {
+        // Attribute each action to its seat, including when the keyboard is
+        // shared with the leader's bindings but belongs to another player.
+        for (unsigned local = 0; local < devices->GetNumLocalPlayers(); ++local) {
+            if (!online->CanDriveLobbyMenu(local)) continue;
+            const int candidate = devices->GetLocalPlayerInputID(local);
+            const uint64_t serial = devices->GetMenuInputSerial(candidate);
+            if (serial <= last_input_serial ||
+                (devices->GetMenuInputSource(candidate) != Input::MenuInputSource::Controller &&
+                 static_cast<int>(local) != devices->LocalKeyboardPlayerIndex())) continue;
+            if (!ignore_input) config.GetRef("controller_menu_owner") = static_cast<int>(local);
+            last_input_serial = serial;
+        }
+        int owner = config["controller_menu_owner"].toNumber<int>();
+        if (!online->CanDriveLobbyMenu(owner)) {
+            for (unsigned local = 0; local < devices->GetNumLocalPlayers(); ++local) {
+                if (online->CanDriveLobbyMenu(local)) { owner = static_cast<int>(local); break; }
+            }
+            config.GetRef("controller_menu_owner") = owner;
+        }
+        actual = devices->GetLocalPlayerInputID(owner);
+    } else {
+        last_input_serial = std::max(last_input_serial, devices->GetMenuInputSerial(actual));
+    }
+    using Source = Input::MenuInputSource;
+    const Source source = devices->GetMenuInputSource(actual);
+    static Source previous_source = Source::Mouse;
+    static int previous_input = -1;
+    if (source == Source::Keyboard) io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    else io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    ImGuiContext* context = ImGui::GetCurrentContext();
+    if (!ignore_input && (source != previous_source || actual != previous_input)) {
+        if (previous_source == Source::Keyboard && source != Source::Keyboard)
+            std::fill(std::begin(io.KeysDown), std::end(io.KeysDown), false);
+        ImGui::NavMoveRequestCancel();
+        context->NavWindowingTarget = nullptr;
+        context->NavWindowingToggleLayer = false;
+        std::fill(std::begin(io.NavInputsDownDuration), std::end(io.NavInputsDownDuration), -1.0f);
+        context->NavDisableMouseHover = source != Source::Mouse;
+        context->NavDisableHighlight = source == Source::Mouse;
+        // Leave an active text editor (and its draft) intact on pointer motion.
+        if (context->ActiveId != 0 && context->ActiveId != context->InputTextState.ID) {
+            ImGui::ClearActiveID();
+        }
+    }
+    previous_source = source;
+    previous_input = actual;
+    const PlayerInput* input = devices->GetController(actual);
+    if (ignore_input || source == Source::Mouse || input == nullptr || !input->enabled || input->remote_controlled) return;
+    // Scroll the focused form (or its enclosing scroll area) even when the
+    // mouse is parked on another pane. Stock script menus scroll their own lists.
+    const float scroll = MenuInputDepth(*input, "menu_scroll_down") - MenuInputDepth(*input, "menu_scroll_up");
+    if (context && scroll != 0.0f && (online->LobbyWaiting() || !devices->GetGrabMouse())) {
+        ImGuiWindow* window = context->NavWindow;
+        while (window && window->ScrollMax.y <= 0.0f) window = window->ParentWindow;
+        if (window && window->WasActive && !(window->Flags & ImGuiWindowFlags_NoInputs))
+            ImGui::SetScrollY(window, window->Scroll.y + scroll * std::min(io.DeltaTime, 0.1f) * 640.0f);
+    }
+    if (source == Source::Controller) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    io.NavInputs[ImGuiNavInput_Activate] = MenuInputDepth(*input, "menu_return");
+    io.NavInputs[ImGuiNavInput_Cancel] = MenuInputDepth(*input, "menu_cancel");
+    io.NavInputs[ImGuiNavInput_Input] = MenuInputDepth(*input, "menu_input");
+    io.NavInputs[ImGuiNavInput_Menu] = MenuInputDepth(*input, "menu_window");
+    io.NavInputs[ImGuiNavInput_DpadLeft] = MenuInputDepth(*input, "menu_left");
+    io.NavInputs[ImGuiNavInput_DpadRight] = MenuInputDepth(*input, "menu_right");
+    io.NavInputs[ImGuiNavInput_DpadUp] = MenuInputDepth(*input, "menu_up");
+    io.NavInputs[ImGuiNavInput_DpadDown] = MenuInputDepth(*input, "menu_down");
+    io.NavInputs[ImGuiNavInput_LStickLeft] = MenuInputDepth(*input, "menu_stick_left");
+    io.NavInputs[ImGuiNavInput_LStickRight] = MenuInputDepth(*input, "menu_stick_right");
+    io.NavInputs[ImGuiNavInput_LStickUp] = MenuInputDepth(*input, "menu_stick_up");
+    io.NavInputs[ImGuiNavInput_LStickDown] = MenuInputDepth(*input, "menu_stick_down");
+    io.NavInputs[ImGuiNavInput_FocusPrev] = MenuInputDepth(*input, "menu_prev_tab");
+    io.NavInputs[ImGuiNavInput_FocusNext] = MenuInputDepth(*input, "menu_next_tab");
+    io.NavInputs[ImGuiNavInput_TweakSlow] = MenuInputDepth(*input, "menu_prev_tab");
+    io.NavInputs[ImGuiNavInput_TweakFast] = MenuInputDepth(*input, "menu_next_tab");
+}
+
 void ImGui_ImplSdlGL3_NewFrame(SDL_Window* window, bool ignore_mouse) {
     if (!g_FontTexture.valid())
         ImGui_ImplSdlGL3_CreateDeviceObjects();
@@ -327,22 +451,23 @@ void ImGui_ImplSdlGL3_NewFrame(SDL_Window* window, bool ignore_mouse) {
     io.DeltaTime = (current_time - g_Time) > 0.0 ? (float)(current_time - g_Time) : (float)(1.0f / 60.0f);
     g_Time = current_time;
 
-    if (ignore_mouse) {
+    const bool block_pointer = LobbyBlocksKeyboardMouse();
+    if (ignore_mouse || block_pointer) {
         io.MouseDown[0] = false;
         io.MouseDown[1] = false;
         io.MouseDown[2] = false;
         g_MousePressed[0] = g_MousePressed[1] = g_MousePressed[2] = false;
 
         io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
-        io.MouseWheel = g_MouseWheel;
+        io.MouseWheel = block_pointer ? 0.0f : g_MouseWheel;
         g_MouseWheel = 0.0f;
     } else {
         // Setup inputs
         // (we already got mouse wheel, keyboard keys & characters from SDL_PollEvent())
-        int mx, my;
-        uint32_t mouseMask = SDL_GetMouseState(&mx, &my);
-        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MOUSE_FOCUS)
-            io.MousePos = ImVec2((float)mx, (float)my);  // Mouse position, in pixels (set to -1,-1 if no mouse / on another screen, etc.)
+        const WindowPointer pointer = ReadWindowPointer();
+        const uint32_t mouseMask = pointer.buttons;
+        if (pointer.available)
+            io.MousePos = ImVec2(float(pointer.x), float(pointer.y));
         else
             io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
 
@@ -359,5 +484,6 @@ void ImGui_ImplSdlGL3_NewFrame(SDL_Window* window, bool ignore_mouse) {
     // SDL_ShowCursor(io.MouseDrawCursor ? 0 : 1);
 
     // Start the frame
+    UpdateMenuNavigation(io, ignore_mouse);
     ImGui::NewFrame();
 }

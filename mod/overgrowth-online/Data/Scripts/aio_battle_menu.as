@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+// Modified by Overdone. See NOTICE.txt.
 //           Name: aio_battle_menu.as
 //    Description: Overhaul "Large Battles" setup screen (Play menu ->
 //                 Large Battles). Pick a map, the teams (size, species, AI,
@@ -112,6 +112,11 @@ string LowerPath(const string &in path) {
 
 void AddMap(const string &in title, const string &in path, const string &in thumb, const string &in source) {
     string key = LowerPath(path);
+    // Clean battle maps are optional local content. Never offer missing levels.
+    string battle_file = "Data/Levels/" + path;
+    if (key.findFirst("overhaul_battles/") == 0 && !FileExists(battle_file)) {
+        return;
+    }
 
     for(uint i = 0; i < maps.length(); ++i) {
         if(LowerPath(maps[i].path) == key) {
@@ -151,7 +156,7 @@ void BuildMapList() {
 
     clean_map_count = maps.length();
 
-    if(!setup.show_all_maps) {
+    if(!setup.show_all_maps && clean_map_count > 0) {
         SelectSavedMap();
         return;
     }
@@ -267,16 +272,16 @@ void DrawSetup() {
 
 void DrawMapColumn() {
     Title("Map");
-    bool all = setup.show_all_maps;
-
-    if(ImGui_Checkbox("Also show every installed map", all)) {
-        setup.show_all_maps = all;
-        BuildMapList();
+    if (clean_map_count == 0) {
+        ImGui_TextColored(kDimColor, "Using installed maps with their original scenarios.");
+    } else {
+        bool all = setup.show_all_maps;
+        if(ImGui_Checkbox("Also show every installed map", all)) {
+            setup.show_all_maps = all;
+            BuildMapList();
+        }
+        Tip("Show original scenarios alongside locally installed battle maps.");
     }
-
-    Tip("Off: only the clean battle maps (no characters, cutscenes, objectives or arena rules).
-" +
-        "On: also every other map, which keeps its own scenario and events.");
     ImGui_PushItemWidth(-1.0f);
     ImGui_InputText("##aiob_filter", map_filter, 64);
     Tip("Filter the maps by name");

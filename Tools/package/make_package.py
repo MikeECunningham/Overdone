@@ -6,24 +6,25 @@ Contents:
   OvergrowthOnline/ the exe and its DLLs (+ the VC++ runtime), steam_appid.txt,
                     our Data overlay (Scripts, GLSL, VulkanShaders, root files), licences
   launcher/         Overgrowth.exe (the stand-in Steam starts)
-  mod/overhaul/     the Overhaul mod (D:/OvergrowthAI)
+  mod/overhaul/     the optional Overhaul mod from this checkout
   install.bat, uninstall.bat (+ .ps1), README.txt
 Never any game assets: those come from the player's own Overgrowth.
 """
 import glob
 import os
-import re
+from pathlib import Path
 import shutil
 import sys
 
-ROOT = "D:/OvergrowthMP"
-MOD = "D:/OvergrowthAI/mod/overhaul"
-HERE = ROOT + "/Tools/package"
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)  # Also support python -I
+from check_content import copy_overlay
 
 args = sys.argv[1:]
 build = ROOT + "/" + (args[args.index("--build") + 1] if "--build" in args else "Build_steam/Release")
 suffix = args[args.index("--name") + 1] if "--name" in args else ""
-version = re.search(r"<Version>([^<]+)</Version>", open(MOD + "/mod.xml", encoding="utf-8").read()).group(1)
+version = (Path(ROOT) / "VERSION").read_text(encoding="utf-8").strip()
 name = f"OvergrowthOnline_{version}{suffix}"
 out = f"{ROOT}/dist/{name}"
 
@@ -44,12 +45,8 @@ crt = sorted(glob.glob("R:/vs/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT"))[-1]
 for f in ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]:
     shutil.copy2(f"{crt}/{f}", online)
 
-# Our Data overlay: scripts, shaders and the small files at the top
-for d in ["Scripts", "GLSL"]:
-    shutil.copytree(f"{ROOT}/Data/{d}", f"{online}/Data/{d}", ignore=shutil.ignore_patterns("*.bytecode"))
-for f in os.listdir(ROOT + "/Data"):
-    if os.path.isfile(f"{ROOT}/Data/{f}"):
-        shutil.copy2(f"{ROOT}/Data/{f}", f"{online}/Data/{f}")
+# Never recursively copy a developer's local mods, editor builds or game data.
+copy_overlay(Path(online), Path(out) / "mod/overhaul")
 
 # The Vulkan renderer's programs, compiled ahead (scenarios vk_pipeline_seed, then
 # vk_shader_cache): a first Vulkan load compiles only what isn't among them (mods'
@@ -105,10 +102,9 @@ for dll, lic, notice in [("nvngx_dlss.dll", "nvngx_dlss_LICENSE.txt", "NVIDIA-DL
             sys.exit(f"{dll} without its licence ({lic}) in {build}: build again with the SDK")
         shutil.copy2(f"{build}/{lic}", f"{online}/licenses/{notice}.txt")
 
-# The launcher, the mod, the installer
+# The launcher and installer
 os.makedirs(out + "/launcher")
 shutil.copy2(ROOT + "/Build/launcher/Overgrowth.exe", out + "/launcher/Overgrowth.exe")
-shutil.copytree(MOD, out + "/mod/overhaul")
 for f in ["install.bat", "install.ps1", "uninstall.bat", "uninstall.ps1", "find_game.ps1"]:
     shutil.copy2(f"{HERE}/{f}", out)
 readme = open(f"{HERE}/README.txt", encoding="utf-8", newline="").read().replace("{VERSION}", version)

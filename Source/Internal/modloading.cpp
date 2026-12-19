@@ -20,6 +20,9 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Online/local_profiles.h>
+#include <Online/weapon_categories.h>
+#include <Online/pvp_settings.h>
 #include "modloading.h"
 
 #include <Internal/filesystem.h>
@@ -27,6 +30,8 @@
 #include <Internal/common.h>
 #include <Internal/modid.h>
 #include <Internal/locale.h>
+#include <Online/online.h>
+#include <Online/session_saves.h>
 
 #include <Utility/strings.h>
 #include <Utility/set.h>
@@ -48,6 +53,8 @@
 #include <iostream>
 #include <algorithm>
 #include <cassert>
+#include <cmath>
+#include <cstdlib>
 #include <set>
 
 #define PARSE_ERROR(elem, flag)                                                                                                                 \
@@ -516,6 +523,11 @@ void ModInstance::PurgeActiveSettings() {
     ModLoading::Instance().acp.RemoveModInstance(id, modsource);
 }
 
+std::string ModInstance::Level::AssetPath() const {
+    const auto file = path.str();
+    return file.compare(0, 12, "Data/Levels/") == 0 ? file : "Data/Levels/" + file;
+}
+
 void ModInstance::ParseLevel(ModInstance::Level* level, TiXmlElement* pElemLevel, uint32_t fallback_id) {
     int err = level->title.set(pElemLevel->Attribute("title"));
     if (err == SOURCE_TOO_LONG) {
@@ -641,11 +653,153 @@ void ModInstance::ParseParameter(ModInstance::Parameter* parameter, TiXmlElement
     }
 }
 
+namespace {
+std::string SessionAttribute(const TiXmlElement* element, const char* name) {
+    const char* value = element->Attribute(name);
+    return value ? value : "";
+}
+
+bool SessionToken(const std::string& value, size_t maximum) {
+    return !value.empty() && value.size() <= maximum &&
+           value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-_.") == std::string::npos;
+}
+
+bool OwnsSettingKey(const std::string& id, const std::string& key) {
+    if (key.size() > id.size() + 1 && key.compare(0, id.size() + 1, id + ".") == 0) return true;
+    // Native providers also own their unqualified, dot-free setting names.
+    if (id == "og-online-scaling")
+        return key == "challenge_time" || key == "challenge_round" || key == "challenge_performance" || key == "challenge_performance_rate";
+    if (id == "og-online-progression")
+        return key == "progression" || (key.compare(0, 12, "progression_") == 0 && key.find('.') == std::string::npos);
+    if (id == "og-online-survival") return key == "survival_seed" || key == "survival_starting_race";
+    return false;
+}
+
+bool ParseSession(const TiXmlElement* element, const std::string& id, const std::string& version, ModInstance::SessionContract& out) {
+    if (element->NextSiblingElement("Session")) return false;
+    ModInstance::SessionContract session;
+    session.network_version = SessionAttribute(element, "network_version");
+    session.save_version = SessionAttribute(element, "save_version");
+    session.feature = SessionAttribute(element, "feature");
+    for (const auto* token : {&session.network_version, &session.save_version, &session.feature})
+        if (!token->empty() && !SessionToken(*token, 32)) return false;
+
+    // Native feature providers carry built-in runtime state. Reserve those
+    // names so two mods cannot serialize the same gameplay object twice.
+    if ((session.feature == "scaling" && id != "og-online-scaling") ||
+        (session.feature == "progression" && id != "og-online-progression") ||
+        (session.feature == "ctf" && id != "og-online-ctf") ||
+        (session.feature == "survival" && id != "og-online-survival")) return false;
+    for (const auto* row = element->FirstChildElement("OnlineAdapter"); row; row = row->NextSiblingElement("OnlineAdapter")) {
+        ModInstance::OnlineAdapter adapter;
+        adapter.mod_id = SessionAttribute(row, "mod");
+        adapter.version = SessionAttribute(row, "version");
+        const auto host_hooks = SessionAttribute(row, "host_level_hooks");
+        if (!SessionToken(adapter.mod_id, MOD_ID_MAX_LENGTH) || !SessionToken(adapter.version, MOD_VERSION_MAX_LENGTH) ||
+            adapter.mod_id == id || (!host_hooks.empty() && host_hooks != "true" && host_hooks != "false") ||
+            session.adapters.size() >= 64) return false;
+        adapter.host_level_hooks = host_hooks == "true";
+        session.adapters.push_back(std::move(adapter));
+    }
+    for (const auto* rule = element->FirstChildElement("Rule"); rule; rule = rule->NextSiblingElement("Rule")) {
+        const std::string key = SessionAttribute(rule, "key");
+        const std::string value = SessionAttribute(rule, "value");
+        char* end = nullptr;
+        const double number = std::strtod(value.c_str(), &end);
+        if (!SessionToken(key, 64) || value.empty() || *end || !std::isfinite(number) || number < 0 || number > 100000 ||
+            session.rules.size() >= 128 || !session.rules.emplace(key, number).second) return false;
+    }
+    std::set<std::string> keys;
+    for (const auto* row = element->FirstChildElement("LobbySetting"); row; row = row->NextSiblingElement("LobbySetting")) {
+        ModInstance::LobbySetting setting;
+        setting.key = SessionAttribute(row, "key");
+        setting.label = SessionAttribute(row, "label");
+        setting.path = SessionAttribute(row, "path");
+        setting.trait = SessionAttribute(row, "trait") == "true";
+        if (setting.path.size() > 192 || (!setting.path.empty() &&
+            (setting.path.front() == '/' || setting.path.back() == '/' || setting.path.find("//") != std::string::npos))) return false;
+        if ((row->Attribute("trait") && !setting.trait && SessionAttribute(row, "trait") != "false") ||
+            (setting.trait && (row->Attribute("placement") || row->Attribute("type") || row->Attribute("depends_on")))) return false;
+        setting.description = SessionAttribute(row, "description");
+        setting.modes = SessionAttribute(row, "modes");
+        setting.depends_on = SessionAttribute(row, "depends_on");
+        setting.placement = SessionAttribute(row, "placement");
+        if (keys.size() >= 64 || !SessionToken(setting.key, 96) || !OwnsSettingKey(id, setting.key) ||
+            !keys.insert(setting.key).second || setting.label.empty() || setting.label.size() > 96 ||
+            setting.description.size() > 512 ||
+            (!setting.placement.empty() && setting.placement != "team" && !(setting.placement == "difficulty" && id == "og-online-scaling"))) return false;
+        if (!setting.modes.empty()) {
+            if (setting.modes.back() == ',') return false;
+            std::istringstream modes(setting.modes);
+            std::string mode;
+            while (std::getline(modes, mode, ','))
+                if (mode != "campaign" && mode != "arena" && mode != "sandbox" && mode != "survival" && mode != "pvp" && !PvPRules::IsMode(mode)) return false;
+        }
+        const std::string live = SessionAttribute(row, "live");
+        if (!live.empty() && live != "true" && live != "false") return false;
+        setting.live = live == "true";
+        const std::string type = SessionAttribute(row, "type");
+        if (!type.empty() && type != "seed") return false;
+        if (row->Attribute("default") && row->QueryIntAttribute("default", &setting.default_value) != TIXML_SUCCESS) return false;
+        for (const auto* choice = row->FirstChildElement("Choice"); choice; choice = choice->NextSiblingElement("Choice")) {
+            const char* text = choice->GetText();
+            if (!text || !text[0] || strlen(text) > 96 || setting.choices.size() >= 32) return false;
+            // Mode-specific choices follow the common prefix so indices in older saves stay stable.
+            const auto modes = SessionAttribute(choice, "modes");
+            if (modes.empty()) {
+                if (setting.all_mode_choices != setting.choices.size()) return false;
+                ++setting.all_mode_choices;
+            } else if (modes != "survival") return false;
+            setting.choices.emplace_back(text);
+        }
+        if (setting.default_value < 0 || (type == "seed" ? !setting.IsSeed() :
+            setting.all_mode_choices < 2 || static_cast<size_t>(setting.default_value) >= setting.all_mode_choices)) return false;
+        if (row->Attribute("even_default") && (setting.placement != "team" ||
+            row->QueryIntAttribute("even_default", &setting.even_team_default) != TIXML_SUCCESS ||
+            setting.even_team_default < 0 || size_t(setting.even_team_default) >= setting.all_mode_choices)) return false;
+        if (setting.placement == "team" && setting.IsSeed()) return false;
+        session.lobby_settings.push_back(std::move(setting));
+    }
+    for (const auto& setting : session.lobby_settings)
+        if (!setting.depends_on.empty() && (!keys.count(setting.depends_on) || setting.depends_on == setting.key)) return false;
+    if (!session.adapters.empty() || !session.lobby_settings.empty() || session.feature == "scaling" || session.feature == "progression") {
+        if (session.network_version.empty()) session.network_version = version;
+        if (session.save_version.empty()) session.save_version = version;
+    }
+    out = std::move(session);
+    return true;
+}
+
+bool SessionContractLocked(const ModInstance& mod) {
+    return (Online::Instance()->IsActive() || SessionSaves::Loading()) &&
+           (!mod.session.network_version.empty() || !mod.session.save_version.empty() || ModLoading::Instance().OnlineAdapterFor(mod));
+}
+
+bool IsBundledMod(const std::string& path) {
+    const size_t end = path.find_last_not_of("/\\");
+    if (end == std::string::npos) return false;
+    const size_t start = path.find_last_of("/\\", end) + 1;
+    const std::string relative = AssemblePath("Data/Mods", path.substr(start, end + 1 - start), "mod.xml");
+    const std::string manifest = AssemblePath(path, "mod.xml");
+    for (int i = 0; i < vanilla_data_paths.num_paths; ++i) {
+        const std::string installed = AssemblePath(vanilla_data_paths.paths[i], relative.c_str());
+        if (CheckFileAccess(installed.c_str()) && AreSame(manifest.c_str(), installed.c_str())) return true;
+    }
+    return false;
+}
+}
+
 void ModInstance::Reload() {
+    // Active peers and save restoration already agreed on this schema.
+    if (active && SessionContractLocked(*this)) return;
+    WeaponCategories::Invalidate();
+    PvPRules::Invalidate();
     LOGD << "Reloading mod data" << std::endl;
     valid = kValidityValid;
 
     bool load_from_disk = false;
+    bool enabled_by_default = false;
+    session = SessionContract{};
 
     id.set("");
     name.set("");
@@ -1078,6 +1232,21 @@ void ModInstance::Reload() {
                         needs_restart = true;
                     }
 
+                    pElem = hRoot.FirstChild("EnabledByDefault").Element();
+                    if (pElem) {
+                        if (!pElem->GetText() || saysTrue(pElem->GetText()) == -1) { PARSE_ERROR(pElem, kValidityBrokenXml); }
+                        else enabled_by_default = saysTrue(pElem->GetText()) == 1;
+                    }
+                    if (!LocalProfiles::RegisterMod(sid.id, hRoot.FirstChild("ModSettings").Element(), hRoot.FirstChild("ProfileLayers").Element())) {
+                        LOGE << "Invalid profile or system settings declaration in " << modxmlpath << std::endl;
+                        PARSE_ERROR(hRoot.Element(), kValidityBrokenXml);
+                    }
+                    pElem = hRoot.FirstChild("Session").Element();
+                    if (pElem && !ParseSession(pElem, id.str(), version.str(), session)) {
+                        LOGE << "Invalid session contract or lobby setting declaration in " << modxmlpath << std::endl;
+                        PARSE_ERROR(pElem, kValidityBrokenXml);
+                    }
+
                     pElem = hRoot.FirstChild("SupportsOnline").Element();
                     if (pElem) {
                         if (pElem->GetText()) {
@@ -1289,12 +1458,8 @@ void ModInstance::Reload() {
                 }
             }
 
-            if (is_root) {
-                if (strmtch("Data", str.c_str()) || strmtch("mod.xml", str.c_str()) || strmtch("Localized", str.c_str())) {
-                } else {
-                    LOGW << "Mod " << id << " has files in root besides mod.xml and Data, this is bad form. File is question " << str << " consider moving it to Data." << std::endl;
-                }
-            }
+            if (is_root && str != "Data" && str != "mod.xml" && str != "Localized" && str != "weapon_categories.xml")
+                LOGW << "Mod " << id << " has an unexpected file in its root: " << str << std::endl;
         }
 
         std::vector<std::string>::iterator supported_versions_it;
@@ -1374,7 +1539,7 @@ void ModInstance::Reload() {
             } else {
                 switch (modsource) {
                     case ModSourceLocalModFolder:
-                        Activate(false);
+                        Activate(enabled_by_default && IsBundledMod(path));
                         break;
                     case ModSourceSteamworks:
                         Activate(true);
@@ -1419,16 +1584,21 @@ bool ModInstance::Activate(bool value) {
         value = true;
     }
 
+    if (value != active && SessionContractLocked(*this)) {
+        LOGW << "Leave the current session before changing " << name << std::endl;
+        return false;
+    }
     if (value == active) {
         ret_value = true;
     } else if (value == false) {
         RemovePath(path.c_str(), kModPaths);
         active = false;
+        ret_value = true;
     } else if (CanActivate()) {
         if (AddModPath(path.c_str(), GetSid())) {
             LOGI << "Added mod path to filesystem" << std::endl;
             active = true;
-            ret_value = false;
+            ret_value = true;
         } else {
             LOGE << "Can't activate mod, can't add path to filesystem" << std::endl;
             active = false;
@@ -1472,7 +1642,16 @@ bool ModInstance::NeedsRestart() const {
 }
 
 bool ModInstance::SupportsOnline() const {
-    return supports_online;
+    return supports_online || ModLoading::Instance().OnlineAdapterFor(*this);
+}
+
+const std::string& ModInstance::SessionVersion(bool network) const {
+    const auto& own_version = network ? session.network_version : session.save_version;
+    if (own_version.empty()) {
+        const auto* adapter = ModLoading::Instance().OnlineAdapterFor(*this);
+        if (adapter) return adapter->version;
+    }
+    return own_version;
 }
 
 bool ModInstance::ExplicitVersionSupport() const {
@@ -1848,8 +2027,8 @@ std::vector<ModID> ModInstance::GetIDCollisionsWithActiveMods() const {
     for (; modit != ModLoading::Instance().mods.end(); modit++) {
         bool collides = false;
 
-        if ((*modit)->sid != this->sid) {
-            if (strmtch((*modit)->id, id) && (*modit)->active) {
+        if ((*modit)->sid != this->sid && (*modit)->active) {
+            if (strmtch((*modit)->id, id)) {
                 colliding_sids.push_back((*modit)->sid);
                 collides = true;
             }
@@ -1897,7 +2076,9 @@ std::vector<std::string> ModInstance::GenerateValidityErrorsArr(const ModValidit
     }
 
     if (val.Intersects(kValidityActiveModCollision)) {
-        if (instance) {
+        if (!instance) {
+            e.push_back("File collisions with another active mod");
+        } else {
             std::vector<ModInstance*>::iterator modit = ModLoading::Instance().mods.begin();
             for (; modit != ModLoading::Instance().mods.end(); modit++) {
                 if ((*modit)->sid != instance->sid) {
@@ -2196,6 +2377,38 @@ std::vector<std::string> ModInstance::GenerateValidityErrorsArr(const ModValidit
         e.push_back("Campaign IDs are missing");
     }
 
+    // These metadata checks were added without their corresponding UI errors.
+    static const struct {
+        const ModValidity* flag;
+        const char* message;
+    } metadata_errors[] = {
+        {&kValidityCampaignMenuMusicTooLong, "Campaign menu music path too long"},
+        {&kValidityCampaignMenuMusicMissing, "Campaign menu music missing"},
+        {&kValidityCampaignMenuScriptTooLong, "Campaign menu script path too long"},
+        {&kValidityMainScriptTooLong, "Main script path too long"},
+        {&kValidityAttributeIdTooLong, "Attribute ID too long"},
+        {&kValidityAttributeIdInvalid, "Invalid attribute ID"},
+        {&kValidityAttributeValueTooLong, "Attribute value too long"},
+        {&kValidityAttributeValueInvalid, "Invalid attribute value"},
+        {&kValidityLevelIdTooLong, "Level ID too long"},
+        {&kValidityLevelParameterNameTooLong, "Level parameter name too long"},
+        {&kValidityLevelParameterNameMissing, "Level parameter name missing"},
+        {&kValidityLevelParameterValueTooLong, "Level parameter value too long"},
+        {&kValidityLevelParameterValueMissing, "Level parameter value missing"},
+        {&kValidityLevelParameterTypeTooLong, "Level parameter type too long"},
+        {&kValidityPoseNameTooLong, "Pose name too long"},
+        {&kValidityPoseNameMissing, "Pose name missing"},
+        {&kValidityPosePathTooLong, "Pose path too long"},
+        {&kValidityPosePathMissing, "Pose path missing"},
+        {&kValidityPoseCommandTooLong, "Pose command too long"},
+        {&kValidityPoseCommandMissing, "Pose command missing"},
+    };
+    for (const auto& error : metadata_errors) {
+        if (val.Intersects(*error.flag)) {
+            e.push_back(error.message);
+        }
+    }
+
     return e;
 }
 
@@ -2330,6 +2543,27 @@ bool ModLoading::IsActive(ModID sid) {
     return false;
 }
 
+const ModInstance::OnlineAdapter* ModLoading::OnlineAdapterFor(const ModInstance& target) const {
+    const ModInstance::OnlineAdapter* match = nullptr;
+    for (const auto* provider : mods) {
+        if (!provider->IsActive()) continue;
+        for (const auto& adapter : provider->session.adapters) {
+            if (adapter.mod_id != target.id.str() || adapter.version != target.version.str()) continue;
+            // Admission and hook authority must agree regardless of discovery order.
+            if (adapter.host_level_hooks) return &adapter;
+            match = &adapter;
+        }
+    }
+    return match;
+}
+
+const ModInstance::SessionContract* ModLoading::GetSessionFeature(const std::string& feature) const {
+    if (feature.empty()) return nullptr;
+    for (const auto* mod : mods)
+        if (mod->IsActive() && mod->session.feature == feature) return &mod->session;
+    return nullptr;
+}
+
 bool ModLoading::IsActive(std::string id) {
     std::vector<ModInstance*>::iterator modit = mods.begin();
 
@@ -2460,10 +2694,19 @@ std::string ModLoading::WhichCampaignLevelBelongsTo(const std::string& level_pat
 
 void ModLoading::RemoveMod(const std::string& path) {
     std::vector<ModInstance*>::iterator modit = GetMod(path);
-    LOGI << "Removed mod: " << path << std::endl;
     if (modit != mods.end()) {
-        delete *modit;
+        ModInstance* removed = *modit;
+        if (removed->IsActive() && SessionContractLocked(*removed)) return;
+        LOGI << "Removed mod: " << path << std::endl;
         mods.erase(modit);
+        // The installation may have moved. Drop the old mount while retaining
+        // the activation preference for the replacement with the same ID.
+        if (removed->IsActive()) {
+            RemovePath(path.c_str(), kModPaths);
+            TriggerModActivationCallback(removed);
+            RebuildLocalization();
+        }
+        delete removed;
     }
 }
 
@@ -2488,10 +2731,21 @@ void ModLoading::InitMods() {
     DetectMods();
 }
 
+static std::string LocalManifestID(const std::string& directory) {
+    TiXmlDocument document(AssemblePath(directory, "mod.xml").c_str());
+    if (!document.LoadFile()) return {};
+    const auto* id = TiXmlHandle(&document).FirstChildElement().FirstChild("Id").Element();
+    return id && id->GetText() ? id->GetText() : "";
+}
+
 void ModLoading::DetectMods() {
     std::vector<std::string> newMods;
+    std::vector<std::string> sourceMods;
 
     for (int i = 0; i < vanilla_data_paths.num_paths; ++i) {
+        // Source checkouts keep optional, separately installable mods here.
+        const std::string source = AssemblePath(vanilla_data_paths.paths[i], "mod");
+        if (CheckFileAccess(source.c_str())) getSubdirectories(source.c_str(), sourceMods);
         std::stringstream ss;
         ss << vanilla_data_paths.paths[i];
         // TODO: Use config var instead.
@@ -2539,6 +2793,16 @@ void ModLoading::DetectMods() {
         }
     }
 
+    if (!sourceMods.empty()) {
+        // An installed copy may be renamed, modified or linked to the tree.
+        // It owns the menu row and the saved activation choice in all cases.
+        std::set<std::string> installed;
+        for (const auto& directory : verifiedMods) installed.insert(LocalManifestID(directory));
+        for (const auto& directory : sourceMods) {
+            const std::string id = LocalManifestID(directory);
+            if (!id.empty() && installed.insert(id).second) verifiedMods.push_back(directory);
+        }
+    }
     SetMods(verifiedMods);
 }
 
@@ -2611,12 +2875,12 @@ void ModLoading::SetMods(std::vector<std::string> modpaths) {
     }
 
     std::vector<std::string>::iterator pathit;
-    for (pathit = newPaths.begin(); pathit != newPaths.end(); pathit++) {
-        AddMod(*pathit);
-    }
-
     for (pathit = missingPaths.begin(); pathit != missingPaths.end(); pathit++) {
         RemoveMod(*pathit);
+    }
+
+    for (pathit = newPaths.begin(); pathit != newPaths.end(); pathit++) {
+        AddMod(*pathit);
     }
 
     for (pathit = stillPaths.begin(); pathit != stillPaths.end(); pathit++) {
@@ -2625,6 +2889,9 @@ void ModLoading::SetMods(std::vector<std::string> modpaths) {
 }
 
 void ModLoading::TriggerModActivationCallback(ModInstance* mod) {
+    LocalProfiles::ModsChanged();
+    WeaponCategories::Invalidate();
+    PvPRules::Invalidate();
     ClearFileLookups();  // (Overgrowth Online: mods' files come and go)
     std::vector<ModLoadingCallback*>::iterator callbackit;
 
@@ -2688,6 +2955,10 @@ std::vector<std::string> ModLoading::ActiveLevelHooks() {
 
     for (; modit != mods.end(); modit++) {
         if ((*modit)->IsActive()) {
+            if (Online::Instance()->IsClient()) {
+                const auto* adapter = OnlineAdapterFor(**modit);
+                if (adapter && adapter->host_level_hooks) continue;
+            }
             files.insert(files.end(), (*modit)->level_hook_files.begin(), (*modit)->level_hook_files.end());
         }
     }

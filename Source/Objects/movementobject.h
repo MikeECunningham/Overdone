@@ -177,8 +177,23 @@ class MovementObject : public Object {
     void CaptureNetworkPose(CharSnapshot::Frame& out, bool with_morphs);
     void CaptureNetworkVitals(CharSnapshot::Vitals& v);
     void ApplyNetworkVitals(const CharSnapshot::Vitals& v);
+    struct HealthRestoreState {
+        bool available = false;
+        float damage = 0.0f;
+        bool ongoing_injury = false;
+        bool Injured() const { return damage > 0.0f || ongoing_injury; }
+    };
+    HealthRestoreState GetHealthRestoreState();
+    void RequestHealthRestore(bool phase, float fraction);
+    bool net_restore_phase = false;
+    bool net_restore_succeeded = false;
+    bool net_restore_pending = false;
+    float net_restore_fraction = 1.0f;
+    bool net_has_wound = false;
+    bool net_unaware = false;
     // Overgrowth Online: become the character the owner switched to (no random colours)
-    void ApplyNetworkCharacter(const std::string& path);
+    void ApplyNetworkCharacter(const std::string& path, bool refresh_outfit = false);
+    std::string profile_outfit;
     double net_local_since_ms = 0.0;   // Overgrowth Online: when it last became ours to run (OnlineClockMs)
     double net_revive_grace_ms = 0.0;  // Overgrowth Online: until then (OnlineClockMs) hotspots leave it alone (just revived)
     std::string rig_character_path;  // the character file the current rig was built from
@@ -249,6 +264,7 @@ class MovementObject : public Object {
     void ASSetBoolVar(const std::string& name, bool value);
     void Dispose() override;
     bool ASOnSameTeam(MovementObject* other);
+    bool OnTeam(const std::string& other_team);
     void AttachItemToSlot(int which, AttachmentType type, bool mirrored);
     void AttachItemToSlotEditor(int which, AttachmentType type, bool mirrored, const AttachmentRef& attachment_ref, bool from_socket = false);
     void RemovePhysicsShapes();
@@ -264,6 +280,7 @@ class MovementObject : public Object {
 
     void UpdatePaused();
     int AboutToBeHitByItem(int id);
+    bool CampaignArmorDeflectItem(int id, const vec3& point);
 
     int InputFromAngelScript();
 
@@ -273,6 +290,7 @@ class MovementObject : public Object {
     const std::string& GetPCObjectScript() const { return object_pc_script_path; }
     vec3 facing;
     vec3 GetFacing();
+    vec3 GetViewFacing();
     float GetTempHealth();
     void addAngelScriptUpdate(uint32_t state, std::vector<uint32_t> data);
     std::vector<std::pair<uint32_t, std::vector<uint32_t>>> angelscript_update;
@@ -309,6 +327,7 @@ class MovementObject : public Object {
         ASFunctionHandle update_multiplayer;
         ASFunctionHandle force_applied;
         ASFunctionHandle get_temp_health;
+        ASFunctionHandle is_unaware;
         ASFunctionHandle was_hit;
         ASFunctionHandle was_blocked;
         ASFunctionHandle reset;
@@ -319,6 +338,7 @@ class MovementObject : public Object {
         ASFunctionHandle receive_message;
         ASFunctionHandle update_paused;
         ASFunctionHandle about_to_be_hit_by_item;
+        ASFunctionHandle campaign_armor_deflect_item;
         ASFunctionHandle InputToEngine;
         ASFunctionHandle apply_host_input;
         ASFunctionHandle apply_host_camera_flat_facing;
@@ -370,7 +390,6 @@ class MovementObject : public Object {
     void InvalidatedItem(ItemObjectScriptReader* invalidated);
     static void InvalidatedItemCallback(ItemObjectScriptReader* invalidated, void* this_ptr);
     void ASDetachAllItems();
-    bool OnTeam(const std::string& other_team);
     // Overgrowth Online (perf C4): the "Teams" parameter split, kept with the text it came from
     // (OnSameTeam copied and split both characters' lists on every call)
     const std::vector<std::string>& Teams();

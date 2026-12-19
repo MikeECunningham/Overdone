@@ -22,6 +22,8 @@
 //
 //-----------------------------------------------------------------------------
 
+#include "profile_settings.as"
+
 const int kInvalidControllerButton = -1234; // Banking on controllers never having 1234 axes
 const int kInvalidKeyboardButton = -1;
 const int kInvalidMouseButton = -1;
@@ -55,6 +57,9 @@ const float background_width = 1600;
 IMContainer@ main_container;
 
 bool controller_connected = false;
+uint settings_revision = 0;
+bool settings_personal_only = false;
+bool settings_match_host = true;
 
 bool popup_open = false;
 const string popup_name = "popup";
@@ -93,7 +98,35 @@ void ClosePopup() {
 }
 
 string landing_screen_override;
+int SettingsOwnerPlayer() {
+    return IsPlayerMenuContext() ? GetPlayerMenuLocalIndex() : GetConfigValueInt("controller_menu_owner");
+}
+
+bool PersonalSettingsOnly() {
+    return !LobbyCanManageLocal();
+}
+
+bool CanEditCampaignSettings() {
+    return !Online_IsActive() || LobbyIsHost();
+}
+
+bool MenuOwnsKeyboard() {
+    return SettingsOwnerPlayer() == GetLocalKeyboardPlayerIndex();
+}
+
+int SettingsProfilePlayer() {
+    if(IsPlayerMenuContext()) return GetPlayerMenuLocalIndex();
+    return PersonalSettingsOnly() ? SettingsOwnerPlayer() : GetConfigValueInt("menu_player_config");
+}
+
+bool ControllerSettingsAvailable() {
+    if(IsPlayerMenuContext()) return IsControllerConnected() || !MenuOwnsKeyboard();
+    return IsControllerConnected() || GetLocalPlayerCount() > 1 || PersonalSettingsOnly();
+}
+
 void BuildUI(string landing_screen){
+    CaptureNumericTextDrafts();
+    SetControllerPlayer(controller_player);
     float header_width = 550;
     float header_height = 128;
 
@@ -162,18 +195,24 @@ void BuildUI(string landing_screen){
     mainDiv.append(buttons_holder);
     // Overgrowth Online: Screen (the display, the frame rate, the renderer, anti-aliasing and
     // upscaling) and Graphics (the detail drawn; the old Advanced checkboxes too)
-    AddCategoryButton("Screen", buttons_holder);
-    AddCategoryButton("Graphics", buttons_holder);
-    AddCategoryButton("Ray Tracing", buttons_holder);
-    AddCategoryButton("Audio", buttons_holder);
-    AddCategoryButton("Game", buttons_holder);
-    AddCategoryButton("Controls", buttons_holder);
-    controller_connected = IsControllerConnected();
-    if(controller_connected) {
+    if(!PersonalSettingsOnly()) {
+        AddCategoryButton("Screen", buttons_holder);
+        AddCategoryButton("Graphics", buttons_holder);
+        AddCategoryButton("Ray Tracing", buttons_holder);
+        AddCategoryButton("Audio", buttons_holder);
+    }
+    if(!PersonalSettingsOnly() || CanEditCampaignSettings()) AddCategoryButton("Game", buttons_holder);
+    if((!IsPlayerMenuContext() && !PersonalSettingsOnly()) || MenuOwnsKeyboard()) AddCategoryButton("Controls", buttons_holder);
+    controller_connected = ControllerSettingsAvailable();
+    if(controller_connected && (!PersonalSettingsOnly() || !MenuOwnsKeyboard())) {
         AddCategoryButton("Gamepad", buttons_holder);
     }
 
-    buttons_holder.append(IMSpacer(DOVertical, 200.0f));
+    if(!PersonalSettingsOnly()) {
+        AddCategoryButton("Profiles", buttons_holder);
+        AddCategoryButton("Mod settings", buttons_holder);
+    }
+    buttons_holder.append(IMSpacer(DOVertical, 40.0f));
 
     AddButton("Back", buttons_holder, arrow_icon, button_back, true, 350.0f, 10.0f);
 
@@ -201,6 +240,9 @@ void BuildUI(string landing_screen){
         landing_screen_override = "";
     }
     controller_wraparound = false;
+    settings_revision = GetSettingsRevision();
+    settings_personal_only = PersonalSettingsOnly();
+    settings_match_host = CanEditCampaignSettings();
 }
 
 void RestoreCategoryButtons(){
@@ -221,9 +263,21 @@ void SetActiveCategory(string name){
 }
 
 void SwitchSettingsScreen(string screen_name){
+    CaptureNumericTextDrafts();
+    if(screen_name != "Profiles") {
+        if(profile_editor_mode != "") capture_input = false;
+        profile_name_box.Deactivate();
+        profile_editor_mode = "";
+        profile_notice = "";
+    }
+    if(PersonalSettingsOnly() && !((screen_name == "Game" || screen_name == "Difficulty") && CanEditCampaignSettings())) screen_name = MenuOwnsKeyboard() ? "Controls" : "Gamepad";
+    if(IsPlayerMenuContext() && screen_name == "Controls" && !MenuOwnsKeyboard()) screen_name = "Gamepad";
+    if(IsPlayerMenuContext() && screen_name == "Gamepad" && MenuOwnsKeyboard() && !IsControllerConnected()) screen_name = "Controls";
     if(screen_name == "Advanced"){
         screen_name = "Graphics";  // (Overgrowth Online: the old Advanced tab's options are there now)
     }
+    // Release controller focus while the old elements still have live parents.
+    ClearControllerItems(category_elements.size() + 1);
     settings_content.clear();
     gui_elements.resize(0);
 
@@ -231,12 +285,12 @@ void SwitchSettingsScreen(string screen_name){
         show_keybinds_offset = 0;
     }
 
-    ClearControllerItems(category_elements.size() + 1);
-
     RestoreCategoryButtons();
-    SetActiveCategory(screen_name);
+    SetActiveCategory(screen_name == "Difficulty" ? "Game" : screen_name);
 
-    if(screen_name == "Screen"){
+    if(screen_name == "Profiles") AddProfilesScreen();
+    else if(screen_name == "Mod settings") AddModSettingsScreen();
+    else if(screen_name == "Screen"){
         AddScreenSettingsScreen();
     }
     else if(screen_name == "Graphics"){
@@ -250,6 +304,9 @@ void SwitchSettingsScreen(string screen_name){
     }
     else if(screen_name == "Game"){
         AddGameScreen();
+    }
+    else if(screen_name == "Difficulty"){
+        AddDifficultyScreen();
     }
     else if(screen_name == "Controls"){
         AddInputScreen();
@@ -427,6 +484,9 @@ void AddRayTracingScreen(){
             denoisers += ", DLSS Ray Reconstruction";
         }
         AddSection("Status: ready (" + denoisers + ")", settings_content);
+        if(GetLocalPlayerCount() > 1) {
+            AddNote("Ray tracing runs when one local viewport is active.", settings_content);
+        }
     }
 
     // The preset: every effect, and the rays a pixel each takes (sun, AO, lights)
@@ -451,12 +511,27 @@ void AddRayTracingScreen(){
     AddDropDown("Global illumination", settings_content, DropdownConfiguration(on_off_values, on_off, "rt_gi"));
     AddDropDown("Grass in ray tracing", settings_content, DropdownConfiguration(on_off_values, on_off, "rt_grass"));
 
-    // One denoiser: NRD, DLSS Ray Reconstruction (NRD's settings kept under it) or the
-    // built-in one (no GI)
-    array<array<int>> denoiser_values = { { 1, 0 }, { 1, 1 }, { 0, 0 } };
+    array<array<int>> denoiser_values = { { 0, 0 } };
     array<string> denoiser_names = { "rt_nrd", "rt_rr" };
-    array<string> denoiser_options = { "NVIDIA NRD", "DLSS Ray Reconstruction", "Built-in" };
-    AddDropDown("Denoiser", settings_content, DropdownConfiguration(denoiser_values, denoiser_options, denoiser_names));
+    array<string> denoiser_options = { "Built-in" };
+    if(has_nrd) {
+        array<int> nrd = { 1, 0 };
+        denoiser_values.insertLast(nrd);
+        denoiser_options.insertLast("NVIDIA NRD");
+    }
+    if(has_rr) {
+        array<int> reconstruction = { 1, 1 };
+        denoiser_values.insertLast(reconstruction);
+        denoiser_options.insertLast("DLSS Ray Reconstruction");
+    }
+    if(denoiser_options.length() > 1) {
+        AddDropDown("Denoiser", settings_content, DropdownConfiguration(denoiser_values, denoiser_options, denoiser_names));
+    }
+    if(has_nrd && GetConfigValueBool("rt_nrd") && !(has_rr && GetConfigValueBool("rt_rr") && GetConfigValueInt("upscaler") == 1)) {
+        array<int> percentages = { 0, 100, 75, 50, 33, 25 };
+        array<string> sizes = { "Auto (VRAM budget)", "Native", "75%", "50%", "33%", "25%" };
+        AddDropDown("NRD lighting resolution", settings_content, DropdownConfiguration(percentages, sizes, "rt_nrd_percent"));
+    }
 
     // The tuning, for the effects that are on
     const bool shadows = GetConfigValueBool("rt_shadows");
@@ -492,16 +567,16 @@ void AddRayTracingScreen(){
         AddNote("Set the renderer to Vulkan (Screen tab) for ray tracing", settings_content);
     }
     const bool rr = GetConfigValueBool("rt_rr");
-    if(gi && !rr && !GetConfigValueBool("rt_nrd")) {
-        AddNote("Global illumination needs NVIDIA NRD or Ray Reconstruction as the denoiser", settings_content);
+    if(can_trace && gi && (support & 32) == 0) {
+        AddNote("Global illumination needs Vulkan position fetch and a larger push constant limit", settings_content);
     }
-    if(rr && GetConfigValueInt("upscaler") != 1) {
+    if(can_trace && GetConfigValueBool("rt_reflections") && (support & 16) == 0) {
+        AddNote("Reflections need Vulkan position fetch on this GPU", settings_content);
+    }
+    if(has_rr && rr && GetConfigValueInt("upscaler") != 1) {
         AddNote("Ray Reconstruction needs DLSS as the upscaler (Screen tab)", settings_content);
-    } else if(rr && (support & 1) != 0 && !has_rr) {
-        AddNote("Ray Reconstruction isn't available on this PC: NRD is used", settings_content);
-    }
-    if(!rr && GetConfigValueBool("rt_nrd") && (support & 1) != 0 && can_trace && !has_nrd) {
-        AddNote("NVIDIA NRD isn't available: the built-in denoiser is used", settings_content);
+    } else if(rr && !has_rr && has_nrd) {
+        AddNote("Ray Reconstruction is unavailable on this GPU. Using NVIDIA NRD.", settings_content);
     }
 }
 
@@ -509,6 +584,7 @@ void AddRayTracingScreen(){
 void AddSection(string text, IMDivider@ parent){
     IMContainer section_container("section_container" + text, DOHorizontal);
     IMText section(text, button_font_small);
+    section.setZOrdering(4);
     section_container.setAlignment(CALeft, CACenter);
     section_container.setElement(section);
     section_container.setSizeY(60.0f);
@@ -520,6 +596,7 @@ void AddSection(string text, IMDivider@ parent){
 void AddNote(string text, IMDivider@ parent){
     IMContainer note_container("note_container" + text, DOHorizontal);
     IMText note(text, button_font_extra_small);
+    note.setZOrdering(4);
     note_container.setAlignment(CARight, CACenter);
     note_container.setElement(note);
     note_container.setSizeY(40.0f);
@@ -537,20 +614,25 @@ void AddAudioScreen(){
 void AddGameScreen(){
     current_screen = "Game";
 
-    AddCheckBox("Show frame rate and frame time", settings_content, "fps_label");
-
-    array<string> locale_values = GetLocaleShortcodes();
-    array<string> locale_names = GetLocaleNames();
-    AddDropDown("Language", settings_content, DropdownConfiguration( locale_values, locale_names, "language", " (English)" ));
-
-    array<string> difficulty_options = GetConfigValueOptions("difficulty_preset");
-    AddDropDown("Difficulty Preset", settings_content, DropdownConfiguration( difficulty_options, difficulty_options, "difficulty_preset" ));
-
-    AddSlider("Game Speed", settings_content, "global_time_scale_mult", 1.0f, 100.0f, 0.5f, 50.0f);
-    AddSlider("Game Difficulty", settings_content, "game_difficulty", 1.0f);
-
-    AddCheckBox("Tutorials", settings_content, "tutorials");
-    AddCheckBox("Automatic Ledge Grab", settings_content, "auto_ledge_grab"); 
+    DualColumns displays("hud_displays", 800);
+    AddCheckBox("Scaling HUD", displays.left, "show_difficulty_readout", 0.0f);
+    AddCheckBox("Stats HUD", displays.right, "show_stats_readout", 0.0f);
+    settings_content.append(displays.main);
+    AddCheckBox("Performance HUD (FPS, frame time, network)", settings_content, "fps_label");
+    if(!PersonalSettingsOnly()) {
+        AddCheckBox("Automatic Ledge Grab", settings_content, "auto_ledge_grab");
+        array<string> locale_values = GetLocaleShortcodes();
+        array<string> locale_names = GetLocaleNames();
+        AddDropDown("Language", settings_content, DropdownConfiguration( locale_values, locale_names, "language", " (English)" ));
+    }
+    if(CanEditCampaignSettings()) {
+        AddBasicButton("Difficulty", "open_difficulty_settings", 500, settings_content);
+    } else {
+        settings_content.append(IMText("The host controls match difficulty.", button_font_small));
+        settings_content.append(IMText("Difficulty: " + GetConfigValueString("difficulty_preset"), button_font_small));
+        settings_content.appendSpacer(20.0f);
+    }
+    if(PersonalSettingsOnly()) return;
     array<int> blood_amount_values = { 0, 1, 2};
     array<string> blood_amount_options = {"None", "No dripping", "Full"};
     AddDropDown("Blood Amount", settings_content, DropdownConfiguration( blood_amount_values, blood_amount_options, "blood" ));
@@ -559,6 +641,91 @@ void AddGameScreen(){
     array<string> blood_color_options = {"Red", "Green", "Cyan", "Black"};
     AddDropDown("Blood Color", settings_content, DropdownConfiguration( blood_color_values, blood_color_options, "blood_color" ));
     AddCheckBox("Splitscreen", settings_content, "split_screen");
+}
+
+class DifficultyProgressionConfiguration : DropdownConfigurationBaseClass {
+    string setting;
+    DifficultyProgressionConfiguration(const string &in key, array<string> labels) {
+        setting = key;
+        @display_values = @labels;
+    }
+    void SetCurrentValue(IMText@ label) {
+        current_option_index = max(0, min(int(display_values.length()) - 1, LobbyGetModeSetting(setting)));
+        label.setText(display_values[current_option_index]);
+    }
+    void SetConfigValue(string value) {
+        int option = display_values.find(value);
+        if(option >= 0) LobbySetModeSetting(setting, option);
+    }
+}
+
+void AddDifficultyRate(const string &in key, const string &in title, bool ai = false) {
+    IMContainer heading(800,30);
+    IMText title_text(title,FontSetup(button_font_small.fontName,30,vec4(1),true));
+    title_text.setZOrdering(4); heading.setAlignment(CALeft,CACenter); heading.setElement(title_text);
+    settings_content.append(heading);
+    int selected = ai ? (GetConfigValueBool("campaign_ai_scaling") ? GetConfigValueInt(key) : 0) : LobbyGetModeSetting(key);
+    array<string> names = {"Off", "Gentle", "Standard", "Brisk", "Nightmare"};
+    array<vec4> colors = {vec4(0.45f,0.45f,0.45f,1), HexColor("#49EA86"), HexColor("#FFD53D"), HexColor("#C00000"), HexColor("#944AE8")};
+    IMDivider row("rate_row_"+key,DOHorizontal);
+    for(int i=0;i<5;++i) {
+        IMContainer cell(152.0f,40.0f);
+        cell.setName("rate_"+key+"_"+i);
+        IMImage background(white_background);
+        background.setSize(vec2(148,38));
+        background.setZOrdering(2);
+        background.setColor(i == selected ? colors[i] : vec4(0.12f,0.12f,0.12f,1));
+        background.addMouseOverBehavior(mouseover_scale_background,"");
+        cell.addFloatingElement(background,"rate_background",vec2(2,2),0);
+        FontSetup rate_font(button_font_small.fontName,30,i==selected && i<3 ? vec4(0.05f,0.05f,0.05f,1) : vec4(1),true);
+        IMText text(names[i],rate_font);
+        text.setZOrdering(8);
+        text.addMouseOverBehavior(text_color_mouse_over,"");
+        cell.sendMouseOverToChildren(true);
+        cell.setElement(text);
+        IMMessage message("difficulty_rate"); message.addString(key); message.addInt(i);
+        cell.addLeftMouseClickBehavior(IMFixedMessageOnClick(message),"rate_click");
+        cell.addMouseOverBehavior(button_hover_sound,"");
+        AddControllerItem(cell,message);
+        row.append(cell);
+        if(i<4) row.appendSpacer(8.0f);
+    }
+    settings_content.append(row); settings_content.appendSpacer(5.0f);
+}
+
+void AddDifficultyScreen() {
+    current_screen = "Difficulty";
+    if(!CanEditCampaignSettings()) {
+        settings_content.append(IMText("The host controls match difficulty.", button_font_small));
+        return;
+    }
+    if(ModSessionFeature("scaling")) AddDropDown("Difficulty mode", settings_content, DropdownConfiguration(DifficultyModeConfiguration()));
+    array<string> presets = GetConfigValueOptions("difficulty_preset");
+    AddDropDown("Starting preset", settings_content, DropdownConfiguration(presets, presets, "difficulty_preset"));
+    AddSlider("Game Speed", settings_content, "global_time_scale_mult", 1.0f, 100.0f, 0.5f, 50.0f);
+    AddSlider("Game Difficulty", settings_content, "game_difficulty", 1.0f);
+    AddCheckBox("Tutorials", settings_content, "tutorials");
+    array<int> armor_values = {0, 2, 1};
+    array<string> armor_labels = {"Legacy", "Weighted", "Localized"};
+    AddDropDown("Armor protection", settings_content, DropdownConfiguration(armor_values, armor_labels, "armor_localized"));
+    if(ModSessionFeature("scaling") && GetConfigValueBool("difficulty_scaling")) {
+        AddCheckBox("Party stats and reinforcements", settings_content, "campaign_mp_scaling");
+        AddCheckBox("Physical armor", settings_content, "campaign_armor_scaling");
+        AddCheckBox("Weapons for extra enemies", settings_content, "campaign_weapon_scaling");
+        AddDifficultyRate("campaign_ai_scaling_rate","AI scaling",true);
+        if(Online_IsActive()) {
+            AddDifficultyRate("challenge_time","Active time");
+            string campaign = LobbyGetCampaign();
+            if(campaign != "" && campaign != "com-wolfire-sandbox-levels")
+                AddDifficultyRate("challenge_round","Level / match completion");
+            array<string> performance = {"Off", "On win", "On loss", "Forced-50"};
+            AddDropDown("Performance scaling", settings_content, DropdownConfiguration(DifficultyProgressionConfiguration("challenge_performance", performance)));
+            if(LobbyGetModeSetting("challenge_performance") != 0)
+                AddDifficultyRate("challenge_performance_rate","Performance strength");
+            AddNote("Loss = all human teammates down.", settings_content);
+        } else AddNote("Progression options unlock once play starts.", settings_content);
+    }
+    AddBasicButton("Back to Game settings", "close_difficulty_settings", 600, settings_content);
 }
 
 void AddInputScreen(){
@@ -572,7 +739,7 @@ void AddInputScreen(){
     AddCheckBox("Invert mouse Y", dual_columns.left, "invert_y_mouse_look", 0.0f);
 
     AddCheckBox("Raw mouse input", dual_columns.right, "use_raw_input", 0.0f);
-    AddCheckBox("Automatic camera", dual_columns.right, "auto_camera", 0.0f);
+    if(!PersonalSettingsOnly()) AddCheckBox("Automatic camera", dual_columns.right, "auto_camera", 0.0f);
 
     settings_content.append(dual_columns.main);
 
@@ -586,12 +753,28 @@ void AddInputScreen(){
 void AddControllerScreen(){
     current_screen = "Gamepad";
 
-    array<int> player_values = { 0, 1, 2, 3 };
-    array<string> player_options = { "1", "2", "3", "4" };
-    AddDropDown("Current player", settings_content, DropdownConfiguration(player_values, player_options, "menu_player_config"));
+    array<int> player_values;
+    array<string> player_options;
+    int player_count = max(1, int(GetLocalPlayerCount()));
+    int current_player = SettingsProfilePlayer();
+    current_player = min(max(0, current_player), player_count - 1);
+    if(!IsPlayerMenuContext()) SetConfigValueInt("menu_player_config", current_player);
+    for(int i = 0; i < player_count; ++i) {
+        player_values.insertLast(i);
+        player_options.insertLast("" + (i + 1));
+    }
+    if(!PersonalSettingsOnly() && !IsPlayerMenuContext()) {
+        AddDropDown("Current player", settings_content, DropdownConfiguration(player_values, player_options, "menu_player_config"));
+    }
 
-    AddSlider("Sensitivity", settings_content, "gamepad_" + GetConfigValueInt("menu_player_config") + "_look_sensitivity", 5.0f, 200.0f, 0.01f, 1.0f, false);
-    AddSlider("Deadzone", settings_content, "gamepad_" + GetConfigValueInt("menu_player_config") + "_deadzone", 0.5f);
+    string profile = "gamepad_" + current_player;
+    DualColumns inversion_columns("gamepad_inversion", 800);
+    AddCheckBox("Invert camera X", inversion_columns.left, profile + "_invert_x_look", 0.0f);
+    AddCheckBox("Invert camera Y", inversion_columns.right, profile + "_invert_y_look", 0.0f);
+    settings_content.append(inversion_columns.main);
+
+    AddSlider("Sensitivity", settings_content, profile + "_look_sensitivity", 5.0f, 200.0f, 0.01f, 1.0f, false);
+    AddSlider("Deadzone", settings_content, profile + "_deadzone", 0.5f);
 
     @key_rebind_container = @IMContainer(0, 0);
     AddControllerBinds(key_rebind_container);
@@ -640,6 +823,8 @@ void AddKeyBinds(IMContainer@ parent) {
     }
     key_rebind_horizontal.append(key_rebind_vertical);
 
+    ConfigureControllerScrollRegion(key_rebind_vertical, show_keybinds_offset, kMaxShownKeybinds, keyboard_keybinds.size());
+
     AddScrollBar(key_rebind_horizontal, 50.0f, 700.0f, keyboard_keybinds.size(), kMaxShownKeybinds, show_keybinds_offset);
 
     parent.setElement(key_rebind_horizontal);
@@ -685,9 +870,11 @@ void AddControllerBinds(IMContainer@ parent) {
 
     IMDivider key_rebind_vertical("vert", DOVertical);
     for(int i = 0; i < kMaxShownKeybinds; ++i) {
-        AddKeyRebind(controller_bind_names[i + show_keybinds_offset], key_rebind_vertical, "gamepad_" + GetConfigValueInt("menu_player_config"), controller_keybinds[i + show_keybinds_offset]);
+        AddKeyRebind(controller_bind_names[i + show_keybinds_offset], key_rebind_vertical, "gamepad_" + SettingsProfilePlayer(), controller_keybinds[i + show_keybinds_offset]);
     }
     key_rebind_horizontal.append(key_rebind_vertical);
+
+    ConfigureControllerScrollRegion(key_rebind_vertical, show_keybinds_offset, kMaxShownKeybinds, controller_keybinds.size());
 
     AddScrollBar(key_rebind_horizontal, 50.0f, 700.0f, controller_keybinds.size(), kMaxShownKeybinds, show_keybinds_offset);
 
@@ -708,9 +895,10 @@ void SaveUnsavedChanges() {
 }
 
 void DiscardUnsavedChanges() {
+    numeric_text_drafts.resize(0);
     for(uint i = 0; i < gui_elements.size(); i++){
-        if(gui_elements[i].unsaved_values){
-            gui_elements[i].PutCurrentValue();
+        if(gui_elements[i].unsaved_values || gui_elements[i].HasTextDraft()){
+            gui_elements[i].DiscardValue();
         }
     }
 }
@@ -718,21 +906,30 @@ void DiscardUnsavedChanges() {
 void ProcessSettingsMessage(IMMessage@ message){
     if(active_rebind == -1){
         CloseAllOptionMenus();
-        if( message.name == "ui_element_clicked" ){
-            DiscardUnsavedChanges();
+        if(message.name.findFirst("profile_") == 0 && (current_screen == "Profiles" || current_screen == "Mod settings")) {
+            ProcessProfileSettings(message);
+        } else if( message.name == "ui_element_clicked" ){
             ToggleUIElement(message.getString(0));
         }
+        else if(message.name == "difficulty_rate") {
+            string key = message.getString(0); int rate = message.getInt(0);
+            if(key == "campaign_ai_scaling_rate") { SetConfigValueInt(key,rate); SetConfigValueBool("campaign_ai_scaling",rate != 0); }
+            else LobbySetModeSetting(key,rate);
+            SwitchSettingsScreen("Difficulty");
+        }
+        else if(message.name == "open_difficulty_settings") { SwitchSettingsScreen("Difficulty"); }
+        else if(message.name == "close_difficulty_settings") { SwitchSettingsScreen("Game"); }
         else if( message.name == "option_changed" ){
-            DiscardUnsavedChanges();
             for(uint i = 0; i < gui_elements.size(); i++){
                 if(gui_elements[i].name == message.getString(0)){
                     gui_elements[i].SwitchOption(message.getString(1));
                 }
             }
-            SwitchSettingsScreen(current_screen); // Possible resolutions may have changed
+            // Only these pages have sections whose presence depends on other
+            // options. RefreshAllOptions already updates the remaining widgets.
+            if(current_screen == "Screen" || current_screen == "Ray Tracing" || current_screen == "Game" || current_screen == "Difficulty" || current_screen == "Profiles" || current_screen == "Mod settings") SwitchSettingsScreen(current_screen);
         }
         else if( message.name == "close_all_open_menus" ){
-            DiscardUnsavedChanges();
             CloseAllOptionMenus();
         }
         else if( message.name == "save_unsaved_changes" ){
@@ -783,16 +980,25 @@ void ProcessSettingsMessage(IMMessage@ message){
                 }
             } else if(current_screen == "Gamepad") {
                 for(uint i = 0; i < controller_keybinds.size(); ++i) {
-                    ResetBinding("gamepad_" + GetConfigValueInt("menu_player_config"), controller_keybinds[i]);
+                    ResetBinding("gamepad_" + SettingsProfilePlayer(), controller_keybinds[i]);
                 }
             }
             RefreshAllOptions();
         }
         else if( message.name == "back" ){
             //Log(info,"Received back message");
-            if(OptionMenuOpen()){
+            bool editing_text = false;
+            for(uint i = 0; i < gui_elements.length(); ++i) editing_text = editing_text || gui_elements[i].HasTextDraft();
+            if(current_screen == "Profiles" && profile_editor_mode != "") {
+                ProcessProfileSettings(IMMessage("profile_cancel"));
+            } else if(editing_text) {
+                DiscardUnsavedChanges();
+            } else if(OptionMenuOpen()){
                 CloseAllOptionMenus();
+            }else if(current_screen == "Difficulty") {
+                SwitchSettingsScreen("Game");
             }else{
+                DiscardUnsavedChanges();
                 imGUI.receiveMessage(IMMessage("Back"));
             }
         }
@@ -808,7 +1014,7 @@ void ProcessSettingsMessage(IMMessage@ message){
                 }
             }
         }
-        else if(message.name == "shift_menu"){
+        else if(message.name == "shift_menu" || message.name == "controller_scroll"){
             if(current_screen == "Controls" || current_screen == "Gamepad") {
                 int offset = message.getInt(0);
                 show_keybinds_offset += offset;
@@ -819,12 +1025,13 @@ void ProcessSettingsMessage(IMMessage@ message){
                     show_keybinds_offset = min(show_keybinds_offset, controller_keybinds.size() - kMaxShownKeybinds);
                 }
                 SwitchSettingsScreen(current_screen);
+                if(message.name == "controller_scroll") FocusControllerScrollEdge(controller_scroll_region, offset);
             }
         }
-        else if(message.name.findFirst("menu_player") == 0) {
+        else if(message.name.findFirst("menu_player") == 0 && !IsPlayerMenuContext()) {
             int player = parseInt(message.name.substr(11));
-            SetControllerPlayer(player);
             SetConfigValueInt("menu_player_config", player);
+            if(settings_content !is null && current_screen == "Gamepad") SwitchSettingsScreen(current_screen);
         }
         else{
             Log( info, "Unknown processMessage " + message.getString(0) );
@@ -848,6 +1055,7 @@ void ProcessSettingsMessage(IMMessage@ message){
             Log( info, "Unknown processMessage " + message.getString(0) );
         }
     }
+    settings_revision = GetSettingsRevision();
 }
 
 void ApplyBind() {
@@ -876,6 +1084,32 @@ void ApplyBind() {
 }
 
 void UpdateSettings(bool auto_exit_rebind = false){
+    if(current_screen == "Profiles" && profile_name_box.active && MenuOwnsKeyboard()) profile_name_box.Update();
+    if((current_screen == "Profiles" || current_screen == "Mod settings") && profile_editor_mode == "" &&
+       !OptionMenuOpen() && profile_settings_revision != ProfileRevision()) SwitchSettingsScreen(current_screen);
+    if(settings_personal_only != PersonalSettingsOnly() || settings_match_host != CanEditCampaignSettings()) {
+        // A promoted leader gains client settings; the former leader loses
+        // them immediately, even when both settings menus were already open.
+        ExitRebindMode(false);
+        DiscardUnsavedChanges();
+        CloseAllOptionMenus();
+        settings_personal_only = PersonalSettingsOnly();
+        settings_match_host = CanEditCampaignSettings();
+        imGUI.receiveMessage(IMMessage("rebuild_settings"));
+        return;
+    }
+    if(settings_revision != GetSettingsRevision() && active_rebind == -1 && active_slider == -1 &&
+       !popup_open && !OptionMenuOpen()) {
+        // Each personal menu owns its widgets, while configuration belongs to
+        // the client. Observe changes without writing any cached values back.
+        bool editing = false;
+        for(uint i = 0; i < gui_elements.size(); ++i) editing = editing || gui_elements[i].unsaved_values;
+        if(!editing) {
+            if(current_screen == "Screen" || current_screen == "Ray Tracing" || current_screen == "Game" || current_screen == "Difficulty") SwitchSettingsScreen(current_screen);
+            else RefreshAllOptions();
+            settings_revision = GetSettingsRevision();
+        }
+    }
     if(!allow_rebind) {
         allow_rebind = !GetInputDown(controller_player, "menu_return");
         if(controller_active) {
@@ -891,17 +1125,19 @@ void UpdateSettings(bool auto_exit_rebind = false){
             UpdateControllerRebinding(auto_exit_rebind);
         }
     } else {
-        if(GetInputDown(0, "mousescrollup")){
+        if(MenuOwnsKeyboard() && GetInputDown(controller_player, "mousescrollup")){
             imGUI.receiveMessage(IMMessage( "shift_menu", -1));
-        } else if(GetInputDown(0, "mousescrolldown")){
+        } else if(MenuOwnsKeyboard() && GetInputDown(controller_player, "mousescrolldown")){
             imGUI.receiveMessage(IMMessage( "shift_menu", 1));
         }
+        uint revision_before_updates = GetSettingsRevision();
         UpdateMovingSlider();
         for(uint i = 0; i < gui_elements.size(); i++) {
             gui_elements[i].Update();
         }
+        if(revision_before_updates != GetSettingsRevision()) settings_revision = GetSettingsRevision();
     }
-    if(controller_connected != IsControllerConnected()) {
+    if(controller_connected != ControllerSettingsAvailable()) {
         if(current_screen == "Gamepad") {
             landing_screen_override = "Controls";
         } else {
@@ -1038,7 +1274,7 @@ void UpdateKeyRebinding(bool auto_exit_rebind){
             }
         }
     }
-    if(GetInputDown(0, "mousescrollup")){
+    if(GetInputDown(controller_player, "mousescrollup")){
         if(potential_rebind_scroll_dir == SCROLL_UP) {
             ApplyBind();
         }
@@ -1047,7 +1283,7 @@ void UpdateKeyRebinding(bool auto_exit_rebind){
         potential_rebind_scancode = -1;
         potential_rebind_mouse_button = -1;
         potential_rebind_scroll_dir = SCROLL_UP;
-    } else if(GetInputDown(0, "mousescrolldown")){
+    } else if(GetInputDown(controller_player, "mousescrolldown")){
         if(potential_rebind_scroll_dir == SCROLL_DOWN) {
             ApplyBind();
         }
@@ -1056,7 +1292,7 @@ void UpdateKeyRebinding(bool auto_exit_rebind){
         potential_rebind_scancode = -1;
         potential_rebind_mouse_button = -1;
         potential_rebind_scroll_dir = SCROLL_DOWN;
-    } else if(GetInputDown(0, "mousescrollleft")){
+    } else if(GetInputDown(controller_player, "mousescrollleft")){
         if(potential_rebind_scroll_dir == SCROLL_LEFT) {
             ApplyBind();
         }
@@ -1065,7 +1301,7 @@ void UpdateKeyRebinding(bool auto_exit_rebind){
         potential_rebind_scancode = -1;
         potential_rebind_mouse_button = -1;
         potential_rebind_scroll_dir = SCROLL_LEFT;
-    } else if(GetInputDown(0, "mousescrollright")){
+    } else if(GetInputDown(controller_player, "mousescrollright")){
         if(potential_rebind_scroll_dir == SCROLL_RIGHT) {
             ApplyBind();
         }

@@ -23,6 +23,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "dimgui.h"
+#include <GUI/progression_ui.h>
 
 #include <Internal/spawneritem.h>
 #include <Internal/timer.h>
@@ -180,6 +181,11 @@ bool show_sound = false;
 bool show_mp_info = true;
 bool show_input_debug = false;
 bool show_chat = true;
+static bool write_to_chat = false;
+
+bool IsWritingOnlineChat() {
+    return show_chat && write_to_chat;
+}
 bool show_build_watermark = true;
 bool show_pose = false;
 bool show_script = false;
@@ -623,12 +629,23 @@ static void DrawAudioDebug() {
     ImGui::Text("Next Song Type: %s", Engine::Instance()->GetSound()->GetNextSongType().c_str());
 }
 
+static const char* const kPerformanceLabels[] = {"_framerate", "_frametime", "_network"};
+
 static void DrawDebugText(GUI* gui) {
+    const bool performance = config["fps_label"].toBool();
     uint32_t curr_ticks = SDL_TS_GetTicks();
     for (GUI::DebugTextMap::iterator iter = gui->debug_text.begin();
          iter != gui->debug_text.end();) {
         GUI::DebugTextEntry* debug_text_entry = &(iter->second);
-        if (debug_text_entry->delete_time >= curr_ticks) {
+        // The full debug panel also reads the HUD cache. Discard a hidden
+        // sample immediately, even if its ordinary debug lifetime is longer.
+        bool visible = debug_text_entry->delete_time >= curr_ticks;
+        if (visible && !performance) {
+            for (const char* key : kPerformanceLabels) {
+                if (iter->first == key) visible = false;
+            }
+        }
+        if (visible) {
             ImGui::Text("%s", debug_text_entry->text.c_str());
             ++iter;
         } else {
@@ -641,6 +658,12 @@ static void DrawDebugText(GUI* gui, const std::string& text) {
     GUI::DebugTextMap::iterator iter = gui->debug_text.find(text);
     if (iter != gui->debug_text.end()) {
         ImGui::Text("%s", iter->second.text.c_str());
+    }
+}
+
+static void DrawPerformanceStats(GUI* gui) {
+    for (const char* key : kPerformanceLabels) {
+        DrawDebugText(gui, key);
     }
 }
 
@@ -1882,7 +1905,8 @@ void DrawImGuiCameraPreview(Engine* engine, SceneGraph* scenegraph_, Graphics* g
                 graphics->startDraw(vec2(top_left[0], top_left[1]),
                                     vec2(bottom_right[0], bottom_right[1]),
                                     Graphics::kWindow);
-                ActiveCameras::Set(2);
+                const int previous_camera_id = ActiveCameras::GetID();
+                ActiveCameras::SetPreview();
                 ActiveCameras::Get()->SetFlags(Camera::kPreviewCamera);
 
                 // Apply camera object settings to camera
@@ -1931,6 +1955,7 @@ void DrawImGuiCameraPreview(Engine* engine, SceneGraph* scenegraph_, Graphics* g
                 ((PlaceholderObject*)cam_object)->SetVisible(true);
                 cam_object->editor_visible = true;
                 graphics->SetMediaMode(media_mode);
+                ActiveCameras::Set(previous_camera_id);
                 PopGPUProfileRange();
             }
         }
@@ -2087,7 +2112,7 @@ void DrawImGui(Graphics* graphics, SceneGraph* scenegraph, GUI* gui, AssetManage
 
     ImGui::GetIO().FontGlobalScale = imgui_scale;
     ImGui_ImplSdlGL3_NewFrame(graphics->sdl_window_, Input::Instance()->GetGrabMouse());
-    ImGui::GetIO().MouseDrawCursor = cursor_visible;
+    ImGui::GetIO().MouseDrawCursor = cursor_visible && WantMouseImGui();
 
     if (engine->check_save_level_changes_dialog_is_showing) {
         bool dialog_finished = false;
@@ -3732,8 +3757,7 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
             } else if (config["fps_label"].toBool()) {
                 ImGui::SetNextWindowPos(ImVec2(10, 30));
                 ImGui::Begin("##debug_text_overlay", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs);
-                DrawDebugText(gui, "_framerate");
-                DrawDebugText(gui, "_frametime");
+                DrawPerformanceStats(gui);
                 ImGui::End();
             }
         }
@@ -3749,10 +3773,10 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
             DrawDebugText(gui);
             ImGui::End();
         } else if (config["fps_label"].toBool()) {
-            ImGui::SetNextWindowPos(ImVec2(10, 30));
+            const vec2 point = ProgressionUI::PerformanceHudPosition(ImGui::GetTextLineHeight());
+            ImGui::SetNextWindowPos(ImVec2(point[0], point[1]));
             ImGui::Begin("##debug_text_overlay", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs);
-            DrawDebugText(gui, "_framerate");
-            DrawDebugText(gui, "_frametime");
+            DrawPerformanceStats(gui);
             ImGui::End();
         }
     }
@@ -3837,7 +3861,6 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
         ImGui::PopStyleColor(2);
     }
 
-    static bool write_to_chat = false;
     if (online->IsActive()) {
         Input* input = Input::Instance();
         const Keyboard& keyboard = input->getKeyboard();
@@ -3898,17 +3921,18 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
             }
 
             const auto& chat_messages = online->GetChatMessages();
+            const bool showing_results = scene_graph && scene_graph->level && scene_graph->level->showing_results;
             constexpr size_t line_count = 5;
             constexpr float chat_width = 600;
             constexpr float chat_alpha = 0.1f;
             ImVec2 chat_write_pos = ImVec2(10, window_y - ImGui::GetTextLineHeight() * 2 - 10);
             ImVec2 chat_text_pos = chat_write_pos - ImVec2(0, ImGui::GetTextLineHeight() * line_count * 2);
 
-            if (chat_messages.size() > 0) {
+            if (!chat_messages.empty() && (!showing_results || write_to_chat)) {
                 ImGui::SetNextWindowBgAlpha(chat_alpha);
                 ImGui::SetNextWindowPos(chat_text_pos, ImGuiCond_Always);
                 ImGui::SetNextWindowSize(ImVec2(chat_width, ImGui::GetTextLineHeight() * line_count * 2), ImGuiCond_Always);
-                ImGui::Begin("Online Chat", &show_chat, ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs);
+                ImGui::Begin("Online Chat", &show_chat, ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs);
 
                 // Pad lines so messages are always bottom aligned
                 for (size_t i = 0; i < line_count + 1; i++) {
@@ -3928,9 +3952,8 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
                 }
 
                 ImGui::End();
-
-                online->RemoveOldChatMessages(10.0f);  // todo: should be moved to mp.update once thats a thing
             }
+            if (!chat_messages.empty()) online->RemoveOldChatMessages(10.0f);
             if (write_to_chat) {
                 ImGui::SetNextWindowBgAlpha(chat_alpha);
                 ImGui::SetNextWindowPos(chat_write_pos, ImGuiCond_Always);
@@ -4160,13 +4183,12 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
 
         if (ImGui::TreeNode("Player Characters")) {
             if (scenegraph != nullptr) {
-                int num_avatars;
-                int avatar_ids[256];
+                std::vector<int> avatar_ids;
 
-                scenegraph->GetPlayerCharacterIDs(&num_avatars, avatar_ids, 256);
+                scenegraph->GetPlayerCharacterIDs(avatar_ids);
 
-                for (int i = 0; i < num_avatars; i++) {
-                    MovementObject* avatar = static_cast<MovementObject*>(scenegraph->GetObjectFromID(engine->avatar_ids[i]));
+                for (int avatar_id : avatar_ids) {
+                    MovementObject* avatar = static_cast<MovementObject*>(scenegraph->GetObjectFromID(avatar_id));
 
                     ImGui::Text("ID %d", avatar->GetID());
                     ImGui::Text("Name %s", avatar->GetName().c_str());
@@ -4181,13 +4203,12 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
 
         if (ImGui::TreeNode("NPC Characters")) {
             if (scenegraph != nullptr) {
-                int num_avatars;
-                int avatar_ids[256];
+                std::vector<int> avatar_ids;
 
-                scenegraph->GetNPCCharacterIDs(&num_avatars, avatar_ids, 256);
+                scenegraph->GetNPCCharacterIDs(avatar_ids);
 
-                for (int i = 0; i < num_avatars; i++) {
-                    MovementObject* avatar = static_cast<MovementObject*>(scenegraph->GetObjectFromID(engine->avatar_ids[i]));
+                for (int avatar_id : avatar_ids) {
+                    MovementObject* avatar = static_cast<MovementObject*>(scenegraph->GetObjectFromID(avatar_id));
 
                     ImGui::Text("ID %d", avatar->GetID());
                     ImGui::Text("Name %s", avatar->GetName().c_str());
@@ -4201,12 +4222,11 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
 
         if (ImGui::TreeNode("Character Graphs")) {
             if (scenegraph != nullptr) {
-                int num_avatars;
-                int avatar_ids[256];
+                std::vector<int> avatar_ids;
 
-                scenegraph->GetCharacterIDs(&num_avatars, avatar_ids, 256);
+                scenegraph->GetCharacterIDs(avatar_ids);
 
-                for (int i = 0; i < num_avatars; i++) {
+                for (size_t i = 0; i < avatar_ids.size(); i++) {
                     float pending_bones = 0.0f;
 
                     std::stringstream ss;
@@ -4263,9 +4283,10 @@ Mark Stockton\nMikko Tarmia\nDavid Lyhed Danielsson");
             ImGui::TreePop();
         }
 
-        ImGui::Separator();
-        DrawDebugText(gui, "_framerate");
-        DrawDebugText(gui, "_frametime");
+        if (config["fps_label"].toBool()) {
+            ImGui::Separator();
+            DrawPerformanceStats(gui);
+        }
 
         ImGui::End();
     }

@@ -30,7 +30,7 @@ float border_size = 10.0f;
 vec4 border_color = vec4(0.75f,0.75f,0.75f,0.75f);
 vec4 border_color_locked = vec4(1.0f,1.0f,1.0f,1.0f);
 bool controller_active = GetControllerActive();
-vec2 mouse_position;
+MenuInputSource last_menu_source = MenuMouse;
 bool controller_wraparound = false;
 float input_interval_timer = 0.0f;
 float input_longpress_timer = 0.0f;
@@ -87,15 +87,76 @@ int current_controller_item_state = kMainController;
 array<IMElement@> controller_items;
 array<IMElement@> sub_controller_items;
 
+// Virtual lists build only their visible rows. Crossing a visible edge should
+// reveal the next row before navigation leaves the list for another control.
+IMElement@ controller_scroll_region;
+int controller_scroll_offset = 0;
+int controller_scroll_visible = 0;
+int controller_scroll_total = 0;
+
+void ConfigureControllerScrollRegion(IMElement@ region, int offset, int visible, int total) {
+	@controller_scroll_region = region;
+	controller_scroll_offset = offset;
+	controller_scroll_visible = visible;
+	controller_scroll_total = total;
+}
+
+bool ControllerElementWithin(IMElement@ element, IMElement@ region) {
+	while(element !is null) {
+		if(element is region) return true;
+		@element = element.getParent();
+	}
+	return false;
+}
+
+bool ControllerScrollAtBoundary(Direction direction, IMElement@ next) {
+	if(current_controller_item_state != kMainController || controller_scroll_region is null ||
+	   !ControllerElementWithin(current_item, controller_scroll_region) ||
+	   ControllerElementWithin(next, controller_scroll_region)) return false;
+	int shift = direction == UP ? -1 : direction == DOWN ? 1 : 0;
+	if((shift < 0 && controller_scroll_offset > 0) ||
+	   (shift > 0 && controller_scroll_offset + controller_scroll_visible < controller_scroll_total)) {
+		imGUI.receiveMessage(IMMessage("controller_scroll", shift));
+		return true;
+	}
+	return false;
+}
+
+void FocusControllerScrollEdge(IMElement@ region, int direction) {
+	vec2 position = current_item is null ? vec2(0) : current_item.getScreenPosition();
+	IMElement@ next = GetElementMatchComponent(region, position, X, direction < 0 ? FORWARDS : BACKWARDS);
+	if(next !is null) {
+		DeactivateCurrentItem();
+		current_item_locked = false;
+		controller_stored = false;
+		SetItemActive(next, false);
+	}
+}
+
 bool controller_paused = false;
 
 bool GetControllerActive() {
+	if(IsPlayerMenuContext()) {
+		string value = GetInterlevelData("controller_active_player_" + GetPlayerMenuLocalIndex());
+		if(value != "") return value == "true";
+		return GetPlayerMenuLocalIndex() != GetLocalKeyboardPlayerIndex() ||
+		       GetInterlevelData("controller_active") == "true";
+	}
 	return GetInterlevelData("controller_active") == "true";
+}
+
+void SaveControllerActive(bool active) {
+	string key = IsPlayerMenuContext() ? "controller_active_player_" + GetPlayerMenuLocalIndex() : "controller_active";
+	SetInterlevelData(key, active ? "true" : "false");
 }
 
 int controller_player = 0;
 void SetControllerPlayer(int player) {
-	controller_player = player;
+	if(IsPlayerMenuContext()) player = GetPlayerMenuInputID();
+	controller_player = max(0, player);
+	if(imGUI !is null) imGUI.menuInputPlayer = controller_player;
+	// Menu ownership is separate from the controls profile being edited.
+	SetConfigValueInt("controller_menu_owner", max(0, GetLocalPlayerIndexForInputID(controller_player)));
 }
 
 // Used for dropdown menus. Restricts the selectable controller items to
@@ -107,21 +168,31 @@ void EnableControllerSubmenu() {
 
 void DisableControllerSubmenu() {
 	//Log(info, "Disabling submenu");
+	DeactivateCurrentItem();
+	@current_item = null;
+	current_item_locked = false;
+	current_controller_item_state = kMainController;
+	sub_controller_items.resize(0);
 	if(controller_stored) {
 		//Log(info, "Disabling and restoring " + last_active_controller);
 		SetCurrentControllerItem(last_active_controller);
 	}
 	controller_stored = false;
-	current_controller_item_state = kMainController;
-	sub_controller_items.resize(0);
 }
 
 void ResetController() {
+	@controller_scroll_region = null;
 	//Log(info, "ResetController");
+	DeactivateCurrentItem();
 	@current_item = null;
 	current_item_locked = false;
 	controller_active = false;
 	controller_stored = false;
+	last_active_controller = "";
+	controller_paused = false;
+	input_interval_timer = 0.0f;
+	input_longpress_timer = 0.0f;
+	SetControllerPlayer(controller_player);
 	controller_items.resize(0);
 	sub_controller_items.resize(0);
 	current_controller_item_state = kMainController;
@@ -135,6 +206,9 @@ void ResetController() {
 // Signature is kept for backwards compat
 void AddControllerItem(IMElement@ element, IMMessage@ message, IMMessage@ message_left = null, IMMessage@ message_right = null, IMMessage@ message_up = null, IMMessage@ message_down = null){
 	//Log(info, "Adding controller item");
+	if(element is null) {
+		return;
+	}
 	element.controllerItem.setMessages(message, null, message_left, message_right, message_up, message_down);
 	if(current_controller_item_state == kMainController) {
 		controller_items.insertLast(element);
@@ -153,13 +227,23 @@ void AddControllerItem(IMElement@ element, IMMessage@ message, IMMessage@ messag
 }
 
 void AddControllerItem(ControllerItem @item){
+	if(item is null) return;
 	AddControllerItem(item.element, item.message, item.message_left, item.message_right, item.message_up, item.message_down);
-	item.element.controllerItem.setMessageOnSelect(item.message_on_select);
+	if(item.element !is null) item.element.controllerItem.setMessageOnSelect(item.message_on_select);
 }
 
 // Also stores the currently active controller item if it is removed
 void ClearControllerItems(int start_at = 0){
+	@controller_scroll_region = null;
 	//Log(info, "Clearing controller items starting at " + start_at);
+	start_at = max(0, min(start_at, int(controller_items.size())));
+	if(current_controller_item_state != kMainController) {
+		DeactivateCurrentItem();
+		@current_item = null;
+		current_item_locked = false;
+		sub_controller_items.resize(0);
+		current_controller_item_state = kMainController;
+	}
 	if(current_item !is null && current_controller_item_state == kMainController) {
 		bool store_active = true;
 		for(int i = 0; i < start_at; ++i) {
@@ -178,16 +262,14 @@ void ClearControllerItems(int start_at = 0){
 		controller_stored = false;
 	}
 	if(start_at < int(controller_items.size())) {
-		controller_items.removeRange(start_at, controller_items.size());
-	} else {
-		Log(warning, "Tried clearing controller items starting at index " + start_at + ", but there are only " + controller_items.size() + " controller items available");
+		controller_items.removeRange(start_at, controller_items.size() - start_at);
 	}
 }
 
 void StoreActiveController() {
-	if(controller_active && current_item !is null) {
+	if(current_item !is null) {
 		last_active_controller = current_item.getName();
-		if(last_active_controller.length() > 0) {
+		if(controller_active && last_active_controller.length() > 0) {
 			controller_stored = true;
 			//Log(info, "Storing last active controller \"" + last_active_controller + "\"");
 		} else {
@@ -195,7 +277,9 @@ void StoreActiveController() {
 			//Log(info, "Was going to store active controller, but its name is empty");
 		}
 
+		DeactivateCurrentItem();
 		@current_item = null;
+		current_item_locked = false;
 	}
 }
 
@@ -212,10 +296,10 @@ void SetCurrentControllerItem(uint index){
 		current_item_locked = false;
 		if(current_controller_item_state == kMainController) {
 			//Log(info, "Setting current controller item to index " + index + " in main items");
-			SetItemActive(controller_items[index], false);
+			if(index < controller_items.size()) SetItemActive(controller_items[index], false);
 		} else {
 			//Log(info, "Setting current controller item to index " + index + " in sub items");
-			SetItemActive(sub_controller_items[index], false);
+			if(index < sub_controller_items.size()) SetItemActive(sub_controller_items[index], false);
 		}
 	}
 }
@@ -246,6 +330,12 @@ string GetCurrentControllerItemName(){
 }
 
 void SetItemActive(IMElement@ element, bool trigger_on_select = true){
+	if(element is null) {
+		DeactivateCurrentItem();
+		@current_item = null;
+		current_item_locked = false;
+		return;
+	}
 	@current_item = @element;
 	current_item.setMouseOver(true);
 	if(current_item_locked) {
@@ -265,12 +355,29 @@ void SetItemActive(IMElement@ element, bool trigger_on_select = true){
 
 // Note that this does not set current_item to null
 void DeactivateCurrentItem(){
-	current_item.setMouseOver(false);
 	if(current_item !is null) {
+		current_item.setMouseOver(false);
 		if(!current_item.controllerItem.skip_show_border){
 			current_item.showBorder(false);
 		}
 	}
+}
+
+// A rebuild can remove a selected element while the controller is active.
+// Keep focus only while its parent chain still reaches this GUI's live roots.
+bool ControllerItemAttached(IMElement@ element) {
+	if(element is null) return false;
+	while(element.getParent() !is null) {
+		@element = element.getParent();
+	}
+	for(uint panel = 0; ; ++panel) {
+		IMElement@ main = imGUI.getMain(panel);
+		IMElement@ header = imGUI.getHeader(panel);
+		IMElement@ footer = imGUI.getFooter(panel);
+		if(main is null && header is null && footer is null) break;
+		if(element is main || element is header || element is footer) return true;
+	}
+	return false;
 }
 
 // Draws boxes around controller items. Good for debugging
@@ -290,6 +397,10 @@ void DrawBoxes() {
 // Called when the user has pressed enter on an IMElement without a message,
 // "locking" it. Useful for sliders
 void UpdateCurrentItem() {
+	if(current_item is null) {
+		current_item_locked = false;
+		return;
+	}
 	if(GetInputPressed(controller_player, "menu_return")) {
 		//Log(info, "Return was pressed");
 		current_item_locked = false;
@@ -435,10 +546,34 @@ void UpdateInput() {
 	}
 }
 
+// Discrete row scrolling for script menus which build only the visible rows.
+int previous_scroll_direction = 0;
+float next_stick_scroll = 0;
+void UpdateStickScroll() {
+    int direction = GetInputDown(controller_player, "menu_scroll_down") ? 1 :
+                    GetInputDown(controller_player, "menu_scroll_up") ? -1 : 0;
+    float now = ImGui_GetTime();
+    if(direction != 0 && (direction != previous_scroll_direction || now >= next_stick_scroll)) {
+        imGUI.receiveMessage(IMMessage("shift_menu", direction));
+        next_stick_scroll = now + (direction == previous_scroll_direction ? 0.10f : 0.26f);
+    }
+    previous_scroll_direction = direction;
+}
+
 void UpdateController() {
+	if(imGUI is null) {
+		return;
+	}
+	if(current_item !is null && !ControllerItemAttached(current_item)) {
+		StoreActiveController();
+	}
+	if(current_item is null) {
+		current_item_locked = false;
+	}
 	if(first_run) {
-		mouse_position = imGUI.guistate.mousePosition;
-		controller_active = GetInterlevelData("controller_active") == "true";
+		SetControllerPlayer(controller_player);
+		last_menu_source = GetMenuInputSource(controller_player);
+		controller_active = last_menu_source != MenuMouse && GetControllerActive();
 		if(controller_active) {
 			GetNextItem(Direction::DOWN);
 		}
@@ -447,15 +582,26 @@ void UpdateController() {
 	if(controller_paused) {
 		return;
 	}
+	MenuInputSource source = GetMenuInputSource(controller_player);
+	bool changed_source = source != last_menu_source;
+	last_menu_source = source;
+	if(changed_source) {
+		input_interval_timer = 0.0f;
+		input_longpress_timer = 0.0f;
+		previous_scroll_direction = 0;
+	}
+	bool direction_pressed = GetInputPressed(controller_player, "menu_up") || GetInputPressed(controller_player, "menu_down")
+	                     || GetInputPressed(controller_player, "menu_left") || GetInputPressed(controller_player, "menu_right");
+	if(current_controller_item_state == kMainController && !current_item_locked && source != MenuMouse) UpdateStickScroll();
 	if(controller_active) {
-		if(mouse_position != imGUI.guistate.mousePosition){
+		if(source == MenuMouse || (changed_source && source == MenuKeyboard && !direction_pressed && !GetInputPressed(controller_player, "menu_return"))) {
 			DeactivateCurrentItem();
 			if(current_controller_item_state != kMainController) {
 				SetCurrentControllerItem(last_active_controller);
 				DeactivateCurrentItem();
 			}
 			SetGrabMouse(false);
-			SetInterlevelData("controller_active", "false");
+			SaveControllerActive(false);
 			current_item_locked = false;
 			controller_stored = false;
 			@current_item = null;
@@ -467,7 +613,7 @@ void UpdateController() {
 				UpdateInput();
 			}
 		}
-	} else if(GetInputPressed(controller_player, "menu_up") || GetInputPressed(controller_player, "menu_down") || GetInputPressed(controller_player, "menu_left") || GetInputPressed(controller_player, "menu_right")) {
+	} else if(direction_pressed) {
 		imGUI.receiveMessage(IMMessage("close_all_open_menus"));
 		if(current_controller_item_state != kMainController) {
 			DisableControllerSubmenu();
@@ -475,10 +621,8 @@ void UpdateController() {
 		if(current_item !is null) {
 			SetItemActive(current_item);
 		}
-		mouse_position = imGUI.guistate.mousePosition;
 		controller_active = true;
-		SetInterlevelData("controller_active", "true");
-		SetGrabMouse(true);
+		SaveControllerActive(true);
 
 		if(current_item_locked) {
 			UpdateCurrentItem();
@@ -827,57 +971,20 @@ IMElement@ GetNextElement(Direction direction, IMElement@ target, IMElement@ cur
 		return GetNextElement(direction, current, current.getParent(), target_position);
 	} else if (type == "Container") {
 		IMContainer@ container = cast<IMContainer>(current);
-		// Go through all floating elements and try to find elements.
-		// LHSHighestScore is used here.
-		array<IMElement@> floating_contents = container.getFloatingContents();
-		while(floating_contents.size() > 0) {
-			IMElement@ closest = null;
-			uint found_index = uint(-1);
-			for(uint i = 0; i < floating_contents.size(); ++i) {
-				IMElement@ candidate = floating_contents[i];
-				bool valid = false;
-				// I think LHSIsClosest might remove the need to do this
-				// filtering, but it's implemented now, so whatever
-				switch(direction) {
-					case Direction::LEFT:
-						if(candidate.getScreenPosition().x < target_position.x)
-							valid = true;
-						break;
-					case Direction::RIGHT:
-						if(candidate.getScreenPosition().x > target_position.x)
-							valid = true;
-						break;
-					case Direction::UP:
-						if(candidate.getScreenPosition().y < target_position.y)
-							valid = true;
-						break;
-					case Direction::DOWN:
-						if(candidate.getScreenPosition().y > target_position.y)
-							valid = true;
-						break;
-				}
-				if(valid) {
-					if(!LHSHighestScore(direction, target_position, closest, floating_contents[i])) {
-						@closest = floating_contents[i];
-						found_index = i;
-					}
-				} else {
-					floating_contents.removeAt(i);
-					i--;
-				}
-			}
-
-			if(found_index != uint(-1)) {
-				//Log(info, "Closest is at " + closest.getScreenPosition().x + ", " + closest.getScreenPosition().y);
-				IMElement@ potentialNext = GetClosestElement(closest, vec2(0.0f, 0.0f));
-				if(potentialNext !is null)
-					return potentialNext;
-
-				floating_contents.removeAt(found_index);
-			} else {
-				break;
+		// Score the actual focusable controls. Decorative containers can be
+		// much larger than their buttons and may start in another column.
+		array<IMElement@> floating = container.getFloatingContents();
+		IMElement@ closest;
+		for(uint i = 0; i < floating.length(); ++i) {
+			IMElement@ candidate = GetClosestElement(floating[i], target_position);
+			if(candidate is null || candidate is target) continue;
+			vec2 delta = candidate.getScreenPosition() - target_position;
+			if((direction == LEFT && delta.x < 0) || (direction == RIGHT && delta.x > 0) ||
+			   (direction == UP && delta.y < 0) || (direction == DOWN && delta.y > 0)) {
+				if(!LHSHighestScore(direction, target_position, closest, candidate)) @closest = candidate;
 			}
 		}
+		if(closest !is null) return closest;
 		if(container.getName().length() > 0) {
 			//Log(info, "Searching in " + container.getName() + " (container with contents)");
 			// A lot of elements are added to container and given an anonymous
@@ -945,8 +1052,9 @@ void GetNextItem(Direction direction){
 		if(parent !is null) {
 			//Log(info, "Parent is not null");
 			IMElement@ next = GetNextElement(direction, current_item, current_item.getParent(), current_item.getScreenPosition());
+			if(ControllerScrollAtBoundary(direction, next)) return;
 			if(next is null) {
-				Area next_area;
+				Area next_area = current_area;
 				// Header/main/footer are vertically stacked, so only up/down
 				// can be used to cycle between them
 				if(direction == UP) {

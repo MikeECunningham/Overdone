@@ -1,4 +1,4 @@
-//-----------------------------------------------------------------------------
+// Modified by Overdone. See NOTICE.txt.
 //           Name: overhaul_weather.as
 //    Description: Weather and time of day, run by the level hook
 //                 (overhaul_menu.as). Off by default: the level's own sky.
@@ -424,11 +424,11 @@ void WeatherFall() {
 
     if(weather_kind == kWeatherRain || weather_kind == kWeatherStorm) {
         float rate = (weather_kind == kWeatherStorm ? 1400.0f : 900.0f) * weather_amount;
-        WeatherSpawn("Data/Particles/overhaul/rain.xml", WeatherDue(weather_rain_debt, rate), cam + ahead + cam_vel * 0.3f, 8.0f,
+        WeatherSpawn("Data/Particles/rain.xml", WeatherDue(weather_rain_debt, rate), cam + ahead + cam_vel * 0.3f, 8.0f,
             1.0f, 8.0f, wind + vec3(0.0f, -15.0f, 0.0f));
     } else if(weather_kind == kWeatherSnow || weather_kind == kWeatherBlizzard) {
         float rate = (weather_kind == kWeatherBlizzard ? 700.0f : 300.0f) * weather_amount;
-        WeatherSpawn("Data/Particles/overhaul/snow.xml", WeatherDue(weather_snow_debt, rate), cam + ahead + cam_vel, 9.0f, -5.0f,
+        WeatherSpawn("Data/Particles/snow.xml", WeatherDue(weather_snow_debt, rate), cam + ahead + cam_vel, 9.0f, -5.0f,
             9.0f, wind * 0.6f + vec3(0.0f, -0.6f, 0.0f));
 
         if(weather_kind == kWeatherBlizzard) {
