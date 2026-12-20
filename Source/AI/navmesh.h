@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
+#include <AI/nav_storage.h>
 #include <AI/pathfind.h>
 #include <AI/tilemesh.h>
 #include <AI/input_geom.h>
@@ -59,11 +60,11 @@ class NavPoint {
 class NavMesh {
    public:
     NavMesh() : loaded_(false) {}
-    void AddMesh(const vector<float> &vertices, const vector<unsigned> &faces, const mat4 &transform);
+    void AppendWeldedMesh(const vector<float> &vertices, const vector<unsigned> &faces, const mat4 &transform);
     void SetNavMeshParameters(NavMeshParameters &nmp);
     void CalcNavMesh();
-    void Save(const string &level_name, const Path &level_path);
-    bool Load(const string &level_name, const Path &level_path);
+    void Save(const string &level_name, const Path &level_path, NavStorage store = NavStorage::Authored, const string &inputs = {});
+    bool Load(const string &level_name, const Path &level_path, NavStorage store = NavStorage::Authored, const string &inputs = {});
     bool LoadFromAbs(const Path &level_path, const char *abs_meta_path, const char *abs_model_path, const char *abs_nav_path, const char *abs_zip_path, bool has_zip);
     void Update();
     NavPath FindPath(const vec3 &start, const vec3 &end, uint16_t include_filter, uint16_t exclude_filter);

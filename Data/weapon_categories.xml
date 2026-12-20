@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <WeaponCategories>
-    <Category id="dagger" label="Offhand dagger" price="dagger" rarity="2" hand="off">
-        <Skin id="dagger" label="Offhand dagger" path="Data/Items/rabbit_weapons/rabbit_knife.xml" artwork="Data/UI/spawner/thumbs/Object/rabbit_knife.png" rarity="0" legacy="0" />
+    <Category id="dagger" label="Rabbit Knife" price="dagger" rarity="2" hand="off">
+        <Skin id="dagger" label="Rabbit Knife" path="Data/Items/rabbit_weapons/rabbit_knife.xml" artwork="Data/UI/spawner/thumbs/Object/rabbit_knife.png" rarity="0" legacy="0" />
     </Category>
     <Category id="throwing_knife" label="Rabbit throwing knife" price="dagger" rarity="2" hand="off">
         <Skin id="throwing_knife" label="Rabbit throwing knife" path="Data/Items/rabbit_weapons/rabbit_throwing_knife.xml" artwork="Data/UI/spawner/thumbs/Object/rabbit_throwing_knife.png" rarity="0" legacy="5" />

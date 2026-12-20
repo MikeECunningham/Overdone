@@ -4,6 +4,7 @@ struct LevelInfo;
 class SceneGraph;
 
 namespace LobbyLayouts {
+bool Available(int layout);
 void Bare(LevelInfo& level);
 void StripForPlay(LevelInfo& level);
 void PlaceWeapons(SceneGraph& graph);

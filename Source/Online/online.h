@@ -397,7 +397,7 @@ class Online {
     bool CanAdoptLocalSession() const;
     uint32_t GetPlayerCount();
 
-    void StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_world = false);
+    void StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_world = false, bool local_only = false);
     void StartHostingMultiplayer();
 
     void QueueStopMultiplayer(bool transport_lost = false);
@@ -1113,6 +1113,10 @@ class Online {
     LobbyAuthority::State migration_saved_authority_;
     std::unordered_map<CommonObjectID, int> mode_teams_;
     bool lobby_build_ = false;
+    // Play can advertise during setup without committing the next match to
+    // a network transport. Explicit server/legacy host calls remain servers.
+    bool choose_transport_on_start_ = false;
+    bool UseLocalTransportIfAlone();
     std::string lobby_mode_, lobby_campaign_, lobby_map_;
     MapLayout lobby_layout_ = Original;
     int remote_lobby_save_slot_ = -1;

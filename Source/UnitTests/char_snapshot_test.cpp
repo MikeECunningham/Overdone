@@ -516,4 +516,38 @@ void charsnap::test<13>() {
     for (int now=460; now<=750; now+=10) buffer.Sample(now, pose);
     ensure("display converged", distance(pose.position, stopped.position) < 0.01f);
 }
+template <> template <>
+void charsnap::test<14>() {
+    set_test_name("two display samples per tick keep moving and leave history untouched");
+    Buffer buffer;
+    Frame tick, first, second;
+    ensure("no picture before a pose", !buffer.Display(2, first));
+    for (int i = 0; i <= 30; ++i) {
+        buffer.Push(Walker(1000 + 30*i, 6.f), 30*i);
+        ensure("received a pose", buffer.Sample(30*i, tick));
+    }
+    const double cursor = buffer.RenderSrcMs();
+    const int retained = buffer.Size();
+    const bool late = buffer.Extrapolating();
+    first.skeleton = 123456;
+    first.resumed = true;
+    first.bones.resize(20);
+    first.bones[0].derived = true;
+    first.bones[0].present = false;
+    ensure("sample after tick", buffer.Display(902, first));
+    ensure("projection overwrites stale rig metadata", first.skeleton == 0 && !first.resumed);
+    ensure("projection overwrites stale joint flags", first.bones[0].present && !first.bones[0].derived);
+    ensure("sample before next tick", buffer.Display(906, second));
+    ensure("pose advances at display rate", second.position.x() > first.position.x() + .015f);
+    ensure("limbs advance too", second.bones[0].translation.x() > first.bones[0].translation.x());
+    ensure("kept cursor", buffer.RenderSrcMs() == cursor && buffer.Size() == retained);
+    ensure("kept late marker", buffer.Extrapolating() == late);
+    buffer.Sample(906, tick);
+    ensure("same time means same pose", tick.position == second.position);
+    buffer.Display(2500, first);
+    buffer.Display(3500, second);
+    ensure("lost stream stops extrapolating", first.position == second.position);
+    buffer.Clear();
+    ensure("no ghost after ownership change", !buffer.Display(3700, first));
+}
 }  // namespace tut

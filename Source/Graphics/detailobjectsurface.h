@@ -109,12 +109,8 @@ namespace std {
 template <>
 struct hash<CalculatedPatch> {
     size_t operator()(const CalculatedPatch &k) const {
-        // Compute individual hash values for first, second and third
-        // http://stackoverflow.com/a/1646913/126995
-        size_t res = 17;
-        res = res * 31 + hash<TriInt>()(k.coords);
-        res = res * 31 + hash<float>()(k.last_used_time);
-        return res;
+        // The timestamp changes in place. Only coordinates identify a patch.
+        return hash<TriInt>()(k.coords);
     }
 };
 }  // namespace std

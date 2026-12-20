@@ -5,6 +5,7 @@
 #include <Main/engine.h>
 #include <Editors/map_editor.h>
 #include <Game/levelinfo.h>
+#include <Internal/modloading.h>
 #include <Internal/filesystem.h>
 #include <Internal/levelxml.h>
 #include <Main/scenegraph.h>
@@ -168,6 +169,15 @@ std::vector<vec3> PickupSites(SceneGraph& graph) {
 }
 }  // namespace
 
+// Original and terrain-only are engine tools. A session provider opts
+// into the two stable network layout IDs and supplies the pickup policy.
+bool Available(int layout) {
+    if (layout == 0 || layout == 1) return true;
+    const auto* rules = ModLoading::Instance().GetSessionFeature("deathmatch");
+    if (!rules || rules->Rule("map_clean") != 1) return false;
+    return layout == 2 || (layout == 3 && rules->Rule("map_weapon_sites") >= 1);
+}
+
 void Bare(LevelInfo& level) {
     // Keep the actual heightmap, terrain materials, lighting and sky. A mesh-
     // only map has no terrain, so use the editor's standard empty floor.
@@ -205,12 +215,25 @@ void PlaceWeapons(SceneGraph& graph) {
     const auto positions = PickupSites(graph);
     unsigned seed = 2166136261u;
     for (unsigned char c : graph.level_name_) seed = (seed ^ c) * 16777619u;
-    const char* rare[] = {"sword", "spear", "broadsword", "glaive"};
-    const char* common[] = {"dagger", "stick", "throwing_knife", "flint_knife"};
-    for (size_t i = 0; i < positions.size(); ++i) {
-        const char* id = i == 0 ? rare[seed % 4] : i == 1 ? "staff"
-                                                          : common[(i + (seed >> 8)) % 4];
-        const auto* category = WeaponCategories::Find(id);
+    const auto* rules = ModLoading::Instance().GetSessionFeature("deathmatch");
+    if (!rules) return;
+    using Pool = std::vector<std::pair<double, std::string>>;
+    auto pool = [&](const std::string& prefix) {
+        Pool items;
+        for (const auto& rule : rules->rules) {
+            if (rule.second > 0 && rule.first.compare(0, prefix.size(), prefix) == 0 && rule.first.size() > prefix.size())
+                items.emplace_back(rule.second, rule.first.substr(prefix.size()));
+        }
+        std::sort(items.begin(), items.end());
+        return items;
+    };
+    const auto high = pool("map_high_"), middle = pool("map_middle_"), common = pool("map_common_");
+    const size_t limit = std::min(positions.size(), size_t(rules->Rule("map_weapon_sites")));
+    for (size_t i = 0; i < limit; ++i) {
+        const auto& items = i == 0 ? high : i == 1 ? middle : common;
+        if (items.empty()) continue;
+        const size_t index = i < 2 ? seed : i + (seed >> 8);
+        const auto* category = WeaponCategories::Find(items[index % items.size()].second);
         if (!category || category->skins.empty()) continue;
         EntityDescription item;
         item.AddEntityType(EDF_ENTITY_TYPE, _item_object);

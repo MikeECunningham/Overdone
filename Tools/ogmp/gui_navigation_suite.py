@@ -189,8 +189,7 @@ def _native_scroll(ctx):
         def settings_window(ui, name):
             return next((w for w in ui['windows'] if w['name'].startswith('##lobby_browser/##rules/' + name + '/')), None)
 
-        g.pad(14)  # Mode -> Map
-        g.pad(14)  # Map -> Options
+        g.pad(14)  # Mode -> Options
         g.pad(0)
         g.wait(lambda: settings_window(g.ui(), 'options'), 'options list')
         for _ in range(16):
@@ -309,11 +308,11 @@ def single_player_menu(ctx):
         status = g.status()
         net = status['online']
         assert not net['network_worker'] and not net['client'] and not net['peers']
-        assert not net['lobby_waiting']
+        assert net['lobby_waiting'] != status['level_loaded']
         assert not net['bytes_in'] and not net['bytes_out']
-        assert net['single_player_setup'] != status['level_loaded']
+        assert not net['single_player_setup']
         assert net['single_player_run'] == status['level_loaded']
-        if private_roster:
+        if private_roster or not status['level_loaded']:
             assert net['local_only'] and len(net['players']) == 1
         else:
             assert not net['active'] and not net['hosting'] and not net['players']
@@ -321,12 +320,14 @@ def single_player_menu(ctx):
             assert status['local_players'] == 1 and not status['split_screen']
 
     def open_picker():
-        _, button = _main_button(g, 'Single Player')
+        play, button = _main_button(g, 'Play')
+        join, _ = _main_button(g, 'Join')
+        assert (play, join) == (0, 1)
         g.pointer(button)
         g.click(button)
         g.wait(lambda: g.ui()['nav_window'] == '##lobby_cards', 'single-player cards')
         windows = {w['name'] for w in g.ui()['windows']}
-        assert not {'Players', 'Session actions'} & windows, windows
+        assert '##lobby_browser' in windows, windows
         offline()
 
     def next_game(mode, campaign, path):
@@ -349,16 +350,16 @@ def single_player_menu(ctx):
         open_picker()
         g.key('Space')
         g.wait(lambda: g.probe('lobby_page==lp_games') == 'true', 'game choices')
-        assert g.probe('LobbyDefaultMode("PvP")') == '-1'
-        assert g.probe(f'LobbySetSelection("ctf","","{SANDBOX_MAP}",false)') == 'false'
-        for game in ('Campaign', 'Arena', 'Survival', 'Workshop'):
+        for game in ('Campaign', 'Arena', 'Survival', 'Workshop', 'PvP'):
             assert g.probe(f'LobbyDefaultMode("{game}")>=0') == 'true', game
         g.shot('single_player_games')
         g.key('Space')  # Campaign
         g.wait(lambda: g.probe('LobbySelectedMode()>=0 && LobbyGame(lobby_modes[LobbySelectedMode()])=="Campaign"')
                == 'true', 'campaign selected')
+        # The general lobby permits direct chapter selection.
+        g.code('for(uint i=0;i<lobby_modes.length();++i) if(lobby_modes[i].id=="'+CAMPAIGN+'") LobbyChooseMode(i);')
         assert g.probe('LobbyGetMode()') == CAMPAIGN
-        assert g.probe('!LobbyChooseMap(LobbySelectedMode(),1) && !lobby_modes[LobbySelectedMode()].maps[1].unlocked') == 'true'
+        assert g.probe('lobby_modes[LobbySelectedMode()].maps[1].unlocked') == 'true'
         assert g.probe('LobbySetModeSetting("progression",1) && LobbySaveVariant("Solo custom","Solo test") && '
                        'LobbySetModeSetting("progression",0) && LobbyApplyVariant("Solo custom") && '
                        'LobbyGetModeSetting("progression")==1 && LobbySetModeSetting("progression",0)') == 'true'
@@ -385,8 +386,7 @@ def single_player_menu(ctx):
         offline()
         assert _probe(g.inst, 'GetCurrCampaignID()', 'level') == ARENA
 
-        # Survival needs a roster for its wave director. Only create it on
-        # Start, keep it private and check that the first wave really spawns.
+        # Survival keeps its local slot for the wave director.
         next_game('Survival', '', SANDBOX_MAP)
         def wave():
             return any('survival_enemies' in c['teams'] and c['enabled'] for c in g.inst.bridge.state())
@@ -399,7 +399,8 @@ def single_player_menu(ctx):
         record = json.loads(card.read_text())
         assert record['single_player'] and not record['lobby'] and record['mode'] == 'survival'
         _code(g.inst, 'LobbyEndGame();')
-        g.wait(lambda: g.status()['online']['single_player_setup'], 'End game returns to the offline picker')
+        g.wait(lambda: not g.status()['level_loaded'] and g.status()['online']['lobby_waiting'],
+               'End game returns to the private lobby')
         offline()
         assert g.probe('SessionLoad(2)') == 'true'
         _ready(g.inst, SANDBOX_MAP)
@@ -553,11 +554,14 @@ def _legacy(ctx):
 def _controller_host_join(ctx):
     gui = GUI(ctx, 'controller_host_join')
     try:
-        gui.inst.bridge.call('menu', script='multiplayer_menu.as')
+        _main_button(gui, 'Play')
         gui.inst.bridge.call('virtual_pad', action='attach', slot=0)
-        gui.wait(lambda: gui.ui()['nav_window'] == 'Multiplayer', 'role menu')
+        time.sleep(.3)
+        gui.pad(12)
         gui.pad(0)
-        gui.wait(lambda: gui.status()['online']['lobby_waiting'], 'controller opens host lobby')
+        gui.wait(lambda: gui.status()['online']['lobby_waiting'], 'controller opens Play')
+        assert gui.probe('GetLocalKeyboardPlayerIndex()') == '-1'
+        assert gui.probe('LobbyOpenToNetwork()') == 'true'
         guest = ctx.instance('controller_host_guest', keys={'mp_port': '26983'})
         try:
             guest.bridge.call('connect', ip='127.0.0.1:26982')

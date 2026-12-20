@@ -36,6 +36,7 @@
 #include <DetourNavMeshBuilder.h>
 
 #include <math.h>
+#include <vector>
 #include <stdio.h>
 #include <string.h>
 #include <iomanip>
@@ -177,15 +178,15 @@ struct NavMeshTileHeader {
     int dataSize;
 };
 
-void TileMesh::saveAll(const char* path, const dtNavMesh* mesh) {
-    if (!mesh) return;
+bool TileMesh::saveAll(const char* path, const dtNavMesh* mesh) {
+    if (!mesh) return false;
 
     FILE* fp = my_fopen(path, "wb");
     if (!fp)
-        return;
+        return false;
 
     // Store header.
-    NavMeshSetHeader header;
+    NavMeshSetHeader header{};
     header.magic = NAVMESHSET_MAGIC;
     header.version = NAVMESHSET_VERSION;
     header.numTiles = 0;
@@ -195,138 +196,104 @@ void TileMesh::saveAll(const char* path, const dtNavMesh* mesh) {
         header.numTiles++;
     }
     memcpy(&header.params, mesh->getParams(), sizeof(dtNavMeshParams));
-    fwrite(&header, sizeof(NavMeshSetHeader), 1, fp);
+    bool ok = fwrite(&header, sizeof(header), 1, fp) == 1;
 
     // Store tiles.
     for (int i = 0; i < mesh->getMaxTiles(); ++i) {
         const dtMeshTile* tile = mesh->getTile(i);
         if (!tile || !tile->header || !tile->dataSize) continue;
 
-        NavMeshTileHeader tileHeader;
+        NavMeshTileHeader tileHeader{};
         tileHeader.tileRef = mesh->getTileRef(tile);
         tileHeader.dataSize = tile->dataSize;
-        fwrite(&tileHeader, sizeof(tileHeader), 1, fp);
-
-        fwrite(tile->data, tile->dataSize, 1, fp);
+        if (!ok || fwrite(&tileHeader, sizeof(tileHeader), 1, fp) != 1 ||
+            fwrite(tile->data, tile->dataSize, 1, fp) != 1) {
+            ok = false;
+            break;
+        }
     }
 
-    fclose(fp);
+    return fclose(fp) == 0 && ok;
 }
 
 dtNavMesh* TileMesh::loadAllMem(const char* data, size_t size) {
-    if (data && size > 0) {
-        const char* pos = data;
-
-        NavMeshSetHeader header;
-        LOG_ASSERT(pos + sizeof(NavMeshSetHeader) <= data + size);
-        memcpy(&header, pos, sizeof(NavMeshSetHeader));
-        pos += sizeof(NavMeshSetHeader);
-
-        if (header.magic != NAVMESHSET_MAGIC) {
-            return 0;
-        }
-        if (header.version != NAVMESHSET_VERSION) {
-            return 0;
-        }
-
-        dtNavMesh* mesh = dtAllocNavMesh();
-        if (!mesh) {
-            return 0;
-        }
-        dtStatus status = mesh->init(&header.params);
-        if (dtStatusFailed(status)) {
-            return 0;
-        }
-
-        // Read tiles.
-        for (int i = 0; i < header.numTiles; ++i) {
-            NavMeshTileHeader tileHeader;
-
-            LOG_ASSERT(pos + sizeof(tileHeader) <= data + size);
-            memcpy(&tileHeader, pos, sizeof(tileHeader));
-            pos += sizeof(tileHeader);
-            if (!tileHeader.tileRef || !tileHeader.dataSize)
-                break;
-
-            unsigned char* tile_data = (unsigned char*)dtAlloc(tileHeader.dataSize, DT_ALLOC_PERM);
-            if (!data) break;
-            memset(tile_data, 0, tileHeader.dataSize);
-
-            LOG_ASSERT(pos + tileHeader.dataSize <= data + size);
-            memcpy(tile_data, pos, tileHeader.dataSize);
-            pos += tileHeader.dataSize;
-
-            mesh->addTile(tile_data, tileHeader.dataSize, DT_TILE_FREE_DATA, tileHeader.tileRef, 0);
-        }
-
-        return mesh;
-    } else {
-        LOGE << "Invalid data to load for tilemesh" << endl;
-        return NULL;
+    NavMeshSetHeader header;
+    if (!data || size < sizeof(header)) return nullptr;
+    memcpy(&header, data, sizeof(header));
+    if (header.magic != NAVMESHSET_MAGIC || header.version != NAVMESHSET_VERSION ||
+        header.numTiles < 0 || header.numTiles > header.params.maxTiles ||
+        header.params.maxTiles <= 0 || header.params.maxTiles > (1 << 20)) return nullptr;
+    size -= sizeof(header);
+    data += sizeof(header);
+    dtNavMesh* mesh = dtAllocNavMesh();
+    if (!mesh || dtStatusFailed(mesh->init(&header.params))) {
+        dtFreeNavMesh(mesh);
+        return nullptr;
     }
+    for (int i = 0; i < header.numTiles; ++i) {
+        NavMeshTileHeader tile;
+        if (size < sizeof(tile)) {
+            dtFreeNavMesh(mesh);
+            return nullptr;
+        }
+        memcpy(&tile, data, sizeof(tile));
+        size -= sizeof(tile);
+        data += sizeof(tile);
+        if (!tile.tileRef || tile.dataSize < int(sizeof(dtMeshHeader)) || size_t(tile.dataSize) > size) {
+            dtFreeNavMesh(mesh);
+            return nullptr;
+        }
+        auto* bytes = static_cast<unsigned char*>(dtAlloc(tile.dataSize, DT_ALLOC_PERM));
+        if (!bytes) {
+            dtFreeNavMesh(mesh);
+            return nullptr;
+        }
+        memcpy(bytes, data, tile.dataSize);
+        if (dtStatusFailed(mesh->addTile(bytes, tile.dataSize, DT_TILE_FREE_DATA, tile.tileRef, nullptr))) {
+            dtFree(bytes);
+            dtFreeNavMesh(mesh);
+            return nullptr;
+        }
+        data += tile.dataSize;
+        size -= tile.dataSize;
+    }
+    return mesh;
 }
 
 dtNavMesh* TileMesh::loadAll(const char* path) {
     FILE* fp = my_fopen(path, "rb");
-    if (!fp) return 0;
-
-    // Read header.
-    NavMeshSetHeader header;
-    fread(&header, sizeof(NavMeshSetHeader), 1, fp);
-    if (header.magic != NAVMESHSET_MAGIC) {
+    if (!fp) return nullptr;
+    const long end = fseek(fp, 0, SEEK_END) == 0 ? ftell(fp) : -1;
+    if (end <= 0 || end > (512L << 20) || fseek(fp, 0, SEEK_SET) != 0) {
         fclose(fp);
-        return 0;
+        return nullptr;
     }
-    if (header.version != NAVMESHSET_VERSION) {
-        fclose(fp);
-        return 0;
-    }
-
-    dtNavMesh* mesh = dtAllocNavMesh();
-    if (!mesh) {
-        fclose(fp);
-        return 0;
-    }
-    dtStatus status = mesh->init(&header.params);
-    if (dtStatusFailed(status)) {
-        fclose(fp);
-        return 0;
-    }
-
-    // Read tiles.
-    for (int i = 0; i < header.numTiles; ++i) {
-        NavMeshTileHeader tileHeader;
-        fread(&tileHeader, sizeof(tileHeader), 1, fp);
-        if (!tileHeader.tileRef || !tileHeader.dataSize)
-            break;
-
-        unsigned char* data = (unsigned char*)dtAlloc(tileHeader.dataSize, DT_ALLOC_PERM);
-        if (!data) break;
-        memset(data, 0, tileHeader.dataSize);
-        fread(data, tileHeader.dataSize, 1, fp);
-
-        mesh->addTile(data, tileHeader.dataSize, DT_TILE_FREE_DATA, tileHeader.tileRef, 0);
-    }
-
+    std::vector<char> bytes(static_cast<size_t>(end));
+    const size_t count = fread(bytes.data(), 1, bytes.size(), fp);
     fclose(fp);
-
-    return mesh;
+    return count == bytes.size() ? loadAllMem(bytes.data(), count) : nullptr;
 }
 
-void TileMesh::Save(const char* path) {
-    saveAll(path, m_navMesh);
+bool TileMesh::Save(const char* path) {
+    return saveAll(path, m_navMesh);
 }
 
 void TileMesh::Load(const char* path) {
     dtFreeNavMesh(m_navMesh);
     m_navMesh = loadAll(path);
-    m_navQuery->init(m_navMesh, 2048);
+    if (m_navMesh && dtStatusFailed(m_navQuery->init(m_navMesh, 2048))) {
+        dtFreeNavMesh(m_navMesh);
+        m_navMesh = nullptr;
+    }
 }
 
 void TileMesh::LoadMem(const char* data, size_t size) {
     dtFreeNavMesh(m_navMesh);
     m_navMesh = loadAllMem(data, size);
-    m_navQuery->init(m_navMesh, 2048);
+    if (m_navMesh && dtStatusFailed(m_navQuery->init(m_navMesh, 2048))) {
+        dtFreeNavMesh(m_navMesh);
+        m_navMesh = nullptr;
+    }
 }
 
 bool TileMesh::handleBuild() {

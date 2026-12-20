@@ -1,4 +1,4 @@
-"""Check Single Player's Survival catalog and promote a private lobby to multiplayer."""
+"""Check the legacy Survival catalog and promote a private lobby to multiplayer."""
 import json
 from pathlib import Path
 
@@ -55,8 +55,9 @@ def survival_lobby(ctx):
     assert _probe(host, "LobbyOpenToNetwork()") == "true"
     hosted = host.bridge.status()["online"]
     assert hosted["network_worker"] and not hosted["single_player_setup"] and not hosted["single_player_run"]
-    # The host can play this network lobby alone. Finish a battery, lose the
-    # next one, then use Continue and start again with the same lobby settings.
+    # A human slot reserved for later preserves this as a lobby save,
+    # but starting alone should still shut down the waiting listener.
+    assert _probe(host, "LobbyAddSlot()") == "true"
     owner = host.bridge.status()["online"]["players"][0]["id"]
     saved_rules = 'LobbyGetModeSetting("survival_seed")==48003 && LobbyGetModeSetting("survival_starting_race")==2'
     assert _probe(host, 'LobbySetModeSetting("progression",1)') == "true"
@@ -66,6 +67,8 @@ def survival_lobby(ctx):
                         '&& LobbySetModeSetting("survival_starting_race",2)') == "true"
     assert _probe(host, "LobbyStart()") == "true"
     _ready(host, SANDBOX_MAP)
+    solo = host.bridge.status()["online"]
+    assert solo["local_only"] and not solo["network_worker"]
 
     def state():
         return json.loads(_probe(host, f'SessionGetModData("{mode}")', "level"))
@@ -131,6 +134,7 @@ def survival_lobby(ctx):
     wait(lambda: _probe(host, f'LobbyGetModeSetting("progression_gain_round")==1 && {saved_rules}') == "true",
          "Continue restores the last playable checkpoint's configured lobby")
     assert _probe(host, "LobbyGetMap()") == SANDBOX_MAP
+    assert _probe(host, "LobbyOpenToNetwork()") == "true"
     guest.bridge.call("connect", ip="127.0.0.1:29341")
     host.bridge.wait(lambda: len(guest.bridge.status()["online"]["players"]) == 2, 40, what="guest joins")
     guest_id = next(row["id"] for row in host.bridge.status()["online"]["players"] if not row["host"])

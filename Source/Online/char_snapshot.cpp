@@ -699,46 +699,72 @@ bool Buffer::Sample(double now_ms, Frame& out) {
         return false;
     }
 
+    const Playback next = Project(now_ms, out);
+    play_offset_ = next.offset;
+    render_src_ = next.source;
+    recovery_offset_ = next.correction;
+    extrapolating_ = next.extrapolating;
+    started_ = true;
+    last_now_ = now_ms;
+    while (frames_.size() >= 2 && frames_[1].src_ms <= render_src_) {
+        frames_.pop_front();
+    }
+    last_position_ = out.position;
+    last_sampled_newest_ = frames_.back().src_ms;
+    return true;
+}
+
+bool Buffer::Display(double now_ms, Frame& out) const {
+    if (!started_ || frames_.empty()) return false;
+    Project(std::max(last_now_, now_ms), out);
+    return true;
+}
+
+Buffer::Playback Buffer::Project(double now_ms, Frame& out) const {
+    Playback result{play_offset_, render_src_, recovery_offset_, false};
     const double target = target_offset_;
     const double dt_ms = started_ ? std::max(0.0, now_ms - last_now_) : 0.0;
     const bool recovering = started_ && extrapolating_ && frames_.back().src_ms != last_sampled_newest_ && dt_ms < 100.0;
-    const bool rebase = !started_ || std::fabs(play_offset_ - target) > 1000.0;
+    const bool rebase = !started_ || std::fabs(result.offset - target) > 1000.0;
 
     if (rebase) {
-        play_offset_ = target;
-        started_ = true;
+        result.offset = target;
     } else {
         // Ease toward the target by playing slightly slower (10 %) or faster
         // (5 %: after a hitch the delay comes back within a couple of seconds);
         // a big change never as a jump (a snap forward or a rewind): later
         // by pausing until the frames cover it, sooner at 25 %
         double dt = std::min(100.0, dt_ms);
-        double diff = target - play_offset_;
+        double diff = target - result.offset;
         bool big = std::fabs(diff) > 150.0;
         if (diff > 0.0) {
-            play_offset_ += std::min(diff, dt * (big ? 1.0 : 0.10));
+            result.offset += std::min(diff, dt * (big ? 1.0 : 0.10));
         } else {
-            play_offset_ -= std::min(-diff, dt * (big ? 0.25 : 0.05));
+            result.offset -= std::min(-diff, dt * (big ? 0.25 : 0.05));
         }
     }
 
-    last_now_ = now_ms;
-    render_src_ = now_ms - play_offset_;
-
-    while (frames_.size() >= 2 && frames_[1].src_ms <= render_src_) {
-        frames_.pop_front();
+    // A high-refresh display may draw several times before the next
+    // game tick. Locate the same bracket Sample will use at that time.
+    result.source = now_ms - result.offset;
+    size_t left = 0;
+    while (left + 1 < frames_.size() && frames_[left + 1].src_ms <= result.source) {
+        ++left;
     }
+    const Frame& a = frames_[left];
+    result.extrapolating = false;
 
-    const Frame& a = frames_[0];
-    extrapolating_ = false;
-
-    if (render_src_ <= a.src_ms) {
+    if (result.source <= a.src_ms) {
         out = a;  // before the first frame: hold it
-    } else if (frames_.size() >= 2) {
-        const Frame& b = frames_[1];
-        float t = (float)((render_src_ - a.src_ms) / ((double)b.src_ms - a.src_ms));
+    } else if (left + 1 < frames_.size()) {
+        const Frame& b = frames_[left + 1];
+        float t = (float)((result.source - a.src_ms) / ((double)b.src_ms - a.src_ms));
         out.id = b.id;
-        out.src_ms = (uint32_t)render_src_;
+        // Output is scratch, possibly from another character. All discrete
+        // fields must be selected from the stream on every projection.
+        out.skeleton = a.skeleton;
+        out.resumed = a.resumed;
+        out.src_ms = (uint32_t)result.source;
         out.position = lerp(a.position, b.position, t);
         out.velocity = lerp(a.velocity, b.velocity, t);
         out.facing = lerp(a.facing, b.facing, t);
@@ -749,17 +775,21 @@ bool Buffer::Sample(double now_ms, Frame& out) {
         if (a.bones.size() == b.bones.size()) {
             out.bones.resize(b.bones.size());
             for (size_t i = 0; i < b.bones.size(); ++i) {
+                out.bones[i].present = a.bones[i].present;
+                out.bones[i].derived = a.bones[i].derived;
                 out.bones[i].rotation = normalize(Slerp(a.bones[i].rotation, b.bones[i].rotation, t));
                 out.bones[i].translation = lerp(a.bones[i].translation, b.bones[i].translation, t);
                 out.bones[i].scale = a.bones[i].scale + (b.bones[i].scale - a.bones[i].scale) * t;
             }
         } else {
-            out.bones = t < 0.5f ? a.bones : b.bones;
+            const Frame& selected = t < 0.5f ? a : b;
+            out.bones = selected.bones;
+            out.skeleton = selected.skeleton;
         }
     } else {
         // Late: carry on along the last velocity for a short while, then hold
-        extrapolating_ = true;
-        float dt = (float)(std::min(render_src_ - a.src_ms, kMaxExtrapolateMs) / 1000.0);
+        result.extrapolating = true;
+        float dt = (float)(std::min(result.source - a.src_ms, kMaxExtrapolateMs) / 1000.0);
         vec3 shift = a.velocity * dt;
         out = a;
         out.position += shift;
@@ -772,22 +802,20 @@ bool Buffer::Sample(double now_ms, Frame& out) {
     // stop or turn. Ease small corrections back over a few frames. Real teleports
     // and explicit idle resumes take effect immediately; hit history is separate.
     if (rebase || frames_.back().resumed) {
-        recovery_offset_ = vec3(0.0f);
+        result.correction = vec3(0.0f);
     } else {
         if (recovering) {
             const vec3 expected = last_position_ + out.velocity * static_cast<float>(dt_ms / 1000.0);
             const vec3 error = expected - out.position;
-            recovery_offset_ = length_squared(error) < 2.25f ? error : vec3(0.0f);
+            result.correction = length_squared(error) < 2.25f ? error : vec3(0.0f);
         }
-        recovery_offset_ *= static_cast<float>(std::exp(-dt_ms / 40.0));
-        if (length_squared(recovery_offset_) > 1e-8f) {
-            out.position += recovery_offset_;
-            for (Bone& bone : out.bones) bone.translation += recovery_offset_;
+        result.correction *= static_cast<float>(std::exp(-dt_ms / 40.0));
+        if (length_squared(result.correction) > 1e-8f) {
+            out.position += result.correction;
+            for (Bone& bone : out.bones) bone.translation += result.correction;
         }
     }
-    last_position_ = out.position;
-    last_sampled_newest_ = frames_.back().src_ms;
-    return true;
+    return result;
 }
 
 }  // namespace CharSnapshot

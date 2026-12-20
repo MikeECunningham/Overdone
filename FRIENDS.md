@@ -64,13 +64,12 @@ Open **Main menu → Mods → Overhaul** to enable the optional scripts by [crxh
 
 ## Host and connect
 
-1. Launch Overdone and open **Multiplayer**.
-2. One person chooses **Host**, then sets up **Game → Mode → Map → Options**. In Campaign, Arena and Survival, **Options → Difficulty** lets the host choose Traditional or Scaling when the Difficulty Scaling mod is enabled.
-3. Everyone else chooses **Connect** and enters the host's hostname or IP address, or selects a saved host.
-4. Add local players by pressing a button on their controllers. If a controller owns P1, **Enter** adds the keyboard/mouse as another player.
-5. The host starts when everyone is present. The designated host can use **End game** to return everyone to the same lobby.
+1. Choose **Play** for a private lobby. Pick **Game → Mode → Options → Map**. In Campaign, Arena and Survival, **Options → Difficulty** offers Traditional or Scaling when the Difficulty Scaling mod is enabled.
+2. For online play, select **Options → Hosting options → Open to online players**. Reserve seats or allow automatic slots. Other computers can now use **Join** on the main menu.
+3. Add local players by pressing a button on their controllers. If a controller owns P1, **Enter** adds the keyboard and mouse as another player.
+4. Wait for friends to connect, then select **Start Game**. A stock solo game runs on the original offline path. Local parties and modes that need slots keep them without running a network worker. With a connected guest the host stays online. **End game** returns the party to setup.
 
-Enter a hostname or IP address in **Multiplayer → Connect**. Add a port when the host uses a custom one, for example `games.example.net:27015` or `[::1]:27015`. Successful direct connections appear under **Saved hosts**. Use **Save address** to add one in advance, **Edit** to rename or remove it, and select its name to reconnect. The list checks each host in the background and shows ping, human players, and whether you can join. Hosts running older builds may only show their online status.
+Enter a hostname or IP address in **Join**. Add a port when the host uses a custom one, for example `games.example.net:27015` or `[::1]:27015`. Successful direct connections appear under **Saved hosts**. Use **Save address** to add one in advance, **Edit** to rename or remove it, and select its name to reconnect. The list checks each host in the background and shows ping, human players, and whether you can join. Hosts running older builds may only show their online status.
 
 On a LAN, use the host's LAN address or a name that resolves on your network. Across the internet, the host may need to allow and forward **UDP 25744** to their computer. The host list uses that same game port. Steam invitations, friends-list joining and Valve relays require a Steamworks build. [Release guide](RELEASE.md)
 

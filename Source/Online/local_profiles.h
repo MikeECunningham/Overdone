@@ -14,6 +14,8 @@ unsigned Revision();
 void ModsChanged();
 bool HasPrimary();
 void UsePrimary(uint32_t slot);
+void RememberSoloSeat(uint32_t slot);
+void ForgetSoloSeat();
 std::string SettingsView();
 std::string View(const std::string& name);
 bool Edit(const std::string& action, const std::string& name, const std::string& key, const std::string& value);

@@ -370,7 +370,8 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
     }
 
     auto* session = Online::Instance();
-    const auto layout = session->IsActive() || session->SinglePlayerRun() ? session->LobbyLayout() : Online::Original;
+    const auto requested = session->IsActive() || session->SinglePlayerRun() ? session->LobbyLayout() : Online::Original;
+    const auto layout = LobbyLayouts::Available(requested) ? requested : Online::Original;
     LevelInfo li;
     {
         PROFILER_ZONE(g_profiler_ctx, "Parsing level xml");
@@ -486,20 +487,18 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
     {
         PROFILER_ZONE(g_profiler_ctx, "Loading nav mesh");
         AddLoadingText("Loading nav mesh...");
-        // The source navmesh includes geometry removed from Bare. Never
-        // load it or replace it with generated data from a terrain template.
-        if (layout == Online::Bare) {
-            if (!session->LobbyBuild() && li.nav_mesh_parameters_.generate && !config["no_auto_nav_mesh"].toBool())
-                s.CreateNavMesh();
-        } else if (s.LoadNavMesh()) {
+        // Authored meshes take precedence. Bare strips the structures and
+        // cannot use a route across a roof that no longer exists.
+        const bool terrain = layout == Online::Bare;
+        const NavStorage cache = terrain ? NavStorage::Terrain : NavStorage::Play;
+        const bool generate = li.nav_mesh_parameters_.generate && !config["no_auto_nav_mesh"].toBool()
+                              && !(terrain && session->LobbyBuild());
+        if ((!terrain && s.LoadNavMesh()) || (generate && s.LoadNavMesh(cache))) {
             AddLoadingText("Nav mesh loaded!");
-        } else {
-            if (li.nav_mesh_parameters_.generate && config["no_auto_nav_mesh"].toBool() == false) {
-                AddLoadingText("Navmesh needs to be rebuilt for some reason");
-                AddLoadingText("Generating new nav mesh...");
-                s.CreateNavMesh();
-                s.SaveNavMesh();
-            }
+        } else if (generate) {
+            AddLoadingText("Generating new nav mesh...");
+            s.CreateNavMesh();
+            s.SaveNavMesh(cache);
         }
     }
     if (layout == Online::PvPWeapons) LobbyLayouts::PlaceWeapons(s);

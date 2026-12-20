@@ -71,14 +71,18 @@ class LobbyModeChoice {
 
         // Story triggers and Arena scripts belong to the authored levels.
         if(single_player && campaign != "" && campaign != kLobbySandboxCampaign) return;
-        // Create the three derived layouts once per parent, ahead of its
-        // user builds. An orphan build can itself serve as a template.
+        // Resolve providers once per catalogue. Never shift layout IDs when
+        // a mod is unavailable. Builds saved by the host follow the templates.
         array<string> names = {"Original", "Bare", "PVP", "PVP Weapons"};
+        array<int> layouts = {1};
+        for(int id = 2; id <= 3; ++id)
+            if(LobbyLayoutAvailable(id)) layouts.insertLast(id);
         for(uint family = 0; family < families.length(); ++family) {
             LobbyMapFamily@ group = families[family];
             LobbyMapChoice@ source = maps[group.variants[0]];
             int before = source.save_name == "" ? 1 : 0;
-            for(int layout = 1; layout <= 3; ++layout) {
+            for(uint option = 0; option < layouts.length(); ++option) {
+                int layout = layouts[option];
                 LobbyMapChoice@ variant = LobbyMapChoice(source.path, source.title, source.thumbnail);
                 variant.builtin = names[layout];
                 variant.layout = layout;
@@ -219,7 +223,7 @@ void LobbyReadModes() {
         bool arena = camp.GetID() == "com-wolfire-arena";
         bool sandbox = camp.GetID() == kLobbySandboxCampaign;
         bool saved_mode = LobbyGetSaveSlot() >= 0 && LobbyGetMode() == camp.GetID();
-        if(single_player) {
+        if(single_player || (LobbyIsLocalOnly() && !camp.GetRequiresOnline() && camp.GetID() != "com-wolfire-versus")) {
             if(camp.GetRequiresOnline() || camp.GetID() == "com-wolfire-versus") continue;
             // Keep custom launchers from the former Play menu accessible.
             string menu = camp.GetMenuScript();
@@ -278,7 +282,7 @@ void LobbyReadModes() {
     }
     array<ModID>@ active_sids = GetActiveModSids();
     for(uint i = 0; i < active_sids.length(); ++i) {
-        if(single_player) {
+        if(single_player || LobbyIsLocalOnly()) {
             array<MenuItem>@ menu = ModGetMenuItems(active_sids[i]);
             for(uint k=0; k<menu.length(); ++k) {
                 if(menu[k].GetCategory() != "play") continue;
@@ -379,7 +383,7 @@ bool LobbyChooseMode(int index) {
     string current = LobbyGetMap();
     if(current.findFirst(kRandomMapPrefix) == 0 &&
        mode.MatchingMaps(current.substr(kRandomMapPrefix.length())).length() > 0) path = current;
-    int layout = existing >= 0 || path == current ? LobbyGetLayout() : (LobbyGame(mode) == "PvP" ? 2 : 0);
+    int layout = existing >= 0 || (path == current && LobbyLayoutAvailable(LobbyGetLayout())) ? LobbyGetLayout() : (LobbyGame(mode) == "PvP" && LobbyLayoutAvailable(2) ? 2 : 0);
     return LobbySetSelection(mode.id, mode.campaign, path, mode.build, layout);
 }
 
@@ -400,11 +404,11 @@ bool LobbyChooseRandomMap(int mode_index, const string &in filter) {
     if(mode_index < 0 || mode_index >= int(lobby_modes.length())) return false;
     LobbyModeChoice@ mode = lobby_modes[mode_index];
     if(mode.MatchingMaps(filter).length() == 0) return false;
-    return LobbySetSelection(mode.id, mode.campaign, kRandomMapPrefix + filter, mode.build, LobbyGame(mode) == "PvP" ? 2 : 0);
+    return LobbySetSelection(mode.id, mode.campaign, kRandomMapPrefix + filter, mode.build, LobbyGame(mode) == "PvP" && LobbyLayoutAvailable(2) ? 2 : 0);
 }
 
 bool StartSelectedLobbyMap() {
-    if(single_player && GetConfigValueInt("difficulty_preset_value") == 0) {
+    if(GetConfigValueInt("difficulty_preset_value") == 0) {
         array<string> presets = GetConfigValueOptions("difficulty_preset");
         int preset = presets.find(GetConfigValueString("difficulty_preset"));
         if(preset >= 0) {

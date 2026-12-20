@@ -258,6 +258,7 @@ class Engine : public ModLoadingCallback {
     void CommitPause();
 
     uint64_t draw_frame;
+    static float RenderDelta();
 
     bool loading_in_progress_;
 

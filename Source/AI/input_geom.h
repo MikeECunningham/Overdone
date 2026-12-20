@@ -28,6 +28,7 @@
 #ifndef INPUTGEOM_H
 #define INPUTGEOM_H
 
+#include <vector>
 #include "chunky_tri_mesh.h"
 #include "mesh_loader_obj.h"
 #include <Math/vec3.h>
@@ -108,6 +109,9 @@ class InputGeom {
     ///@}
    public:
     bool loadMesh(class rcContext* ctx, const string& filepath);
+    bool fromGeometry(class rcContext* ctx, const std::vector<float>& vertices, const std::vector<unsigned>& indices);
+   private:
+    bool indexGeometry(class rcContext* ctx);
 
    public:
     InputGeom();

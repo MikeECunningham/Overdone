@@ -1,5 +1,6 @@
 """Exercise real lobby deployment, script rendering, and objective scoring."""
 import math
+import os
 import time
 from itertools import combinations
 
@@ -11,12 +12,15 @@ from .scenarios import script_errors
 def objectives(ctx):
     h = ctx.instance("objective_host", width=960, height=540, keys={**RENDER_KEYS, "mp_port":"31850"})
     _code(h, "LobbyBeginHost();LobbyAddLocalPlayer();")
+    # Captures and fuses count simulation time. Split-screen software rendering
+    # can advance only a few simulation steps per second of wall time.
+    timeout = 60 if os.environ.get("LIBGL_ALWAYS_SOFTWARE", "").lower() in ("true", "1") else 20
 
     def scores():
         return h.bridge.status()["match_score"]
 
     def wait(predicate, what):
-        return h.bridge.wait(predicate, 20, step=.15, what=what)
+        return h.bridge.wait(predicate, timeout, step=.15, what=what)
 
     def icons(name):
         return [pin for pin in h.bridge.status()["waypoints"] if pin["icon"] == name]

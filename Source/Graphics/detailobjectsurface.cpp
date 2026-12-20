@@ -412,7 +412,9 @@ void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
             ((*cpi).last_used_time < cur_time - 0.2f ||
              (*cpi).last_used_time > cur_time)) {
             ClearPatch(patches[coords]);
-            calculated_patches.erase(cpi++);
+            // Erasing in a flat set can move another patch into this slot.
+            // The iterator from before the erase can point at an empty bucket.
+            cpi = calculated_patches.erase(cpi);
         } else {
             (*cpi).last_used_time = cur_time;
             ++cpi;

@@ -75,6 +75,7 @@
 #include <Game/EntityDescription.h>
 #include <Editors/map_editor.h>
 
+#include <Internal/levelxml.h>
 #include <tinyxml.h>
 
 #include <algorithm>
@@ -82,17 +83,21 @@
 
 extern bool shadow_cache_dirty;
 
+static void AppendGenericEntity(TiXmlDocument& doc, const Path& path, EntityDescriptionList& desc_list) {
+    EntityType type = CheckGenericType(doc);
+    EntityDescription desc;
+    desc.AddEntityType(EDF_ENTITY_TYPE, type);
+    desc.AddString(EDF_FILE_PATH, path.GetOriginalPath());
+    desc_list.push_back(desc);
+}
+
 void LoadGenericEntity(const Path& path, EntityDescriptionList& desc_list) {
     TiXmlDocument doc(path.GetFullPath());
     if (!doc.LoadFile()) {
         DisplayError("Error", ("Bad xml format in " + path.GetFullPathStr()).c_str());
         return;
     }
-    EntityType type = CheckGenericType(doc);
-    EntityDescription desc;
-    desc.AddEntityType(EDF_ENTITY_TYPE, type);
-    desc.AddString(EDF_FILE_PATH, path.GetOriginalPath());
-    desc_list.push_back(desc);
+    AppendGenericEntity(doc, path, desc_list);
 }
 
 void LoadGenericEntity(const std::string& rel_path, EntityDescriptionList& desc_list) {
@@ -686,28 +691,37 @@ int ActorsEditor_LoadEntitiesFromFile(const Path& path, EntityDescriptionList& d
         return -1;
     }
 
-    TiXmlHandle hDoc(&doc);
-    TiXmlDeclaration* decl = ((hDoc.FirstChild()).ToNode())->ToDeclaration();
-    if (strcmp(decl->Version(), "2.0") == 0) {
+    if (!doc.RootElement()) {
+        DisplayError("Error", ("Missing XML root in " + path.GetFullPathStr()).c_str());
+        return -1;
+    }
+    std::string version;
+    GetXMLVersionFromDoc(doc, version);
+    if (version == "2.0") {
         std::string type;
         if (XmlHelper::getNodeValue(doc, "Type", type)) {
-            *file_type = std::string(type);
+            if (file_type) {
+                *file_type = type;
+            }
             if (type == "generic") {
-                LoadGenericEntity(path, desc_list);
+                AppendGenericEntity(doc, path, desc_list);
             } else if (type == "saved") {
                 LoadSavedEntitiesDesc(&doc, desc_list);
             } else if (type == "prefab") {
                 LoadSavedPrefab(&doc, desc_list);
             } else {
                 DisplayError("Error", ("Unhandled specification type in " + path.GetFullPathStr()).c_str(), _ok);
+                return -1;
             }
         } else {
             DisplayError("Error", ("Bad XML in " + path.GetFullPathStr()).c_str());
+            return -1;
         }
-    } else if (strcmp(decl->Version(), "1.0") == 0) {
-        LoadGenericEntity(path, desc_list);
+    } else if (version == "1.0") {
+        AppendGenericEntity(doc, path, desc_list);
     } else {
         DisplayError("Error", "Unhandled OG XML version");
+        return -1;
     }
     return 0;
 }

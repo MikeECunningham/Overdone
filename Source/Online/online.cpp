@@ -980,10 +980,10 @@ bool Online::IsAwaitingShutdown() const {
     return mode == MultiplayerMode::AwaitingShutdown;
 }
 
-void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_world) {
+void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_world, bool local_only) {
     if (!adopting_world) ClearSinglePlayer();
     CloseHostBrowser();
-    local_only_session_ = false;
+    local_only_session_ = local_only || adopting_world;
     campaign_main_player_id_ = LobbyAuthority::InvalidPlayer;
     campaign_main_avatar_id_ = static_cast<ObjectID>(-1);
     remote_cutscene_active_ = false;
@@ -1007,7 +1007,7 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_wor
         // TODO can we close the application here with a big error? This should be a fatal issue!
     }
 
-    if (!SinglePlayerRun() && OnlineUtility::HasActiveIncompatibleMods()) {
+    if (!local_only_session_ && OnlineUtility::HasActiveIncompatibleMods()) {
         LOGE << "Online multiplayer was enabled despite using unsupported mods, this might cause issues!" << std::endl;
         LOGE << "Incompatible mods: " << OnlineUtility::GetActiveIncompatibleModsString() << std::endl;
     }
@@ -1073,7 +1073,7 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_wor
     engine->CommitPause();
 
     tick_period = 30;
-    if (!SinglePlayerRun()) StartNetworkWorker();
+    if (!local_only_session_) StartNetworkWorker();
 }
 
 void Online::StartNetworkWorker() {
@@ -1081,18 +1081,49 @@ void Online::StartNetworkWorker() {
     socket_thread = thread(&Online::NetworkDataThread, this);
 }
 
+bool Online::UseLocalTransportIfAlone() {
+    if (!IsHosting()) return false;
+    if (IsLocalOnlySession() || !GetPeers().empty()) return true;
+    // Stop callbacks before the last roster check. A connection that just
+    // completed still needs its handshake and must not be silently discarded.
+    mode = MultiplayerMode::CleanUp;
+    const bool running = socket_thread.joinable();
+    if (running) socket_thread.join();
+    if (!GetPeers().empty()) {
+        mode = MultiplayerMode::Host;
+        if (running) socket_thread = thread(&Online::NetworkDataThread, this);
+        return false;
+    }
+    StopListening();
+    net_sim_queue.clear();
+    if (running) net.Dispose();
+    p2p_sockets_active = false;
+#if ENABLE_STEAMWORKS
+    if (Steamworks::Instance()->GetMatchmaking()) Steamworks::Instance()->GetMatchmaking()->LeaveAll();
+#endif
+    local_only_session_ = true;
+    mode = MultiplayerMode::Host;
+    return true;
+}
+
 void Online::StartHostingMultiplayer() {
     if (!IsActive()) {
         StartMultiplayer(MultiplayerMode::Host);
         CreateListenSocketIP("");
     } else if (IsHosting() && local_only_session_) {
-        if (!socket_thread.joinable()) StartNetworkWorker();
+        // Bind before starting the worker. If the port is busy the
+        // player should still have a completely local, playable party.
+        const bool start_worker = !socket_thread.joinable();
+        if (start_worker) net.Initialize();
         const NetListenSocketID socket = net.CreateListenSocketIP("");
-        if (socket != 0) {
-            listen_sockets.insert(socket);
-            local_only_session_ = false;
-            single_player_run_ = false;
+        if (socket == 0) {
+            if (start_worker) net.Dispose();
+            return;
         }
+        listen_sockets.insert(socket);
+        local_only_session_ = false;
+        single_player_run_ = false;
+        if (start_worker) socket_thread = thread(&Online::NetworkDataThread, this);
     }
 }
 
@@ -1148,6 +1179,7 @@ void Online::QueueStopMultiplayer(bool transport_lost) {
 }
 
 void Online::StopMultiplayer() {
+    choose_transport_on_start_ = false;
     ClearSinglePlayer();
     PlayerSight::Reset();
     PvPRules::Reset();

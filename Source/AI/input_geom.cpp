@@ -115,6 +115,18 @@ bool InputGeom::loadMesh(rcContext* ctx, const string& filepath) {
         return false;
     }
 
+    return indexGeometry(ctx);
+}
+
+bool InputGeom::fromGeometry(rcContext* ctx, const std::vector<float>& vertices, const std::vector<unsigned>& indices) {
+    delete m_chunkyMesh;
+    m_chunkyMesh = nullptr;
+    delete m_mesh;
+    m_mesh = new rcMeshLoaderObj;
+    return m_mesh->fromGeometry(vertices, indices) && indexGeometry(ctx);
+}
+
+bool InputGeom::indexGeometry(rcContext* ctx) {
     rcCalcBounds(m_mesh->getVerts(), m_mesh->getVertCount(), m_meshBMin, m_meshBMax);
 
     m_chunkyMesh = new rcChunkyTriMesh;

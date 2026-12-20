@@ -174,6 +174,7 @@ class MovementObject : public Object {
     bool network_proxy = false;
     CharSnapshot::Buffer net_buffer;
     void ApplyNetworkPose(const CharSnapshot::Frame& pose);
+    void UpdateNetworkBones(const CharSnapshot::Frame& pose, bool update_physics);
     void CaptureNetworkPose(CharSnapshot::Frame& out, bool with_morphs);
     void CaptureNetworkVitals(CharSnapshot::Vitals& v);
     void ApplyNetworkVitals(const CharSnapshot::Vitals& v);

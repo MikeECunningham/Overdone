@@ -51,6 +51,12 @@ void Initialize() {
     ClearControllerItems();
     @imGUI = CreateIMGUI();
     imGUI.setup();
+    // Returning from an offline level or a standalone mod menu recreates
+    // the private party here. A live lobby already owns its roster.
+    if(!single_player && !Online_IsActive() && !LobbyMigrationBusy() && !LobbyBeginHost(true)) {
+        this_ui.SendCallback("back_to_main_menu");
+        return;
+    }
     if(single_player && !BeginSinglePlayerSetup()) {
         // An existing network session owns its selections until it closes.
         this_ui.SendCallback("back");
@@ -102,7 +108,7 @@ void Update() {
         return;
     }
     if(!single_player && !Online_IsActive() && !LobbyMigrationBusy()) {
-        this_ui.SendCallback("multiplayer_menu.as");
+        this_ui.SendCallback("back_to_main_menu");
         return;
     }
     UpdateKeyboardMouse();
@@ -575,11 +581,18 @@ void LobbyHostingItems(float scale, bool show_mode_settings) {
         ImGui_TextColored(kLobbyDim, team_hint);
         ImGui_Spacing();
     }
+    LobbyVisibility(scale);
+    ImGui_EndDisabled();
+    ImGui_PopTextWrapPos();
+}
+
+void LobbyVisibility(float scale) {
     if(LobbyIsHost()) {
         if(LobbyIsLocalOnly()) {
             ImGui_TextWrapped("Local party. Online hosting is off.");
             if(MPButton("Open to online players", vec2(-1.0f, 36.0f * scale))) {
-                if(!LobbyOpenToNetwork()) notice = "Could not enable online hosting.";
+                if(Online_HasActiveIncompatibleMods()) notice = "Disable online-incompatible mods first. " + Online_GetActiveIncompatibleModsString();
+                else if(!LobbyOpenToNetwork()) notice = "Could not enable online hosting.";
             }
             LobbyHint("Allow online players to join this party.");
         } else {
@@ -601,8 +614,6 @@ void LobbyHostingItems(float scale, bool show_mode_settings) {
         ImGui_Spacing();
         ImGui_TextWrapped("Players use team colors. The host uses brown fur.");
     }
-    ImGui_EndDisabled();
-    ImGui_PopTextWrapPos();
 }
 
 void LobbyTeamItems() {
@@ -730,7 +741,7 @@ void DrawLobbyHeader(vec2 position, vec2 size, float scale) {
     vec2 a = ImGui_GetCursorScreenPos();
     float h = floor(area.y);
     ImGui_Dummy(vec2(title,h));
-    LobbyCaption(single_player ? "SINGLE PLAYER" : Online_IsHosting() ? "MULTIPLAYER   /   HOST" : "MULTIPLAYER   /   JOINED",
+    LobbyCaption(single_player ? "SINGLE PLAYER" : LobbyIsLocalOnly() ? "PLAY   /   LOCAL" : Online_IsHosting() ? "PLAY   /   HOST" : "PLAY   /   JOINED",
                  a,a+vec2(title,h*.40f),kLobbyTitle);
     string subtitle = LobbySelectedMode() >= 0 ? LobbyGame(lobby_modes[LobbySelectedMode()]) : single_player ? "New game" : "Lobby";
     LobbyCaption(single_player ? subtitle : save + "   /   " + subtitle,

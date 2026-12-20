@@ -77,6 +77,10 @@ extern Timer game_timer;
 #include <Internal/stopwatch.h>
 #include <Compat/fileio.h>
 #include <AI/navmesh.h>
+#include <AI/nav_geometry.h>
+#include <Utility/hash.h>
+#include <murmurhash3/MurmurHash3.h>
+#include <unordered_map>
 #include <Logging/logdata.h>
 #include <UserInput/input.h>
 #include <Sound/sound.h>
@@ -1339,7 +1343,79 @@ void SceneGraph::CreateNavMesh() {
     nav_mesh_renderer_.LoadNavMesh(nav_mesh_);
 }
 
-void SceneGraph::SaveNavMesh() {
+namespace {
+// Generation and cache lookup must observe the same ordered set of static
+// colliders. Dynamic attachments and the visual model are irrelevant.
+template <class Visit>
+void VisitNavShapes(SceneGraph& scene, Visit visit) {
+    for (Object* obj : scene.collide_objects_) {
+        if (obj->GetType() == _env_object) {
+            auto* env = static_cast<EnvObject*>(obj);
+            if (env->ofr->no_collision || env->no_navmesh || env->attached_) continue;
+            int id = env->GetCollisionModelID();
+            if (id == -1) continue;
+            const Model& m = Models::Instance()->GetModel(id);
+            visit(m.vertices, m.faces, env->GetTransform());
+        } else if (obj->GetType() == _terrain_type) {
+            const auto* m = static_cast<TerrainObject*>(obj)->GetModel();
+            if (m) visit(m->vertices, m->faces, mat4());
+        }
+    }
+    if (!scene.navmesh_hints_.empty()) {
+        std::vector<float> vertices;
+        std::vector<unsigned> faces;
+        GetUnitBoxVertArray(vertices, faces);
+        for (Object* hint : scene.navmesh_hints_) visit(vertices, faces, hint->GetTransform());
+    }
+}
+
+MurmurHash NavHash(const void* data, size_t bytes) {
+    MurmurHash h{};
+    if (bytes) MurmurHash3_x86_128(data, static_cast<int>(bytes), 1337, h.hash);
+    return h;
+}
+
+// The level XML alone misses model, terrain and placement changes. Hash
+// each shared prop once. Addresses are local lookup keys only.
+std::string NavInputs(SceneGraph& scene, NavStorage store) {
+    if (store == NavStorage::Authored) return {};
+    auto& n = scene.level->nav_mesh_parameters_;
+    const float settings[] = {n.m_cellSize, n.m_cellHeight, n.m_agentHeight,
+                              n.m_agentRadius, n.m_agentMaxClimb, n.m_agentMaxSlope};
+    std::vector<MurmurHash> parts{NavHash(settings, sizeof(settings))};
+    const auto bounds = scene.GetObjectsOfType(_navmesh_region_object);
+    auto add_point = [&](const vec3& pt) { parts.push_back(NavHash(&pt[0], 3 * sizeof(float))); };
+    if (!bounds.empty()) {
+        auto* region = static_cast<NavmeshRegionObject*>(bounds.front());
+        add_point(region->GetMinBounds());
+        add_point(region->GetMaxBounds());
+    }
+    std::unordered_map<const std::vector<float>*, std::array<MurmurHash, 2>> models;
+    VisitNavShapes(scene, [&](const auto& vertices, const auto& faces, const mat4& transform) {
+        auto it = models.find(&vertices);
+        if (it == models.end()) {
+            std::array<MurmurHash, 2> model = {{
+                NavHash(vertices.data(), vertices.size() * sizeof(float)),
+                NavHash(faces.data(), faces.size() * sizeof(unsigned))}};
+            it = models.emplace(&vertices, model).first;
+        }
+        parts.insert(parts.end(), it->second.begin(), it->second.end());
+        parts.push_back(NavHash(&transform[0], 16 * sizeof(float)));
+    });
+    for (Object* obj : scene.navmesh_connections_) {
+        auto* node = static_cast<NavmeshConnectionObject*>(obj);
+        for (const auto& edge : node->connections) {
+            int ids[] = {node->GetID(), edge.other_object_id};
+            if (ids[0] == ids[1]) continue;
+            parts.push_back(NavHash(ids, sizeof(ids)));
+            add_point(node->GetTranslation());
+        }
+    }
+    return NavHash(parts.data(), parts.size() * sizeof(MurmurHash)).ToString();
+}
+}  // namespace
+
+void SceneGraph::SaveNavMesh(NavStorage store) {
     PROFILER_ZONE(g_profiler_ctx, "SaveNavMesh");
     if (!nav_mesh_) {
         LOGE << "Unable to save navmesh, none is generated." << std::endl;
@@ -1350,13 +1426,13 @@ void SceneGraph::SaveNavMesh() {
         return;
     }
     LOGI << "Saving NAVMESH." << std::endl;
-    nav_mesh_->Save(level_name_, level_path_);
+    nav_mesh_->Save(level_name_, level_path_, store, NavInputs(*this, store));
 }
 
-bool SceneGraph::LoadNavMesh() {
+bool SceneGraph::LoadNavMesh(NavStorage store) {
     delete nav_mesh_;
     nav_mesh_ = new NavMesh();
-    if (!nav_mesh_->Load(level_name_, level_path_)) {
+    if (!nav_mesh_->Load(level_name_, level_path_, store, NavInputs(*this, store))) {
         delete nav_mesh_;
         nav_mesh_ = NULL;
         Graphics::Instance()->nav_mesh_out_of_date = true;
@@ -1370,42 +1446,17 @@ bool SceneGraph::LoadNavMesh() {
 
 void SceneGraph::AddSceneToNavmesh() {
     nav_mesh_->SetNavMeshParameters(level->nav_mesh_parameters_);
-    object_list::iterator iter = collide_objects_.begin();
-    for (; iter != collide_objects_.end(); ++iter) {
-        Object* obj = (*iter);
-        if (obj->GetType() == _env_object && !((EnvObject*)obj)->ofr->no_collision && !((EnvObject*)obj)->no_navmesh) {
-            // Check that this object doesn't have a movementobject parent (meaning it is dynamic)
-            EnvObject* env_obj = (EnvObject*)obj;
-            if (env_obj->attached_ == NULL) {
-                int model_id = env_obj->GetCollisionModelID();
-                if (model_id != -1) {
-                    const Model* model = &Models::Instance()->GetModel(model_id);
-                    nav_mesh_->AddMesh(model->vertices, model->faces, env_obj->GetTransform());
-                }
-            }
-        }
-        if (obj->GetType() == _terrain_type) {
-            TerrainObject* terrain_obj = (TerrainObject*)obj;
-            const Model* model = terrain_obj->GetModel();
-            mat4 identity;
-            nav_mesh_->AddMesh(model->vertices, model->faces, identity);
-        }
-    }
-
-    {
-        std::vector<float> verts;
-        std::vector<unsigned> faces;
-
-        GetUnitBoxVertArray(verts, faces);
-
-        for (iter = navmesh_hints_.begin(); iter != navmesh_hints_.end(); ++iter) {
-            nav_mesh_->AddMesh(verts, faces, (*iter)->GetTransform());
-        }
-    }
+    std::unordered_map<const std::vector<float>*, std::vector<unsigned>> topology;
+    VisitNavShapes(*this, [&](const auto& vertices, const auto& faces, const mat4& transform) {
+        auto it = topology.find(&vertices);
+        if (it == topology.end())
+            it = topology.emplace(&vertices, NavGeometry::Weld(vertices, faces)).first;
+        nav_mesh_->AppendWeldedMesh(vertices, it->second, transform);
+    });
 
     std::set<std::pair<int, int> > offmesh_connections;
 
-    for (iter = navmesh_connections_.begin(); iter != navmesh_connections_.end(); ++iter) {
+    for (auto iter = navmesh_connections_.begin(); iter != navmesh_connections_.end(); ++iter) {
         NavmeshConnectionObject* obj = static_cast<NavmeshConnectionObject*>(*iter);
 
         obj->ResetConnectionOffMeshReference();

@@ -1,4 +1,5 @@
 // Session roster and pre-game lobby control. Apache-2.0.
+#include <XML/lobby_layouts.h>
 #include <Online/character_races.h>
 #include <Online/match_score.h>
 #include <Online/pvp_settings.h>
@@ -378,6 +379,7 @@ bool Online::BeginSinglePlayerSetup() {
 void Online::ClearSinglePlayer() {
     if (!single_player_setup_ && !single_player_run_) return;
     single_player_setup_ = single_player_run_ = false;
+    LocalProfiles::ForgetSoloSeat();
     lobby_mode_.clear();
     lobby_campaign_.clear();
     lobby_map_.clear();
@@ -467,7 +469,7 @@ bool Online::EnsureLocalSession() {
 }
 
 bool Online::OpenLobbyToNetwork(PlayerID actor) {
-    if (!IsHosting() || !IsLobbyHost(ResolveLobbyActor(actor))) return false;
+    if (!IsHosting() || !IsLobbyHost(ResolveLobbyActor(actor)) || OnlineUtility::HasActiveIncompatibleMods()) return false;
     StartHostingMultiplayer();
     return !local_only_session_;
 }
@@ -502,6 +504,8 @@ std::vector<PlayerState> Online::GetLocalPlayerStates() const {
 
 bool Online::BeginLobby(bool local_only) {
     if (IsActive()) return IsHosting() && lobby_waiting_;
+    if (!CanAdoptLocalSession()) return false;
+    choose_transport_on_start_ = local_only;
     ClearSinglePlayer();
     if (local_lobby_profiles_.empty()) {
         LocalLobbyProfile profile;
@@ -518,8 +522,7 @@ bool Online::BeginLobby(bool local_only) {
     mode_teams_.clear();
     level_name.clear(); campaign_id.clear();
     if (local_only) {
-        StartMultiplayer(MultiplayerMode::Host);
-        local_only_session_ = true;
+        StartMultiplayer(MultiplayerMode::Host, false, true);
     } else {
         StartHostingMultiplayer();
     }
@@ -1457,6 +1460,9 @@ bool Online::RemoveLobbyPlayer(PlayerID id, PlayerID actor) {
 }
 
 void Online::PrepareReturnToLobby() {
+    // Re-evaluate the new roster at the next Start. Do not clear the
+    // lobby's map, rules and variants when retiring the previous solo run.
+    if (choose_transport_on_start_) single_player_run_ = false;
     host_started_level = false;
     lobby_waiting_ = true; lobby_start_pending_ = false;
     menu_pausers_.clear();
@@ -1604,7 +1610,7 @@ void Online::ApplyLobbyAppearances(SceneGraph* graph) {
 }
 
 bool Online::SetLobbySelection(const std::string& mode, const std::string& campaign, const std::string& map, bool build, PlayerID actor, int layout) {
-    if (layout < Original || layout > PvPWeapons) return false;
+    if (!LobbyLayouts::Available(layout)) return false;
     actor = ResolveLobbyActor(actor);
     if (LobbyMigrationBusy() || !IsLobbyHost(actor) || (!lobby_waiting_ && !SinglePlayerSetup()) || mode.size() > 256 || campaign.size() > 256 || map.size() > 4096) return false;
     if (SinglePlayerSetup() && PvPRules::IsMode(mode)) return false;
@@ -1916,16 +1922,38 @@ bool Online::StartLobbyGame(const std::string& level, const std::string& campaig
     const std::string selected = level.empty() ? lobby_map_ : level;
     const std::string camp = campaign.empty() ? lobby_campaign_ : campaign;
     if (selected.empty() || selected.front() == '@' || selected.find("..") != std::string::npos) return false;
+    const bool building = level.empty() ? lobby_build_ : build;
+    const bool restoring = SessionSaves::LobbySlot(lobby_mode_, camp, selected, building) >= 0;
+    if ((choose_transport_on_start_ || restoring) && !UseLocalTransportIfAlone()) return false;
     // Every connected peer must have completed its roster handshake first.
-    for (const auto& peer : online_session->connected_peers) {
+    for (const auto& peer : GetPeers()) {
         bool present = false;
         for (const auto& p : online_session->player_states) present = present || (!p.second.is_bot && p.second.peer_id == peer.peer_id);
         if (!present) return false;
     }
+    // Local parties, competitive rules, saved parties and session mods use
+    // the local seat table. An ordinary one-player game can discard it and
+    // run the authored campaign/arena scripts on the original offline path.
+    if (choose_transport_on_start_ && IsLocalOnlySession() && !restoring &&
+        !IsCompetitive() && online_session->player_states.size() == 1 &&
+        lobby_slots_.size() == 1 && LobbyPlayerIDForLocalIndex(0) == 255) {
+        if (lobby_mode_.empty() || !FileExists(selected, kAnyPath)) return false;
+        const bool unlocks = LocalProfiles::HasPrimary() &&
+            (LocalProfiles::GetModSetting("og-online-progression", "meta_progression") ||
+             LocalProfiles::GetModSetting("og-online-progression", "upgrade_progression"));
+        if (!IsSurvivalMode() && !ModeSetting("progression") && !unlocks) {
+            LocalProfiles::RememberSoloSeat(LobbyPlayerIDForLocalIndex(0));
+            StopMultiplayer();
+            single_player_setup_ = true;
+            lobby_campaign_ = camp;
+            lobby_build_ = building;
+            return StartSinglePlayer(selected);
+        }
+        single_player_run_ = true;
+    }
     lobby_waiting_ = false;
     if (lobby_honour_mode_) BeginHonourCampaignSave(Engine::Instance()->save_file_);
     mode_teams_.clear();
-    const bool building = level.empty() ? lobby_build_ : build;
     if (!SessionSaves::ResumeLobby(lobby_mode_, camp, selected, building)) {
         FriendlyProgression::NewSession(true);
         ResetModeChallenge();

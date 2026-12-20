@@ -91,7 +91,7 @@ class TileMesh {
 
     void cleanup();
 
-    void saveAll(const char* path, const dtNavMesh* mesh);
+    bool saveAll(const char* path, const dtNavMesh* mesh);
     dtNavMesh* loadAll(const char* path);
 
     dtNavMesh* loadAllMem(const char* data, size_t size);
@@ -108,7 +108,7 @@ class TileMesh {
     void removeTile(const float* pos);
     void buildAllTiles();
     void removeAllTiles();
-    void Save(const char* path);
+    bool Save(const char* path);
     void Load(const char* path);
     void LoadMem(const char* data, size_t size);
 

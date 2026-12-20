@@ -410,14 +410,27 @@ class Instance:
                 return False
             destination = os.path.abspath(out)
             os.makedirs(os.path.dirname(destination), exist_ok=True)
+            previous = os.stat(destination).st_mtime_ns if os.path.isfile(destination) else None
             try:
                 self.bridge.call("screenshot", path=destination)
             except Exception:
                 return False
+            # The bridge queues a capture. The encoder creates the file
+            # before writing the pixels, so wait for the PNG end marker.
+            footer = b"\0\0\0\0IEND\xaeB\x60\x82"
             deadline = time.monotonic() + 10
-            while not os.path.isfile(destination) and time.monotonic() < deadline:
-                time.sleep(0.1)
-            return os.path.isfile(destination)
+            while time.monotonic() < deadline:
+                try:
+                    with open(destination, "rb") as image:
+                        info = os.fstat(image.fileno())
+                        if info.st_mtime_ns != previous and info.st_size >= len(footer):
+                            image.seek(-len(footer), os.SEEK_END)
+                            if not destination.lower().endswith(".png") or image.read() == footer:
+                                return True
+                except FileNotFoundError:
+                    pass
+                time.sleep(0.02)
+            return False
         res = _powershell("-File", TOOLS + "/capture_pid.ps1", "-ProcessId", str(self.pid), "-Out", out.replace("/", "\\"))
         return res.returncode == 0
 

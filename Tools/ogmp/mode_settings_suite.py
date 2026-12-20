@@ -47,13 +47,75 @@ def _rows(inst):
     return inst.bridge.status()["online"]["players"]
 
 
+def _main_play(game):
+    _code(game, 'imGUI.receiveMessage(IMMessage("Play"));')
+    game.bridge.wait(lambda: game.bridge.status()["online"]["lobby_waiting"], 20, what="Play opens a party")
+    online = game.bridge.status()["online"]
+    assert online["local_only"] and not online["network_worker"] and len(online["players"]) == 1
+
+
+def lobby_transport(ctx):
+    """Selecting Play, advertising, adding AI and connecting a real peer are distinct operations."""
+    results = {}
+    for i, case in enumerate(("solo", "advertised", "bot", "remote", "split")):
+        port = 28662 + i
+        host = ctx.instance("play_" + case, width=1024, height=576, keys={**RENDER_KEYS, "mp_port": str(port)})
+        _main_play(host)
+        guest = None
+        if case in ("advertised", "remote"):
+            assert _probe(host, "LobbyOpenToNetwork()") == "true"
+            assert host.bridge.status()["online"]["network_worker"]
+        if case == "bot":
+            assert _probe(host, "LobbyAddBot()") == "true"
+        if case == "split":
+            host.bridge.call("virtual_pad", action="attach", slot=0)
+            time.sleep(.25)
+            assert len(_rows(host)) == 1, "idle device joined"
+            for down in (True, False):
+                host.bridge.call("virtual_pad", action="button", slot=0, button=0, down=down)
+                time.sleep(.12)
+            host.bridge.wait(lambda: len(_rows(host)) == 2, 15, what="controller joins Play")
+        if case == "remote":
+            guest = ctx.instance("play_join", keys={**RENDER_KEYS, "mp_port": "28666"})
+            _code(guest, 'imGUI.receiveMessage(IMMessage("Join"));')
+            guest.bridge.call("menu", script="multiplayer_connect.as")
+            _code(guest, f'address="127.0.0.1:{port}";Connect(false);')
+            host.bridge.wait(lambda: len(_rows(host)) == len(_rows(guest)) == 2, 35, what="Join connects")
+        _code(host, f'LobbySetSelection("freeplay","","{SANDBOX_MAP}",false);')
+        if guest:
+            guest.bridge.wait(lambda: guest.bridge.status()["online"]["lobby_mode"] == "freeplay", 20,
+                              what="guest shares map selection")
+        _code(host, 'StartSelectedLobbyMap();')
+        _ready(host)
+        online = host.bridge.status()["online"]
+        assert online["network_worker"] == (case == "remote")
+        if case in ("solo", "advertised"):
+            assert online["single_player_run"] and not online["active"]
+        elif case in ("bot", "split"):
+            assert online["local_only"] and len(online["players"]) == 2
+            if case == "split":
+                assert sorted(p["local_index"] for p in online["players"]) == [0, 1]
+        else:
+            _ready(guest)
+            assert guest.bridge.status()["online"]["client"]
+            assert not script_errors(guest), script_errors(guest)
+            guest.stop()
+        assert not script_errors(host), script_errors(host)
+        results[case] = "network" if online["network_worker"] else "local" if online["active"] else "offline"
+        host.stop()
+    return {"passed": True, "metrics": results, "notes": []}
+
+
 def lobby_defaults(ctx):
-    """The same five controls and safe fresh-map order apply to both setup screens."""
+    """The new Play action and legacy script entry have the same safe fresh-map order."""
     defaults = {}
     for solo, name in ((True, "play_menu"), (False, "multiplayer_lobby")):
         game = ctx.instance("defaults_" + name, width=1024, height=576,
                             keys={**RENDER_KEYS, "mp_port": str(28754 + int(solo))})
-        _code(game, ("" if solo else "LobbyBeginHost();") + f'this_ui.SendCallback("{name}.as");')
+        if solo:
+            _code(game, f'this_ui.SendCallback("{name}.as");')
+        else:
+            _main_play(game)
         game.bridge.call("menu", script=name + ".as")
         assert _probe(game, "single_player") == str(solo).lower()
         assert _probe(game, "int(card_options) == 2 && int(card_map) == 3") == "true"
@@ -139,7 +201,7 @@ def lobby_freeplay(ctx):
     maps = int(_probe(host, "lobby_modes[LobbySelectedMode()].maps.length()"))
     assert maps > 1
     first_map = _probe(host, "LobbyGetMap()")
-    assert first_map.endswith("tree_canyon_summer.xml")
+    assert first_map.lower() == "data/levels/project60/4_red_hills.xml", first_map
     click_random_map("")
     new_map = _probe(host, "LobbyGetMap()")
     assert new_map == "@random:"
@@ -148,7 +210,14 @@ def lobby_freeplay(ctx):
     assert roll_with_filter(host, "absent-mp-fixture") == "false"
     assert roll_with_filter(guest, "") == "false"
     assert _probe(host, "LobbyGetMap()") == new_map
-    choose_map(first_map)
+    # Keep testing Tree Canyon as an explicit choice even though open
+    # ground is now preferred for an unconfigured lobby.
+    _code(host, 'int m=LobbySelectedMode();for(uint i=0;i<lobby_modes[m].maps.length();++i) {'
+                'string path=lobby_modes[m].maps[i].path;'
+                'if(ToLowerCase(path).findFirst("challenge/tree_canyon_summer.xml")>=0) LobbyChooseMap(m,i);}')
+    tree = _probe(host, "LobbyGetMap()")
+    assert tree.lower().endswith("challenge/tree_canyon_summer.xml"), tree
+    host.bridge.wait(lambda: _probe(guest, "LobbyGetMap()") == tree, 20, what="Tree Canyon replicated")
     launch()
     for peer in peers:
         assert "tree_canyon_summer" in peer.bridge.status()["level"].lower()
@@ -158,7 +227,7 @@ def lobby_freeplay(ctx):
     choose("freeplay")
     assert _probe(host, "LobbyGetCampaign()") == ""
     # Changing modes retains compatible maps, including the previous sandbox selection.
-    assert _probe(host, "LobbyGetMap()") == first_map
+    assert _probe(host, "LobbyGetMap()") == tree
     choose_map("Data/Levels/starters/scrubby_hills_fall.xml")
     launch()
     for peer in peers:

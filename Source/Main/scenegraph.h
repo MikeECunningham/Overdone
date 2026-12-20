@@ -22,6 +22,7 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
+#include <AI/nav_storage.h>
 #include <Graphics/drawbatch.h>
 #include <Graphics/lightprobecollection.hpp>
 #include <Graphics/dynamiclightcollection.hpp>
@@ -194,8 +195,8 @@ class SceneGraph {
     void UnlinkObject(Object *o);
     void LinkObject(Object *new_object);
     void CreateNavMesh();
-    void SaveNavMesh();
-    bool LoadNavMesh();
+    void SaveNavMesh(NavStorage store = NavStorage::Authored);
+    bool LoadNavMesh(NavStorage store = NavStorage::Authored);
     void AddSceneToNavmesh();
     NavMesh *GetNavMesh();
     const MaterialEvent *GetMaterialEvent(const std::string &the_event, const vec3 &event_pos);

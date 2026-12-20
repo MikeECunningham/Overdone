@@ -50,6 +50,8 @@
 #include <Version/version.h>
 #include <Compat/platformsetup.h>
 #include <Timing/timingevent.h>
+#include <Timing/frame_pacer.h>
+#include <thread>
 
 #include <SDL.h>
 #include <RecastAlloc.h>
@@ -230,6 +232,7 @@ int GameMain(int argc, char* argv[]) {
         ClearCache(true);
     }
 
+    FramePacer pacer;
     // Main loop
     while (!engine->quitting_) {
         STIMING_STARTFRAME();
@@ -240,41 +243,21 @@ int GameMain(int argc, char* argv[]) {
         STIMING_END_COARSE(STUpdate);
 
         bool time_to_draw = true;
-        static uint32_t last_time = 0;
-
-        if (!engine->quitting_ && disable_rendering == false) {
-            Graphics* graphics = Graphics::Instance();
-            if (!graphics->config_.vSync() && graphics->config_.limit_fps_in_game()) {
-                PROFILER_ZONE_IDLE(g_profiler_ctx, "SDL_Sleep");
-                if (!g_draw_vr) {
-                    time_to_draw = false;
-
-                    int max_frame_rate = graphics->config_.max_frame_rate();
-                    if (max_frame_rate < 15) {
-                        max_frame_rate = 15;
-                    }
-                    if (max_frame_rate > 500) {
-                        max_frame_rate = 500;
-                    }
-
-                    int ticks_to_wait = 1000 / max_frame_rate;
-                    int diff = ticks_to_wait - (SDL_TS_GetTicks() - last_time) - 1;
-                    if (diff > ticks_to_wait - 1) {
-                        diff = ticks_to_wait - 1;
-                    }
-
-                    if (diff > 1) {
-                        SDL_Delay(1);
-                    } else if (diff < 1) {
-                        time_to_draw = true;
-                    }
-                }
+        if (!engine->quitting_ && !disable_rendering) {
+            auto& settings = Graphics::Instance()->config_;
+            const bool menu = !engine->GetSceneGraph() || engine->check_save_level_changes_dialog_is_showing;
+            const bool limit = !g_draw_vr && !settings.vSync() && (menu || settings.limit_fps_in_game());
+            const auto wait = pacer.Wait(limit ? settings.max_frame_rate() : 0, FramePacer::Clock::now());
+            time_to_draw = wait == FramePacer::Delay::zero();
+            if (!time_to_draw) {
+                PROFILER_ZONE_IDLE(g_profiler_ctx, "Frame limit");
+                // Continue to pump input and fixed steps between renders.
+                const FramePacer::Delay poll = std::chrono::milliseconds(menu ? 8 : 1);
+                std::this_thread::sleep_for(wait < poll ? wait : poll);
             }
-
             if (time_to_draw) {
                 STIMING_START_COARSE(STDraw);
                 engine->Draw();
-                last_time = SDL_TS_GetTicks();
                 STIMING_END_COARSE(STDraw);
             }
         }

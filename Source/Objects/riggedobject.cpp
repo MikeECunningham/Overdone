@@ -870,19 +870,21 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
             textures->BindFrameRingTexels(TEX_BONES);
             shaders->SetUniformInt("bone_base", (int)(a.offset / 16));
 
-            if (temporal_motion) {
-                // Overgrowth Online (TAA): last frame's bones beside them, the ones this
-                // frame's (kept for the next) if it wasn't drawn then
-                const uint64_t frame = Temporal::Frame();
+            // History belongs to the displayed frame. TAA can be off or
+            // suppressed in split screen while motion blur remains enabled.
+            const bool proxy_blur = network_proxy && type == Object::kFullDraw &&
+                                    graphics->config_.motion_blur_amount_ > 0.01f;
+            if (temporal_motion || proxy_blur) {
+                const uint64_t frame = Engine::Instance()->draw_frame;
                 if (taa_bones_frame_ != frame) {
-                    const bool last_frame = taa_bones_frame_ != UINT64_MAX && taa_bones_frame_ + 1 == frame;
+                    const bool consecutive = taa_bones_frame_ != UINT64_MAX && taa_bones_frame_ + 1 == frame;
                     taa_bones_[0].swap(taa_bones_[1]);
-                    if (!last_frame) {
-                        taa_bones_[0].clear();
-                    }
+                    if (!consecutive) taa_bones_[0].clear();
                     taa_bones_[1] = bones;
                     taa_bones_frame_ = frame;
                 }
+            }
+            if (temporal_motion) {
                 const std::vector<mat4>& prev = taa_bones_[0].size() == bones.size() ? taa_bones_[0] : bones;
                 FrameRing::Allocation p = FrameRing::Allocate(bytes, 16);
                 memcpy(p.ptr, &prev[0].entries[0], bytes);
@@ -1052,11 +1054,32 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
 
             if (graphics->config_.motion_blur_amount_ > 0.01f) {
                 PROFILER_ZONE(g_profiler_ctx, "Calculate vertex velocities");
+                // Resolve each bone once. Remote bodies are kinematic. Their
+                // Bullet velocity can be zero or left over from local control.
+                // Transform the rest joint, so a rotating limb contributes
+                // displacement about its actual pivot.
+                static std::vector<vec3> bone_vel;
+                bone_vel.assign(skeleton_.physics_bones.size(), vec3(0.f));
+                const float dt = Engine::RenderDelta();
+                const bool continuous = network_proxy && dt > 0.f && model_char_scale > 0.f &&
+                                        taa_bones_[0].size() == bone_vel.size() &&
+                                        taa_bones_[1].size() == bone_vel.size();
+                for (size_t i = 0; i < bone_vel.size(); ++i) {
+                    const PhysicsBone& bone = skeleton_.physics_bones[i];
+                    if (continuous) {
+                        const vec3 pivot = bone.initial_position / model_char_scale;
+                        const vec3 shift = taa_bones_[1][i] * pivot - taa_bones_[0][i] * pivot;
+                        if (length_squared(shift) < 4.f) bone_vel[i] = shift / dt;
+                    } else if (!network_proxy && bone.bullet_object) {
+                        bone_vel[i] = bone.bullet_object->GetLinearVelocity();
+                    }
+                }
                 for (int j = 0; j < model_num_verts; j++) {
-                    vec3 vert_vel = skeleton_.physics_bones[(unsigned int)model->bone_ids[j][0]].bullet_object->GetLinearVelocity() * model->bone_weights[j][0];
-                    for (int k = 1; k < 4; k++) {
+                    vec3 vert_vel(0.f);
+                    for (int k = 0; k < 4; k++) {
                         if (model->bone_weights[j][k] > 0.0f) {
-                            vert_vel += skeleton_.physics_bones[(unsigned int)model->bone_ids[j][k]].bullet_object->GetLinearVelocity() * model->bone_weights[j][k];
+                            const unsigned int bone = static_cast<unsigned int>(model->bone_ids[j][k]);
+                            if (bone < bone_vel.size()) vert_vel += bone_vel[bone] * model->bone_weights[j][k];
                         }
                     }
                     vel[j * 3 + 0] = vert_vel[0];

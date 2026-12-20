@@ -1,6 +1,6 @@
 # Custom games
 
-Select **Game** in the multiplayer lobby. Choose **Map** and **Mode** in either order. Each opens a row of choices. Pick a card to see its variants below. The plug icon marks a built-in layout or ruleset. Host saves follow the built-ins. Scroll each row independently with the mouse wheel or drag its scrollbar. On a controller, move left and right to scroll with the selection. **Random map** draws from the filtered maps at launch.
+Choose **Play** from the main menu, then select **Game**. Choose **Map** and **Mode** in either order. Each opens a row of choices. Pick a card to see its variants below. The plug icon marks a built-in layout or ruleset. Host saves follow the built-ins. Scroll each row independently with the mouse wheel or drag its scrollbar. On a controller, move left and right to scroll with the selection. **Random map** draws from the filtered maps at launch.
 
 Highlight a card or setting with the mouse or controller to see its description in the help box at the bottom. Edits under **Options** apply immediately. Choose **Save variant** to name your rules and add an optional description (up to 512 bytes in UTF-8). Return to **Mode** to use them on another map. Saving with an existing custom name asks before replacing the variant. Built-in names are reserved, including changes in capitalization. To delete one, first select it, then open **Options**. The roster, map and hosting permissions stay with the session.
 
@@ -42,10 +42,20 @@ The team-changing rule governs manual changes. When betrayal booting is enabled,
 
 Build writes full level XML. A `VariantOf` field identifies the original map even when editing a variant. Older builds without that field remain selectable separately. Each layout is prepared in memory when a map loads. The game saves the layout choice separately from the ruleset.
 
+The rabbit marks layouts supplied by the game. Crossed tools mark layouts supplied by mods, including **PVP** and **PVP Weapons** from the PvP mod.
+
 * **Original** keeps the map as authored.
 * **Bare** keeps the terrain, materials, sky and editor camera. Maps without terrain start with the empty editor floor.
 * **PVP** removes level exits and authored weapons, including those in groups.
 * **PVP Weapons** starts with PVP and places up to five pickups on stable surfaces. Look for one stronger find on high ground. Build can move and save these items.
+
+### Rebuilding navigation
+
+After moving walls, ramps or other solid objects, save the edited level under its own name. In the editor's **Nav Mesh** menu, choose **Create** and then **Save**. Finish terrain preview first. The mesh is built from the current collision geometry and any navigation region. A build host can also use **Rebuild the AI's paths**. Switching a changed build to Play rebuilds paths automatically on maps with navigation enabled.
+
+For a map that should generate paths on each player's machine, check **Automatically generate navmesh for this level** and save the level. With automatic generation enabled in the client, a missing or invalid mesh is regenerated and cached locally. The engine looks in `Data/LevelNavmeshes` at the same relative path as the level, with `.nav.zip` data and `.nav.xml` metadata. A generated `.nav.obj` contains collision geometry and is optional for loading. Keep local caches out of releases. See [Wolfire's navigation guide](https://wiki.wolfire.com/NPC_Navigation).
+
+### Objectives
 
 Player-placed objective markers take priority. Automatic bases and objectives use the connected navigation area and check routes in both directions. Maps without navigation use radial terrain samples. Check generated positions on disconnected platforms. Use Build for explicit placements.
 

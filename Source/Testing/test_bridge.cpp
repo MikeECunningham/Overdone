@@ -1017,6 +1017,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             game_timer.frozen_render_time = req.get("time", 100.0).asFloat();
             game_timer.render_time_frozen = true;
         }
+        engine->CommitPause();
         out["view"] = engine->view_override_;
     } else if (cmd == "shader_check") {
         // Overgrowth Online (GL 4.6 stage 3.1): compile and link these programs

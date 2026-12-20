@@ -42,9 +42,11 @@ void ExtractLevelName(const std::string& path, std::string& str) {
 }
 
 void GetXMLVersionFromDoc(TiXmlDocument& doc, std::string& str) {
-    TiXmlHandle hDoc(&doc);
-    TiXmlDeclaration* decl = ((hDoc.FirstChild()).ToNode())->ToDeclaration();
-    str = decl->Version();
+    // The XML declaration is optional on ordinary entities and levels.
+    // Overgrowth uses an explicit 2.0 declaration for its extended format.
+    const TiXmlNode* first = doc.FirstChild();
+    const TiXmlDeclaration* declaration = first ? first->ToDeclaration() : nullptr;
+    str = declaration ? declaration->Version() : "1.0";
 }
 
 void HandleDetailMaps(std::vector<DetailMapInfo>& dmiv, const TiXmlElement* field) {

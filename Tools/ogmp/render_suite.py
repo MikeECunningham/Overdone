@@ -54,6 +54,8 @@ def _scene_instance(ctx, name, level, keys, mods=None, width=SHOT_SIZE[0], heigh
     all_keys.update(keys)
     inst = ctx.instance(name, width=width, height=height, keys=all_keys, mods=mods or [], level=level)
     wait_loaded(inst)
+    if all_keys.get("test_start_paused") == "1":
+        inst.bridge.wait(lambda: inst.bridge.status()["paused"], 10, what="fixed scene before sampling")
     return inst
 
 

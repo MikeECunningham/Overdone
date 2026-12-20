@@ -12,6 +12,7 @@ import statistics
 import time
 
 from .bridge import BridgeError
+from .navigation_suite import navigation_cache
 from .instance import TEST_DIR, Instance, log_errors
 
 LEVEL = "Project60/4_red_hills.xml"
@@ -536,6 +537,7 @@ def version_check(ctx):
 
 SCENARIOS = {
     "boot": boot,
+    "navigation_cache": navigation_cache,
     "version_check": version_check,
     "steam_open": steam_open,
     "move": move,
@@ -1361,6 +1363,14 @@ def _mode_challenge(ctx):
 
 SCENARIOS["mode_settings_lobby"] = _mode_settings_lobby
 SCENARIOS["mode_challenge"] = _mode_challenge
+
+
+def _lobby_transport(ctx):
+    from .mode_settings_suite import lobby_transport
+    return lobby_transport(ctx)
+
+
+SCENARIOS["lobby_transport"] = _lobby_transport
 
 
 def _lobby_defaults(ctx):

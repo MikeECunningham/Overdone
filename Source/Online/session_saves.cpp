@@ -2,6 +2,7 @@
 // and the complete replacement manifest have been written successfully.
 #include <Online/session_saves.h>
 #include <Online/session_mods.h>
+#include <Online/local_profiles.h>
 #include <Online/match_score.h>
 #include <Online/pvp_settings.h>
 #include <Online/online.h>
@@ -604,16 +605,27 @@ bool Load(int slot) {
         status = "The save contains invalid competitive scores.";
         return false;
     }
+    // A lone host can load a solo card directly from Play. Retire the
+    // waiting room before installing the pending save (shutdown clears it)
+    // so the level can adopt its saved roster instead of a waiting lobby.
+    if (!r["lobby"].asBool() && net->IsLocalOnlySession() && net->LobbyWaiting() &&
+        net->GetLobbySlots().size() == 1 && net->LocalLobbyPlayerCount() == 1) {
+        if (r["single_player"] == true) LocalProfiles::RememberSoloSeat(net->LobbyPlayerIDForLocalIndex(0));
+        net->StopMultiplayer();
+    }
     requested.clear();
     ledger_applied = false;
     world_applied = arena_armed = false;
     pending = std::move(r);
     pending_slot = slot;
-    const bool lobby = pending["lobby"].asBool() || (net->IsActive() && !net->IsLocalOnlySession());
+    const bool lobby = pending["lobby"].asBool() || (net->IsActive() && (!net->IsLocalOnlySession() || net->LobbyWaiting()));
     if (lobby) {
         net->ClearSinglePlayer();
         const bool local_only = pending.get("local_only", false).asBool();
-        if (!net->IsActive() && !net->BeginLobby(local_only)) {
+        // Use the same private-first setup as Play. The saved visibility
+        // below can open the room while players rejoin, and the actual
+        // roster decides whether Start keeps the transport running.
+        if (!net->IsActive() && !net->BeginLobby(true)) {
             LeaveLobby();
             status = "Could not open the saved lobby.";
             return false;

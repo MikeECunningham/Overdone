@@ -169,6 +169,10 @@ class Buffer {
     // Morphs are not interpolated (applied on arrival).
     bool Sample(double now_ms, Frame& out);
 
+    // Project the playback clock to this display frame without advancing
+    // gameplay, consuming received records or changing the hit history.
+    bool Display(double now_ms, Frame& out) const;
+
     // Received root position at owner-clock time, independently of visual
     // playback. Reject queries before retained history or >100 ms ahead.
     // Failure leaves out untouched; this never advances the jitter buffer.
@@ -200,6 +204,13 @@ class Buffer {
     double last_now_ = 0.0;
     double render_src_ = 0.0;
 
+    struct Playback {
+        double offset;
+        double source;
+        vec3 correction;
+        bool extrapolating;
+    };
+    Playback Project(double now_ms, Frame& out) const;
     double Target() const;
 };
 

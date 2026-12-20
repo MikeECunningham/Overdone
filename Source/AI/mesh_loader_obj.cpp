@@ -29,6 +29,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <cstring>
+#include <climits>
+#include <cmath>
+#include <algorithm>
 #define _USE_MATH_DEFINES
 #include <math.h>
 #include <Compat/fileio.h>
@@ -191,7 +194,42 @@ bool rcMeshLoaderObj::load(const string& filename) {
 
     delete[] buf;
 
-    // Calculate normals.
+    m_filename = filename;
+    calculateNormals();
+    return true;
+}
+
+// Preserve the original six significant digits at voxel boundaries without
+// formatting or sharing a temporary OBJ between concurrent loads.
+static float navCoordinate(float v) {
+    if (v == 0.0f) return v;
+    static constexpr double powers[] = {1.e-8, 1.e-7, 1.e-6, 1.e-5, 1.e-4, 1.e-3, 1.e-2, 1.e-1, 1., 10., 100., 1000., 1.e4, 1.e5, 1.e6, 1.e7};
+    const auto end = powers + sizeof(powers) / sizeof(double);
+    const double a = std::abs(static_cast<double>(v));
+    const auto p = std::upper_bound(powers, end, a);
+    const double scale = (p == powers || p == end) ? std::pow(10., 5. - std::floor(std::log10(a))) : 1.e5 / p[-1];
+    return static_cast<float>(std::nearbyint(v * scale) / scale);
+}
+
+bool rcMeshLoaderObj::fromGeometry(const std::vector<float>& vertices, const std::vector<unsigned>& indices) {
+    if (vertices.empty() || indices.empty() || vertices.size() % 3 || indices.size() % 3 ||
+        vertices.size() > INT_MAX || indices.size() > INT_MAX) return false;
+    for (float coord : vertices) if (!std::isfinite(coord)) return false;
+    for (unsigned index : indices) if (index >= vertices.size() / 3) return false;
+    m_vertCount = static_cast<int>(vertices.size() / 3);
+    m_triCount = static_cast<int>(indices.size() / 3);
+    delete[] m_verts;
+    delete[] m_tris;
+    m_verts = new float[vertices.size()];
+    m_tris = new int[indices.size()];
+    std::transform(vertices.begin(), vertices.end(), m_verts, navCoordinate);
+    std::copy(indices.begin(), indices.end(), m_tris);
+    calculateNormals();
+    return true;
+}
+
+void rcMeshLoaderObj::calculateNormals() {
+    delete[] m_normals;
     m_normals = new float[m_triCount * 3];
     for (int i = 0; i < m_triCount * 3; i += 3) {
         const float* v0 = &m_verts[m_tris[i] * 3];
@@ -215,6 +253,4 @@ bool rcMeshLoaderObj::load(const string& filename) {
         }
     }
 
-    m_filename = filename;
-    return true;
 }

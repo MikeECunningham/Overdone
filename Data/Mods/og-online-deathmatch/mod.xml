@@ -9,6 +9,19 @@
     <Item category="PvP" title="Objective zone" path="Data/Objects/pvp/zone.xml" thumbnail="Data/Images/deathmatch.jpg"/>
     <Item category="PvP" title="Powerup" path="Data/Objects/pvp/powerup.xml" thumbnail="Data/Images/deathmatch.jpg"/>
     <Session feature="deathmatch" network_version="4" save_version="1">
+        <!-- Declare map preparations. Each pickup pool is ordered by rank, then
+             category ID. The high shelf gets the first item, the rest spread out. -->
+        <Rule key="map_clean" value="1"/>
+        <Rule key="map_weapon_sites" value="5"/>
+        <Rule key="map_high_sword" value="1"/>
+        <Rule key="map_high_spear" value="2"/>
+        <Rule key="map_high_broadsword" value="3"/>
+        <Rule key="map_high_glaive" value="4"/>
+        <Rule key="map_middle_staff" value="1"/>
+        <Rule key="map_common_dagger" value="1"/>
+        <Rule key="map_common_stick" value="2"/>
+        <Rule key="map_common_throwing_knife" value="3"/>
+        <Rule key="map_common_flint_knife" value="4"/>
         <LobbySetting key="og-online-deathmatch.limit" label="Kills to win a round" modes="deathmatch" default="2">
             <Choice>5</Choice><Choice>10</Choice><Choice>25</Choice><Choice>50</Choice><Choice>100</Choice>
         </LobbySetting>

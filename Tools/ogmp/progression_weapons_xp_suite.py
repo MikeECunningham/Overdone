@@ -469,6 +469,15 @@ def progression_inventory_save(ctx):
     started = source.bridge.status()["game_time"]
     wait(source, lambda: source.bridge.status()["game_time"] >= started + 1, "opening dialogue accepts input")
     _skip(source)
+    # Catalog enumeration alone never constructs an entity. Exercise the
+    # versionless XML even if the shop is saved before the equip tick.
+    blade = "Data/Items/TestArmory/painted.xml"
+    sample = int(_probe(source, f'CreateObject("{blade}",true)', "level"))
+    assert sample >= 0 and any(i["id"] == sample and i["file"] == blade
+                               for i in source.bridge.call("state")["items"])
+    _code(source, f"QueueDeleteObjectID({sample});")
+    wait(source, lambda: all(i["id"] != sample for i in source.bridge.call("state")["items"]),
+         "temporary modded blade removed")
     staff = next(item for item in source.bridge.call("state")["items"]
                  if item["file"].lower().endswith("/staffbasic.xml"))
     hero = _rows(source)[0]["avatar_id"]
@@ -493,8 +502,7 @@ def progression_inventory_save(ctx):
     saved = json.loads(card_path.read_text())
     ledger = saved["session_mods"]["og-online-progression"]["runtime"]
     assert ledger["sold_map_weapons"] == [{"item": staff["common_id"], "weapon": "staff"}]
-    # A complete collection also exercises the upper ownership bits and gives
-    # the second scroll area enough rows to test dragging it independently.
+    # A complete collection exercises the upper ownership bits.
     ledger["players"][0]["weapons"] = (1 << 36) - 1
     card_path.write_text(json.dumps(saved))
     source.stop()
@@ -503,6 +511,9 @@ def progression_inventory_save(ctx):
         shutil.copytree(Path(source.writedir, "Data", folder), Path(loaded.writedir, "Data", folder), dirs_exist_ok=True)
     _code(loaded, 'SessionLoad(2);', "menu")
     wait(loaded, lambda: loaded.bridge.status()["online"]["lobby_waiting"], "save opens lobby")
+    # A full arsenal shares a single dropdown per slot. A second wearer
+    # gives the equipment column enough rows to require a separate scrollbar.
+    assert _probe(loaded, "LobbyAddBot()") == "true"
     _code(loaded, 'LobbyStart();', "menu")
     _ready(loaded, FIRST)
     wait(loaded, lambda: shop(loaded)["shop_open"] and ui(loaded)["columns"], "saved shop renders both columns")
@@ -513,16 +524,25 @@ def progression_inventory_save(ctx):
     wait(loaded, lambda: not any(i["common_id"] == staff["common_id"] and i["file"] == staff["file"]
                                  for i in loaded.bridge.call("state")["items"]), "sold world staff stays gone")
 
-    def drag_rail(x):
+    # Derive both rails from the rendered shop. The equipment column grows
+    # with the width of the panel until it reaches its scaled maximum.
+    footer = ui(loaded)["action_rects"]
+    left, right = footer["ready"][0], footer["force_finish"][2]
+    scale = left / 12.0
+    equipment = min(465 * scale, (right - left) * .46)
+
+    def drag_rail(edge):
+        x = round(edge - 5 * scale)
         for y, buttons in ((235, 0), (235, 1), (450, 1), (450, 0)):
             loaded.bridge.call("pointer", x=x, y=y, buttons=buttons)
-            time.sleep(.15)
+            frame = loaded.bridge.status()["frame"]
+            wait(loaded, lambda: loaded.bridge.status()["frame"] > frame, "shop pointer frame")
 
     assert ui(loaded)["equipment_scroll"] == ui(loaded)["scroll"] == 0
-    drag_rail(1039)
+    drag_rail(right)
     after = ui(loaded)
     assert after["equipment_scroll"] > 0 and after["scroll"] == 0, after
-    drag_rail(649)
+    drag_rail(right - equipment - 6 * scale)
     after_both = ui(loaded)
     assert after_both["scroll"] > 0 and after_both["equipment_scroll"] == after["equipment_scroll"], after_both
     ctx.shot(loaded, "shop_scrolled_columns")

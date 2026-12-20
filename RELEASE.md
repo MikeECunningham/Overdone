@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current version is **0.42.0-alpha.16**, a testing prerelease. See [VERSION](VERSION)
+The current version is **0.42.0-alpha.17**, a testing prerelease. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -20,6 +20,12 @@ Protocol **17** checks gameplay mod network schemas and replicates mod lobby cho
 and state. Save cards now carry per-mod save schemas. Linux Vulkan can render
 ray-traced diffuse global illumination with the built-in denoiser. Distribute the matching
 executable and Data overrides, including Data/Mods, to every participant.
+
+Alpha.17 brings local and online play into one lobby, moves competitive map
+presets into the PvP mod, and caches navigation meshes by map geometry.
+It updates frame pacing and remote player interpolation, and fixes a crash
+when the camera moves between areas with dense ground cover. All players
+should use the same alpha and protocol **19**.
 
 ## Versioning
 
@@ -44,7 +50,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.42.0-alpha.16`. Create a GitHub **prerelease** from that tag and
+tag, such as `v0.42.0-alpha.17`. Create a GitHub **prerelease** from that tag and
 attach the tested artifacts.
 Do not move a published tag to different code; publish another version instead.
 

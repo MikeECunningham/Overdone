@@ -32,4 +32,6 @@
 #include <Asset/assets.h>
 #include <Scripting/scriptparams.h>
 
+class TiXmlDocument;
+void GetXMLVersionFromDoc(TiXmlDocument& doc, std::string& version);
 void ParseLevelXML(const std::string& path, LevelInfo& li);

@@ -140,7 +140,7 @@ def progression_purchases(ctx):
     act(p1, "equip", "dagger")
     leave()
     wait(lambda: avatar(first) >= 0 and avatar(second) >= 0, "recruits have live avatars")
-    wait(lambda: {"dogsword.xml", "rabbit_knife.xml"} <= equipment(p1), "sword and offhand dagger both issued")
+    wait(lambda: {"dogsword.xml", "rabbit_knife.xml"} <= equipment(p1), "sword and Rabbit Knife both issued")
     assert "dogspear.xml" not in equipment(p1)
     def reaches(tier, vitals=0):
         expected = .065 * (0, .5, .85, 1.3, 1.75)[tier] + vitals
@@ -183,7 +183,7 @@ def progression_purchases(ctx):
     # Normal checkpoint retries rebuild the chosen loadout on this level.
     _code(game, 'level.SendMessage("reset");')
     _skip(game)
-    wait(lambda: {"dogspear.xml", "rabbit_knife.xml"} <= equipment(p1), "spear and offhand dagger issued on retry")
+    wait(lambda: {"dogspear.xml", "rabbit_knife.xml"} <= equipment(p1), "spear and Rabbit Knife issued on retry")
     assert "dogsword.xml" not in equipment(p1)
     shop()
     assert cards(p1, first)["armor_3"]["label"] == "Therium grey / Left forearm"

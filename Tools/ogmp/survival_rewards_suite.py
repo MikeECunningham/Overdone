@@ -204,7 +204,13 @@ def survival_rewards(ctx):
         assert (recovery["cost"], recovery["full_cost"]) == (price, 35)
         held = balance(second)[0]
         assert bridge.call("progression", actor=first, target=second, action="buy", key="restore_health")["submitted"]
-        assert fully_healed(heroes[2]) and balance(second) == (held - price, 0)
+        after = balance(second)
+        assert fully_healed(heroes[2]) and after == (held - price, 0), {
+            "recipient": heroes[2], "health_before": health, "price": price,
+            "expected": (held - price, 0), "actual": after, "other_team": balance(first),
+            "vitals": {k: row[k] for row in bridge.state() if row["id"] == heroes[2]
+                       for k in ("permanent_health", "temp_health", "blood_health")},
+        }
         healthy = next(c for c in bridge.call("progression", actor=first, target=second)["view"]["cards"] if c["id"] == "restore_health")
         assert (healthy["cost"], healthy["full_cost"], healthy["available"]) == (0, 35, False)
         assert not bridge.call("progression", actor=first, target=second, action="buy", key="restore_health")["submitted"]

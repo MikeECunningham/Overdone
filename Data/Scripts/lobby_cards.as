@@ -110,24 +110,36 @@ void LobbyCaption(const string &in label, vec2 a, vec2 b, vec4 color, bool headi
     if(heading) ImGui_PopFont();
 }
 
-// A two-pin plug distinguishes shipped layouts and rules from host saves.
-// Draw inline so it works with every font and controller layout.
-void LobbyPlugBadge(vec2 high, float size) {
+// Small silhouettes stay legible even when the card has a bright photo.
+// The rabbit marks a stock template. The crossed tools mark a mod recipe.
+void LobbySourceBadge(vec2 high, float size, bool modded) {
     float u = size/20;
     vec2 c = high + vec2(-size*.5f,size*.5f);
-    uint ink = ImGui_GetColorU32(vec4(.60f,.92f,1,1));
-    ImDrawList_AddCircleFilled(c,10*u,ImGui_GetColorU32(vec4(.01f,.065f,.11f,.95f)));
-    for(int side=-1;side<=1;side+=2)
-        ImDrawList_AddLine(c+vec2(2.4f*side,-6)*u,c+vec2(2.4f*side,-1)*u,ink,1.65f*u);
-    ImDrawList_AddRectFilled(c+vec2(-5,-2)*u,c+vec2(5,0)*u,ink);
-    ImDrawList_AddRectFilled(c+vec2(-4,0)*u,c+vec2(4,3)*u,ink);
-    ImDrawList_AddLine(c+vec2(0,2)*u,c+vec2(0,6)*u,ink,2*u);
+    uint ink = ImGui_GetColorU32(modded ? vec4(1,.76f,.34f,1) : vec4(.76f,.94f,.86f,1));
+    uint shade = ImGui_GetColorU32(vec4(.035f,.075f,.08f,.97f));
+    ImDrawList_AddCircleFilled(c,10*u,shade);
+    if(modded) {
+        for(int side=-1;side<=1;side+=2) {
+            ImDrawList_AddLine(c+vec2(4.7f*side,5.2f)*u,c-vec2(4*side,4)*u,ink,1.9f*u);
+            ImDrawList_AddLine(c-vec2(6*side,1.8f)*u,c-vec2(1.8f*side,6)*u,ink,3.1f*u);
+        }
+    } else {
+        for(int side=-1;side<=1;side+=2) {
+            vec2 tip = c + vec2(side*3.4f,-6.4f)*u;
+            ImDrawList_AddLine(c+vec2(side*1.5f,1)*u,tip,ink,2.7f*u);
+            ImDrawList_AddCircleFilled(tip,1.33f*u,ink);
+        }
+        ImDrawList_AddCircleFilled(c+vec2(0,2.1f)*u,4.8f*u,ink);
+        for(int side=-1;side<=1;side+=2)
+            ImDrawList_AddCircleFilled(c+vec2(side*2.2f,1.9f)*u,.85f*u,shade);
+        ImDrawList_AddCircleFilled(c+vec2(0,4.4f)*u,.9f*u,shade);
+    }
 }
 
 // One native hit target for both artwork and label. ImGui handles directional
 // navigation, activation and scroll-to-focus for mouse, keyboard and gamepad.
 bool LobbyCard(const string &in id, const string &in title, const string &in caption,
-               const string &in image, vec2 size, bool current, bool enabled, bool focus = false, bool built_in = false) {
+               const string &in image, vec2 size, bool current, bool enabled, bool focus = false, bool built_in = false, bool modded = false) {
     ImGui_BeginDisabled(!enabled);
     bool picked = ImGui_Button("##" + id, size);
     if(enabled && focus) {
@@ -205,7 +217,7 @@ bool LobbyCard(const string &in id, const string &in title, const string &in cap
     } else text_at.y = max(a.y+pad, end.y - min(size.y*.7f,58.0f*mp_window_scale));
     if(built_in) {
         float badge = min(size.y*.28f,27*mp_window_scale);
-        LobbyPlugBadge(vec2(b.x-5,a.y+5),badge);
+        LobbySourceBadge(vec2(b.x-5,a.y+5),badge,modded);
         text_at.y = max(text_at.y,a.y+5+badge);
     }
     LobbyCaption((options || start) ? title : caption, text_at, end,
@@ -307,7 +319,7 @@ void LobbyTopCards(vec2 position, vec2 size, float scale) {
     // caption can shrink the map name to four tiny lines on a 720p screen.
     string heading = "Map";
     string map_name = ready ? LobbyMapLabel(mode) : "Select game";
-    string map_hint = "Choose a map, then a built-in layout or a saved build.";
+    string map_hint = "Choose a map, then a stock, mod or saved build.";
     int map_index = ready ? LobbySelectedMap(mode) : -1;
     if(map_index >= 0) {
         LobbyMapChoice@ choice = mode.maps[map_index];
@@ -362,7 +374,7 @@ void LobbyGames(float height) {
                      int(i) == selected,can_edit,lobby_focus_choices) && LobbyChooseMode(i)) LobbyRoot(0);
         LobbyHint(LobbyModeSummary(mode.id));
     }
-    if(solo_mod_menus.length() > 0) {
+    if(solo_mod_menus.length() > 0 && (single_player || (LobbyIsLocalOnly() && lobby_players.length() == 1 && LobbyGetSaveSlot() < 0))) {
         ImGui_TextColored(kLobbyTitle, "More from mods");
         float w = floor((width-2*lobby_gap)/3);
         float bar = floor(max(13.0f,16*mp_window_scale));
@@ -372,7 +384,8 @@ void LobbyGames(float height) {
             LevelInfo@ menu = solo_mod_menus[i];
             if(i > 0) ImGui_SameLine(0,lobby_gap);
             if(LobbyCard("mod_menu"+i,"",menu.name,menu.image,vec2(w,max(52.0f,card_h-bar)),false,true)) {
-                CancelSinglePlayerSetup();
+                if(single_player) CancelSinglePlayerSetup();
+                else if(!LobbyTryLeave()) return;
                 if(menu.campaign_id != "") SetCampaignID(menu.campaign_id);
                 this_ui.SendCallback(menu.file);
             }
@@ -550,7 +563,8 @@ void LobbyBrowse(int selected, vec2 area) {
             active = selected == lobby_archetype && title == variant;
         }
         bool built_in = maps ? mode.maps[group.variants[i]].builtin != "" : i < lobby_builtin_count;
-        if(LobbyCard("variant"+i,"",title,art,vec2(width,height),active,LobbyEditing(),lobby_focus_choices,built_in)) {
+        bool modded = maps && mode.maps[group.variants[i]].layout >= 2;
+        if(LobbyCard("variant"+i,"",title,art,vec2(width,height),active,LobbyEditing(),lobby_focus_choices,built_in,modded)) {
             LobbyRowEnd();
             bool applied = maps ? LobbyChooseMap(selected,group.variants[i]) :
                 ((selected == lobby_archetype || LobbyChooseMode(lobby_archetype)) && LobbyApplyVariant(title));
@@ -562,7 +576,7 @@ void LobbyBrowse(int selected, vec2 area) {
             string hint = maps ? LobbyLayoutDescription(mode.maps[group.variants[i]]) :
                                  LobbyVariantDescription(lobby_modes[lobby_archetype].id,title);
             if(hint == "") hint = LobbyModeSummary(lobby_modes[lobby_archetype].id);
-            lobby_visible_hint = (built_in ? "Built-in" : single_player ? "Saved" : "Host save") + "  /  " + title + "   /   " + hint;
+            lobby_visible_hint = (modded ? "Mod · Competitive modes" : built_in ? "Built-in" : single_player ? "Saved" : "Host save") + "  /  " + title + "   /   " + hint;
         }
     }
     LobbyRowEnd();

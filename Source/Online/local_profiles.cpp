@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 
@@ -32,6 +33,9 @@ struct Seat {
     JsonValue temporary, win;
 };
 std::map<uint32_t, Seat> seats;
+// The private lobby goes away before a stock solo level loads. Keep its
+// chosen profile (including a temporary guest) until the run ends.
+std::unique_ptr<Seat> solo;
 std::map<uint32_t, unsigned> rejections;
 JsonValue remote, archive;
 bool loaded = false, writable = true;
@@ -365,7 +369,17 @@ bool HasPrimary() {
     Ensure();
     return !archive.get("primary", "").asString().empty();
 }
+void RememberSoloSeat(uint32_t slot) {
+    const auto found = seats.find(slot);
+    solo = found == seats.end() ? nullptr : std::make_unique<Seat>(found->second);
+}
+void ForgetSoloSeat() { solo.reset(); }
 void UsePrimary(uint32_t slot) {
+    if (Net()->SinglePlayerRun() && solo) {
+        // A local controller joined after the level started.
+        seats[slot] = *solo;
+        return;
+    }
     Ensure();
     const auto id = archive.get("primary", "").asString();
     if (!NameById(id).empty()) seats[slot].profile = id;
@@ -712,10 +726,11 @@ std::string Outfit(uint32_t slot, const std::string& species) {
     if (Net()->SinglePlayerRun() && !Net()->IsActive()) {
         // An outfit alone doesn't require a session or a network player.
         Ensure();
-        const auto name = NameById(archive.get("primary", "").asString());
-        if (name.empty()) return {};
-        const auto& record = Records()[name];
+        const auto name = NameById(solo ? solo->profile : archive.get("primary", "").asString());
+        if (name.empty() && !solo) return {};
+        const auto& record = name.empty() ? solo->temporary : Records()[name];
         chosen = LayerAt(record, ActiveLayer())["selected"].get("outfit." + species, "").asString();
+        if (name.empty() && chosen.empty()) return {};
     } else {
         const JsonValue& player = static_cast<const JsonValue&>(remote)["players"][std::to_string(slot)];
         if (!player.isObject()) return {};

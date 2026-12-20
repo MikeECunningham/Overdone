@@ -395,6 +395,13 @@ bool g_make_invisible_visible = false;
 
 std::string script_dir_path;
 static float prev_view_time;
+
+// Same interval as the post pass. Repeated, paused and discontinuous
+// frames cannot establish a useful velocity.
+float Engine::RenderDelta() {
+    const float dt = game_timer.GetRenderTime() - prev_view_time;
+    return dt > 0.0001f && dt <= 0.125f ? dt : 0.f;
+}
 // Overgrowth Online (TAA): the frame has one screen (split screen draws without it)
 static bool temporal_one_screen = false;
 
@@ -2222,6 +2229,7 @@ void Engine::Update() {
             // stays as it loaded, no step of AI, physics or animation
             if (!waiting_for_input_ && config["test_start_paused"].toNumber<bool>()) {
                 user_paused = true;
+                CommitPause();
             }
         }
     } else {
@@ -4596,31 +4604,6 @@ void Engine::Draw() {
         if (!menu_pointer && !WantMouseImGui()) {
             cursor.Draw();
         }
-
-        // Limit FPS in menus, even if limit_fps_in_game is not set to true (and thus timing code in GameMain isn't being called)
-        if (!graphics->config_.vSync() && !graphics->config_.limit_fps_in_game()) {
-            PROFILER_ZONE_IDLE(g_profiler_ctx, "SDL_Sleep");
-            if (!g_draw_vr) {
-                static uint32_t last_time = 0;
-
-                int max_frame_rate = graphics->config_.max_frame_rate();
-                if (max_frame_rate < 15) {
-                    max_frame_rate = 15;
-                }
-                if (max_frame_rate > 500) {
-                    max_frame_rate = 500;
-                }
-
-                uint32_t ticks_to_wait = (uint32_t)(1000.0f / max_frame_rate);
-                uint32_t diff = ticks_to_wait - (SDL_TS_GetTicks() - last_time) - 1;
-                if (diff > ticks_to_wait - 1) {
-                    diff = ticks_to_wait - 1;
-                }
-
-                SDL_Delay(diff);
-                last_time = SDL_TS_GetTicks();
-            }
-        }
     } else {
         game_timer.ReportFrameForFPSCount();
         PushGPUProfileRange(__FUNCTION__);
@@ -6574,9 +6557,8 @@ void Engine::ReturnToLobby() {
     pop.allow_game_exit = false;
     pop.state.id = "main_menu";
     queued_engine_state_.push_back(pop);
-    const bool solo = Online::Instance()->SinglePlayerRun() && Online::Instance()->LocalLobbyPlayerCount() == 1;
-    QueueState(EngineState(solo ? "single_player" : "multiplayer_lobby", kEngineScriptableUIState,
-        FindFilePath(solo ? "Data/Scripts/play_menu.as" : "Data/Scripts/multiplayer_lobby.as", kAnyPath)));
+    QueueState(EngineState("multiplayer_lobby", kEngineScriptableUIState,
+        FindFilePath("Data/Scripts/multiplayer_lobby.as", kAnyPath)));
     // Ending a match discards its transient world, just as loading the next
     // match does. No guest should become stuck at a local save prompt.
     check_save_level_changes_dialog_is_showing = false;

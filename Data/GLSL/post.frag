@@ -285,9 +285,9 @@ void main(void)
     vec4 src_color = textureLod(tex0, tex, 0.0);
 
 
-    for(int i=0; i<3; ++i){
-        src_color[i] = pow(src_color[i], 1.0/2.2);
-    }
+    // Sharpening can undershoot black along high-contrast edges. A
+    // fractional power of a negative channel can poison a whole bloom tile.
+    src_color.rgb = pow(max(src_color.rgb, vec3(0.0)), vec3(1.0/2.2));
 
     // Luminosity grayscale method
     float avg = 0.21*src_color[0] + 0.72*src_color[1] + 0.07*src_color[2];

@@ -78,6 +78,8 @@ void BuildUI(){
     horizontal_buttons_holder.append(buttons_holder);
     left_panel.append(horizontal_buttons_holder);
 
+    AddButton("Play", buttons_holder, play_icon);
+    AddButton("Join", buttons_holder, online_icon);
     string last_campaign_id = GetGlobalSave().GetValue("last_campaign_played");
     Campaign camp = GetCampaign(last_campaign_id);  
     if(SessionSaveExists(0)) {
@@ -87,8 +89,6 @@ void BuildUI(){
     }
 
     AddButton("Load game", buttons_holder, forward_chevron);
-    AddButton("Single Player", buttons_holder, play_icon);
-    AddButton("Multiplayer", buttons_holder, online_icon);
     AddButton("Settings", buttons_holder, settings_icon);
     AddButton("Mods",     buttons_holder, mods_icon);
     AddButton("Credits",  buttons_holder, media_icon);  // Overgrowth Online: back (the roll credits NVIDIA DLSS, as its licence asks)
@@ -130,10 +130,18 @@ void Update() {
         {
             this_ui.SendCallback( "mods" );
         }
-        else if ( message.name == "Multiplayer")
+        else if(message.name == "Play") {
+            LobbyCaptureRoleDevice();
+            if(LobbyBeginHost(true)) this_ui.SendCallback("multiplayer_lobby.as");
+            else QueueBasicPopup("Play", "Could not start a local lobby. Please close the previous session first.");
+        }
+        else if(message.name == "Join" || message.name == "Multiplayer")
         {
             if(Online_HasActiveIncompatibleMods()) {
                 QueueBasicPopup("Error", "Unsupported mods detected!\nPlease disable them before trying to play online!\n\n" + Online_GetActiveIncompatibleModsString());
+            } else if(message.name == "Join") {
+                LobbyCaptureRoleDevice();
+                this_ui.SendCallback("multiplayer_connect.as");
             } else {
                 this_ui.SendCallback("multiplayer_menu.as");
             }

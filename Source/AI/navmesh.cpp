@@ -51,6 +51,12 @@
 #include <Asset/Asset/filehash.h>
 #include <Version/version.h>
 #include <Compat/fileio.h>
+#include <Compat/compat.h>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <UserInput/input.h>
 #include <Logging/logdata.h>
 #include <Main/engine.h>
@@ -60,6 +66,7 @@
 #include <DetourNavMeshQuery.h>
 
 #include <float.h>
+#include <climits>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -101,154 +108,21 @@ bool NavPoint::IsSuccess() {
     return valid;
 }
 
-namespace NavMeshTemp {
-int compareInt(const void* a, const void* b) {
-    return (*(int*)a - *(int*)b);
-}
-
-struct SortableVert {
-    float coords[3];
-    int used_id;
-    int true_id;
-};
-
-inline bool rcVequal(const float* v1, const float* v2) {
-    return v1[0] == v2[0] && v1[1] == v2[1] && v1[2] == v2[2];
-}
-
-static int compareSortableVert(const void* va, const void* vb) {
-    const SortableVert* a = (const SortableVert*)va;
-    const SortableVert* b = (const SortableVert*)vb;
-    for (int i = 0; i < 3; ++i) {
-        if (a->coords[i] < b->coords[i])
-            return -1;
-        if (a->coords[i] > b->coords[i])
-            return 1;
+// The caller has already checked and merged the model's triangle indices.
+void NavMesh::AppendWeldedMesh(const vector<float>& vertices, const vector<unsigned>& faces, const mat4& transform) {
+    if (faces.empty() || vertices.size() > INT_MAX - vertices_.size() ||
+        faces.size() > INT_MAX - faces_.size()) return;
+    for (int i = 0; i < 16; ++i) {
+        if (!std::isfinite(transform[i])) return;
     }
-    return 0;
-}
-
-struct IntTuple {
-    int val[2];
-};
-
-static int compareTupleFirst(const void* va, const void* vb) {
-    const IntTuple* a = (const IntTuple*)va;
-    const IntTuple* b = (const IntTuple*)vb;
-    return a->val[0] - b->val[0];
-}
-
-static int compareTupleSecond(const void* va, const void* vb) {
-    const IntTuple* a = (const IntTuple*)va;
-    const IntTuple* b = (const IntTuple*)vb;
-    return a->val[1] - b->val[1];
-}
-
-void MergeOverlappingVerts(const float* verts_in, int n_verts_in, const unsigned* tris_in, int n_tris_in, int* tris_out) {
-    // Create an array storing the vertex indices that are referred to by the
-    // triangles, and then sort it and remove duplicates to get an array of
-    // used vertices. This is important when using a tile mesh, so we don't
-    // have to merge all the overlapping verts in the whole scene for each
-    // tile.
-    int n_tri_indices = n_tris_in * 3;
-    int* used_verts = new int[n_tri_indices];
-    for (int i = 0; i < n_tri_indices; ++i) {
-        used_verts[i] = tris_in[i];
+    const auto offset = static_cast<unsigned>(vertices_.size() / 3);
+    for (size_t i = 0; i < vertices.size(); i += 3) {
+        const vec3 point = transform * vec3(vertices[i], vertices[i + 1], vertices[i + 2]);
+        vertices_.push_back(point[0]);
+        vertices_.push_back(point[1]);
+        vertices_.push_back(point[2]);
     }
-
-    qsort(used_verts, n_tri_indices, sizeof(int), compareInt);
-
-    int n_used_verts = 0;
-    int last_vert = -1;
-    for (int i = 0; i < n_tri_indices; ++i) {
-        if (used_verts[i] != last_vert) {
-            used_verts[n_used_verts] = used_verts[i];
-            last_vert = used_verts[i];
-            ++n_used_verts;
-        }
-    }
-
-    // Create an array storing the coordinates and ids of every used vertex,
-    // and then sort it so duplicates are next to each other.
-    SortableVert* sort_verts = new SortableVert[n_used_verts];
-
-    for (int i = 0; i < n_used_verts; ++i) {
-        rcVcopy(sort_verts[i].coords, &verts_in[used_verts[i] * 3]);
-        sort_verts[i].used_id = i;
-        sort_verts[i].true_id = used_verts[i];
-    }
-
-    qsort(sort_verts, n_used_verts, sizeof(SortableVert), compareSortableVert);
-
-    // Create an array storing the id of the first of any set of duplicate
-    // vertices. For example, if vertices 6 and 15 are duplicates, then
-    // base_vert[6] == 6 and base_vert[15] == 6.
-    int* base_vert = new int[n_used_verts];
-
-    int num_merged = 0;
-    base_vert[sort_verts[0].used_id] = sort_verts[0].true_id;
-    for (int i = 1; i < n_used_verts; ++i) {
-        if (rcVequal(sort_verts[i].coords, sort_verts[i - 1].coords)) {
-            base_vert[sort_verts[i].used_id] = base_vert[sort_verts[i - 1].used_id];
-            ++num_merged;
-        } else {
-            base_vert[sort_verts[i].used_id] = sort_verts[i].true_id;
-        }
-    }
-
-    IntTuple* tri_remap = new IntTuple[n_tri_indices];
-    for (int i = 0; i < n_tri_indices; ++i) {
-        tri_remap[i].val[0] = tris_in[i];
-        tri_remap[i].val[1] = i;
-    }
-
-    qsort(tri_remap, n_tri_indices, sizeof(IntTuple), compareTupleFirst);
-    int a_index = 0;
-    int b_index = 0;
-    while (a_index < n_tri_indices && b_index < n_used_verts) {
-        if (tri_remap[a_index].val[0] < used_verts[b_index]) {
-            ++a_index;
-        } else if (tri_remap[a_index].val[0] > used_verts[b_index]) {
-            ++b_index;
-        } else {
-            tri_remap[a_index].val[0] = b_index;
-            ++a_index;
-        }
-    }
-    qsort(tri_remap, n_tri_indices, sizeof(IntTuple), compareTupleSecond);
-
-    for (int i = 0; i < n_tri_indices; ++i) {
-        tris_out[i] = base_vert[tri_remap[i].val[0]];
-    }
-
-    delete[] sort_verts;
-    delete[] used_verts;
-    delete[] tri_remap;
-    delete[] base_vert;
-}
-}  // namespace NavMeshTemp
-
-void NavMesh::AddMesh(const vector<float>& vertices, const vector<unsigned>& faces, const mat4& transform) {
-    size_t face_index_offset = vertices_.size() / 3;
-    vector<int> merge_tris(faces.size());
-    NavMeshTemp::MergeOverlappingVerts(&vertices[0], (int)vertices.size() / 3, &faces[0], (int)faces.size() / 3, &merge_tris[0]);
-    // Add transformed vertices to vertices_
-    vertices_.reserve(vertices_.size() + vertices.size());
-    for (size_t i = 0, len = vertices.size(); i < len; i += 3) {
-        vec3 temp;
-        for (int j = 0; j < 3; ++j) {
-            temp[j] = vertices[i + j];
-        }
-        temp = transform * temp;
-        for (int j = 0; j < 3; ++j) {
-            vertices_.push_back(temp[j]);
-        }
-    }
-    // Add offset faces
-    faces_.reserve(faces_.size() + faces.size());
-    for (size_t i = 0; i < faces.size(); i++) {
-        faces_.push_back((uint32_t)(merge_tris[i] + face_index_offset));
-    }
+    for (unsigned index : faces) faces_.push_back(index + offset);
 }
 
 void NavMesh::SetNavMeshParameters(NavMeshParameters& nmp) {
@@ -530,18 +404,12 @@ void VoxellizeMesh(const vector<unsigned int>& faces, const vector<float>& verti
 }
 
 void NavMesh::CalcNavMesh() {
-    // VoxellizeMesh(faces_, vertices_);
-    // return;
-
-    LOGI << "Navmesh: Writing out object..." << endl;
-    char path[kPathSize];
-    FormatString(path, kPathSize, "%sData/Temp/navmesh.obj", GetWritePath(CoreGameModID).c_str());
-    WriteObj(path, vertices_, faces_);
-    // CalcFaceNormals(face_normals_);
-
+    loaded_ = false;
     BuildContext ctx;
-    LOGI << "Navmesh: Loading object into geom..." << endl;
-    geom_.loadMesh(&ctx, path);
+    if (!geom_.fromGeometry(&ctx, vertices_, faces_)) {
+        LOGW << "No usable geometry for navigation." << endl;
+        return;
+    }
 
     sample_tile_mesh_.applySettings(nav_mesh_parameters_);
     sample_tile_mesh_.setContext(&ctx);
@@ -551,18 +419,41 @@ void NavMesh::CalcNavMesh() {
     sample_tile_mesh_.handleSettings();
 
     LOGI << "Navmesh: Building sample..." << endl;
-    sample_tile_mesh_.handleBuild();
-
-    LOGI << "Navmesh: Done building sample..." << endl;
-
-    // nav_mesh_tester_.init(&sample_tile_mesh_);
-    loaded_ = true;
+    loaded_ = sample_tile_mesh_.handleBuild() && sample_tile_mesh_.getNavMesh() != nullptr;
+    sample_tile_mesh_.setContext(nullptr);
 }
 
-void NavMesh::Save(const string& level_name, const Path& level_path) {
-    LOGW << level_name << endl;
+namespace {
+string LocalNavPath(const Path& level, NavStorage store, const string& inputs) {
+    if (!level.isValid() || inputs.empty()) return {};
+    const auto asset = Engine::Instance()->GetAssetManager()->LoadSync<FileHashAsset>(level.GetOriginalPath());
+    if (!asset.valid()) return {};
+    const string suffix = (store == NavStorage::Terrain ? ".bare." : ".play.") + asset->hash.ToString() + "." + inputs + ".nav";
+    const string relative = GenerateParallelPath("Data/Levels", "Cache/Navigation/v2", suffix.c_str(), level);
+    return AssemblePath(GetWritePath(level.GetModsource()), relative);
+}
+}  // namespace
 
-    if (!loaded_) {
+void NavMesh::Save(const string& level_name, const Path& level_path, NavStorage store, const string& inputs) {
+    if (!loaded_) return;
+    if (store != NavStorage::Authored) {
+        const string cache = LocalNavPath(level_path, store, inputs);
+        if (!cache.empty()) {
+            LOGI << "Caching generated navigation " << cache << endl;
+            CreateParentDirs(cache.c_str());
+            // Publish only complete files. Multiple local clients can be
+            // generating navigation for this map at the same time.
+#ifdef _WIN32
+            const auto pid = _getpid();
+#else
+            const auto pid = getpid();
+#endif
+            const string temp = cache + "." + std::to_string(pid) + ".tmp";
+            if (!sample_tile_mesh_.Save(temp.c_str()) || os_movefile(temp.c_str(), cache.c_str()) != 0) {
+                os_deletefile(temp.c_str());
+                LOGW << "Could not cache generated navigation at " << cache << endl;
+            }
+        }
         return;
     }
 
@@ -585,7 +476,10 @@ void NavMesh::Save(const string& level_name, const Path& level_path) {
     CreateParentDirs(temp_navmesh_path);
 
     // Save the .NAV file to the Temp directory
-    sample_tile_mesh_.Save(temp_navmesh_path.c_str());
+    if (!sample_tile_mesh_.Save(temp_navmesh_path.c_str())) {
+        LOGE << "Could not write navigation to " << temp_navmesh_path << endl;
+        return;
+    }
 
     CreateParentDirs(zip_path);
 
@@ -655,7 +549,16 @@ void NavMesh::Save(const string& level_name, const Path& level_path) {
     }
 }
 
-bool NavMesh::Load(const string& level_name, const Path& level_path) {
+bool NavMesh::Load(const string& level_name, const Path& level_path, NavStorage store, const string& inputs) {
+    if (store != NavStorage::Authored) {
+        const string cache = LocalNavPath(level_path, store, inputs);
+        if (cache.empty() || fileexists(cache.c_str()) != 0) return false;
+        sample_tile_mesh_.handleMeshChanged(&geom_);
+        sample_tile_mesh_.Load(cache.c_str());
+        loaded_ = sample_tile_mesh_.getNavMesh() != nullptr;
+        if (loaded_) LOGI << "Reused local navigation " << cache << endl;
+        return loaded_;
+    }
     rcContext ctx;
     char rel_model_path[kPathSize];
     char rel_nav_path[kPathSize];
@@ -858,9 +761,11 @@ bool NavMesh::LoadFromAbs(const Path& level_path, const char* abs_meta_path, con
                     sample_tile_mesh_.LoadMem(data, size);
                 } else {
                     LOGE << "Zip file data or size is NULL/zero" << endl;
+                    return false;
                 }
             } else {
                 LOGE << "Zip contains more than one item, this is unexpected" << endl;
+                return false;
             }
 
         } else {
@@ -868,9 +773,8 @@ bool NavMesh::LoadFromAbs(const Path& level_path, const char* abs_meta_path, con
             sample_tile_mesh_.Load(abs_nav_path);
         }
     }
-    // nav_mesh_tester_.init(&sample_tile_mesh_);
-    loaded_ = true;
-    return true;
+    loaded_ = sample_tile_mesh_.getNavMesh() != nullptr;
+    return loaded_;
 }
 
 NavPath NavMesh::FindPath(const vec3& start, const vec3& end, uint16_t include_filter, uint16_t exclude_filter) {

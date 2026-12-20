@@ -22,7 +22,9 @@ def progression_shared_armor(ctx):
     _ready(game, FIRST)
     _ready(guest, FIRST)
     _skip(game)
-    members = sorted(p["id"] for p in _rows(game))
+    # Peer IDs can be assigned after a bot has reserved a slot. The shop
+    # serves each class in player-ID order, with humans first.
+    members = [p["id"] for p in sorted(_rows(game), key=lambda row: (row["bot"], row["id"]))]
     buyer = next(p["id"] for p in _rows(game) if p["host"])
 
     def data(target=buyer, **kw):
@@ -64,7 +66,7 @@ def progression_shared_armor(ctx):
                 10, what="shared tier cards visible")
     bridge.call("input", controller=0, release=["menu_scroll_down"])
     ctx.shot(game, "shared_tier_progress")
-    assert buy(4,1) == members[1]  # Rotation spans cards, rather than restarting per slot.
+    assert buy(4,1) == members[1], (members, recipients, builds(), data()["ledger"]["teams"])
     assert buy(3,1,bot) == members[1]  # Selecting a bot cannot bypass shared distribution.
     assert cards()["armor_3"]["armor_material"] == 1
     assert buy(3,1) == bot  # Skip the recipients who already own this tier.
@@ -196,7 +198,9 @@ def progression_shared_armor(ctx):
     bridge.wait(lambda: not chat_open(), 5, what="chat closes")
     bridge.call("key", key="Return", down=False)
     bridge.wait(lambda: not bridge.call("ui_state")["want_text_input"], 5, what="shop regains keyboard")
+    quote = data()["view"]["floor_sale_price"]
+    assert quote == 40, ("10% of the 400 XP knife", quote)
     bridge.call("key", key="F")
-    bridge.wait(lambda: data()["view"]["held"] == before + 25, 5, what="F sells the loose dagger")
+    bridge.wait(lambda: data()["view"]["held"] == before + quote, 5, what="F sells the loose dagger")
     assert not script_errors(game) and not script_errors(guest), (script_errors(game),script_errors(guest))
     return {"passed":True,"metrics":{"members":members,"recipients":recipients},"notes":[]}

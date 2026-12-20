@@ -204,6 +204,14 @@ void MovementObject::PreDrawFrame(float curr_game_time) {
 
     PROFILER_GPU_ZONE(g_profiler_ctx, "MovementObject::PreDrawFrame");
     needs_predraw_update = true;
+    if (network_proxy && !Engine::Instance()->paused && !online->TimeFrozen()) {
+        // All views, shadow passes and attachments use this display sample.
+        // The simulation still owns the collision pose and the vitals.
+        CharSnapshot::Frame display;
+        if (net_buffer.Display(OnlineClockMs(), display)) {
+            UpdateNetworkBones(display, false);
+        }
+    }
     // Hide shadow decals
     {
         PROFILER_ZONE(g_profiler_ctx, "Angelscript PreDrawFrame()");
@@ -492,6 +500,13 @@ void MovementObject::ApplyNetworkPose(const CharSnapshot::Frame& pose) {
             SetRotationFromFacing(facing);
     }
 
+    UpdateNetworkBones(pose, true);
+    char_sphere->SetPosition(position);
+    char_sphere->body->setInterpolationWorldTransform(char_sphere->body->getWorldTransform());
+    char_sphere->UpdateTransform();
+}
+
+void MovementObject::UpdateNetworkBones(const CharSnapshot::Frame& pose, bool update_physics) {
     std::vector<PhysicsBone>& bones = rigged_object_->skeleton_.physics_bones;
     if (pose.bones.size() == bones.size()) {
         rigged_object_->network_display_bone_matrices.resize(bones.size());
@@ -509,7 +524,7 @@ void MovementObject::ApplyNetworkPose(const CharSnapshot::Frame& pose) {
             }
             BulletObject* b_o = bones[i].bullet_object;
 
-            if (b_o) {
+            if (update_physics && b_o) {
                 mat4 world = Mat4FromQuaternion(b.rotation);
                 world.SetTranslationPart(b.translation + world.GetRotatedvec3(b_o->com_offset));
                 b_o->SetTransform(world);
@@ -517,13 +532,11 @@ void MovementObject::ApplyNetworkPose(const CharSnapshot::Frame& pose) {
             }
         }
 
-        rigged_object_->UpdateCollisionObjects();
-        rigged_object_->NetworkUpdateAttachedItems();  // held and stuck weapons follow the streamed bones
+        if (update_physics) {
+            rigged_object_->UpdateCollisionObjects();
+            rigged_object_->NetworkUpdateAttachedItems();
+        }
     }
-
-    char_sphere->SetPosition(position);
-    char_sphere->body->setInterpolationWorldTransform(char_sphere->body->getWorldTransform());
-    char_sphere->UpdateTransform();
 }
 
 // Overgrowth Online: from now on run here (false) or show the owner's stream
@@ -536,6 +549,7 @@ void MovementObject::SetNetworkProxy(bool proxy, bool resume) {
 
     network_proxy = proxy;
     rigged_object_->network_proxy = proxy;
+    rigged_object_->taa_bones_frame_ = UINT64_MAX;
     net_buffer.Clear();
     if (!proxy) {
         net_local_since_ms = OnlineClockMs();
@@ -595,6 +609,7 @@ void MovementObject::ApplyNetworkCharacter(const std::string& path, bool refresh
         AttachItemToSlotAttachmentRef(item.id, item.attachment_type, item.mirrored,
                                       item.attachment_ref.valid() ? &item.attachment_ref : nullptr, true);
     }
+    rigged_object_->taa_bones_frame_ = UINT64_MAX;
     net_buffer.Clear();  // (poses of the old body: not for this one)
 }
 

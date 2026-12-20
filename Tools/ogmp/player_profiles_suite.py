@@ -22,6 +22,15 @@ def player_profiles(ctx):
     guest = ctx.instance("profiles_guest", mods=[str(fixture)], keys={**RENDER_KEYS, "mp_port": "29888"})
     def wait(fn, label):
         return host.bridge.wait(fn, 60, step=.12, what=label)
+    def back_in_lobby():
+        # The host can finish its transition before the guest receives the
+        # level change. Profile edits run in each peer's menu context.
+        for peer in (host, guest):
+            state = peer.bridge.status()
+            if state["level_loaded"] or not state["online"]["lobby_waiting"]:
+                return False
+        return True
+
     def ok(peer, expr):
         assert _probe(peer, expr) == "true", expr
     def db(peer):
@@ -98,8 +107,7 @@ def player_profiles(ctx):
     assert all(batteries(name) == 9 and tokens(name) == 0 for name in names)
     previous_run = host.bridge.call("progression", actor=owner)["ledger"]["profile_run"]
     _code(host, "SessionFinishSurvivalRun();Online_EndSurvivalRun();", "level")
-    wait(lambda: all(not p.bridge.status()["level_loaded"] and p.bridge.status()["online"]["lobby_waiting"]
-                     for p in (host, guest)), "finished Survival run returns both peers to lobby")
+    wait(back_in_lobby, "finished Survival run returns both peers to lobby")
     _code(host, "LobbyStart();")
     for p in (host, guest): _ready(p, SANDBOX_MAP)
     assert host.bridge.call("progression", actor=owner)["ledger"]["profile_run"] != previous_run
@@ -126,7 +134,7 @@ def player_profiles(ctx):
     for e in (owner,visitor):
         assert actors(host)[e]["profile_outfit"].endswith("/turner.xml")
     _code(host, "LobbyEndGame();", "level")
-    wait(lambda: host.bridge.status()["online"]["lobby_waiting"], "profiles in lobby")
+    wait(back_in_lobby, "profiles in lobby")
     ok(guest,f'LobbyProfileEdit({visitor},"roll","","")')
     wait(lambda: tokens("Cobus Two")==0, "remote roll charged once")
     wait(lambda: lobby(guest,visitor).get("win"), "host sends the cosmetic reveal to its recipient")
@@ -151,7 +159,7 @@ def player_profiles(ctx):
     assert tokens("Turner Hero")==1 and tokens("Cobus Two")==0
     assert all(batteries(name) == 10 for name in names)
     _code(host,"LobbyEndGame();","level")
-    wait(lambda: host.bridge.status()["online"]["lobby_waiting"], "back to lobby")
+    wait(back_in_lobby, "back to lobby")
     # A pre-profile save also has a stable receipt identity across loads.
     card = json.loads(saved_path.read_text())
     old_ledger = card["session_mods"]["og-online-progression"]["runtime"]
@@ -174,7 +182,7 @@ def player_profiles(ctx):
     wait(lambda: host.bridge.call("progression", actor=owner)["ledger"]["profile_run"] == "save-" + card["image_id"],
          "freshly enabled Progression ties clears to this saved card")
     _code(host, "LobbyEndGame();", "level")
-    wait(lambda: host.bridge.status()["online"]["lobby_waiting"], "lobby after checking pre-mod save")
+    wait(back_in_lobby, "lobby after checking pre-mod save")
     ok(host,'ProfileEdit("delete","Turner Hero","","")')
     assert "Turner Hero" not in db(host)["profiles"] and lobby(host,owner)["guest"]
     host.stop()

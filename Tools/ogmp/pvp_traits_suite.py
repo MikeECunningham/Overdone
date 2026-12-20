@@ -25,7 +25,7 @@ def pvp_traits(ctx):
         "base.speed": "125%", "base.throw_speed": "125%", "base.throw_distance": "150%",
         "base.bone": "200%", "base.bleed": "50%", "base.can_choke": "No",
         "base.regenerate": "Yes", "base.pickup": "No", "base.camo": 1,
-        **{f"base.weapon{i}": "Offhand dagger" for i in range(4)},
+        **{f"base.weapon{i}": "Rabbit Knife" for i in range(4)},
         "base.markers": 1, "base.waypoint": 2, "teams": "Free for all",
         "base.see_all": "Yes", "base.vampirism": "100%", "base.chokeable": "Always",
         "spawn_duration": "120 s", "respawn.speed": "150%",
@@ -153,7 +153,7 @@ def pvp_races(ctx):
     wait(lambda: len(_rows(host)) == len(_rows(guest)) == 2, "lobby connection")
     owners = {p["id"]: host if p["host"] else guest for p in _rows(host)}
     _code(host, f'LobbySetSelection("juggernaut","","{SANDBOX_MAP}",false);')
-    configure({"base.weapon1": "Offhand dagger", "base.regenerate": "Yes"})
+    configure({"base.weapon1": "Rabbit Knife", "base.regenerate": "Yes"})
     start()
 
     # Use the authoritative marker to find the randomly selected champion,

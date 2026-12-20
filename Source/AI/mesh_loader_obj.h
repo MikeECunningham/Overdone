@@ -29,6 +29,7 @@
 #define MESHLOADER_OBJ
 
 #include <string>
+#include <vector>
 
 using std::string;
 
@@ -38,6 +39,7 @@ class rcMeshLoaderObj {
     ~rcMeshLoaderObj();
 
     bool load(const string& fileName);
+    bool fromGeometry(const std::vector<float>& vertices, const std::vector<unsigned>& indices);
 
     const float* getVerts() const { return m_verts; }
     const float* getNormals() const { return m_normals; }
@@ -51,6 +53,7 @@ class rcMeshLoaderObj {
     rcMeshLoaderObj(const rcMeshLoaderObj&);
     rcMeshLoaderObj& operator=(const rcMeshLoaderObj&);
 
+    void calculateNormals();
     void addVertex(float x, float y, float z, int& cap);
     void addTriangle(int a, int b, int c, int& cap);
 

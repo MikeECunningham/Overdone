@@ -4,6 +4,7 @@
 #include "lobby_bindings.h"
 #include <Scripting/angelscript/ascontext.h>
 #include <Scripting/angelscript/add_on/scriptarray/scriptarray.h>
+#include <XML/lobby_layouts.h>
 #include <Online/online.h>
 #include <Online/player_sight.h>
 #include <Online/waypoint_hud.h>
@@ -425,15 +426,18 @@ void CaptureRoleDevice(bool keep_choice, bool keyboard_submit) {
     if (Online::Instance()->IsActive() || (keep_choice && role_device_pending)) return;
     auto* input = Input::Instance();
     ImGuiContext* gui = ImGui::GetCurrentContext();
-    const bool pad = !keyboard_submit && gui && gui->NavActivateId != 0 &&
-        gui->NavActivateId == gui->LastItemData.ID && gui->NavInputSource == ImGuiInputSource_Gamepad;
+    // The main menu uses AngelScript IMGUI and consumes the activation
+    // before the callback. Its last input source survives a button release.
+    const bool nav = gui && gui->NavActivateId != 0 && gui->NavActivateId == gui->LastItemData.ID;
+    const bool pad = !keyboard_submit && (nav ? gui->NavInputSource == ImGuiInputSource_Gamepad :
+        input->GetMenuInputSource(0) == Input::MenuInputSource::Controller);
     role_controller = -1;
     role_controller_identity.clear();
     if (pad) {
         uint64_t newest = 0;
         for (const auto& entry : input->GetOpenJoysticks()) {
             const auto& joystick = entry.second.GetConst().joystick;
-            if (joystick.GetButtonDown("menu_return") > 0.5f && joystick.LastMenuPress() >= newest) {
+            if (joystick.LastMenuPress() > newest) {
                 newest = joystick.LastMenuPress();
                 role_controller = entry.first;
                 role_controller_identity = DeviceIdentity(entry.second.GetConst().sdl_joystick);
@@ -769,6 +773,7 @@ void AttachLobby(ASContext* context) {
     LOBBY_FN("int LobbyApplyRespawnTeam(int)", ApplyRespawnTeam);
     LOBBY_FN("bool LobbyAssignModeTeams(const array<int> &in, const array<int> &in)", AssignTeams);
     LOBBY_FN("bool LobbySetSelection(const string &in, const string &in, const string &in, bool, int layout = 0)", SetSelection);
+    LOBBY_FN("bool LobbyLayoutAvailable(int)", LobbyLayouts::Available);
     LOBBY_FN("int LobbyGetLayout()", Layout);
     LOBBY_FN("bool LobbySetPlayerName(uint, const string &in)", SetName);
     LOBBY_FN("bool LobbySetPlayerTeam(uint, int)", SetTeam); LOBBY_FN("bool LobbySetPlayerScreen(uint, int)", SetScreen);
