@@ -1,0 +1,35 @@
+#!/bin/sh
+# Keep the overlay beside the program. Never install files into Steam's Data.
+set -eu
+root=$(dirname -- "$(readlink -f -- "$0")")
+client="$root/OvergrowthOnline.bin.x86_64"
+working_dir=$root/
+for arg in "$@"; do
+    case "$arg" in
+        --working-dir|--working-dir=*) working_dir='' ;;
+    esac
+done
+if [ -n "$working_dir" ]; then
+    set -- --working-dir "$working_dir" "$@"
+fi
+for arg in "$@"; do
+    case "$arg" in
+        --game-data|--game-data=*|--help|-h|--version|--run-unit-tests)
+            exec "$client" "$@" ;;
+    esac
+done
+if [ -n "${OVERGROWTH_GAME_DATA:-}" ]; then
+    set -- --game-data "$(realpath -- "$OVERGROWTH_GAME_DATA")" "$@"
+    exec "$client" "$@"
+fi
+for steam in "${XDG_DATA_HOME:-$HOME/.local/share}/Steam" "$HOME/.steam/steam" \
+        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam" \
+        "$HOME/snap/steam/common/.local/share/Steam"; do
+    game="$steam/steamapps/common/Overgrowth"
+    if [ -d "$game/Data/Levels" ] && [ -d "$game/Data/Textures" ]; then
+        exec "$client" --game-data "$game" "$@"
+    fi
+done
+echo 'Overdone needs the Data folder from an installed copy of Overgrowth.' >&2
+echo 'Run ./overdone --game-data "/absolute/path/to/steamapps/common/Overgrowth"' >&2
+exit 1

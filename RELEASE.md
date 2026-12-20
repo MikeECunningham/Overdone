@@ -119,18 +119,29 @@ clean-machine installation and Steam-specific behavior are separate checks.
    archives to a versioned GitHub prerelease. Download the uploaded artifact
    and test it, rather than only testing the build directory.
 
-### Linux binary portability
+### Linux x86-64 packages
 
-The current workstation-built executable requires **GLIBC 2.43** and recent
-libstdc++/other shared libraries. Copying it to an older distribution will not
-make those dependencies available. Source builds on friends' own machines are
-the supported sharing path in [FRIENDS.md](FRIENDS.md) for now.
+Use a clean checkout on Ubuntu 24.04 with the [Linux build dependencies](COMPILING.md#linux)
+and `patchelf`. Prepare the [shader runtime](COMPILING.md#optional-vulkan-shader-runtime)
+before configuring. Use empty SDK paths and leave `AUX_DATA` empty so no installation
+path is compiled into the game.
 
-Before promising a downloadable Linux binary, choose the oldest runtime you
-intend to support, build within that baseline/container, package the appropriate
-runtime dependencies, and test on that baseline. The Vulkan shader helper's
-locally extracted libraries also need this compatibility check. Build symbols
-and `ldd`/`readelf --version-info` output are useful release artifacts.
+```sh
+cmake -S Projects -B Build -DCMAKE_BUILD_TYPE=Release -DBUILD_OGDA=OFF \
+    -DENABLE_STEAMWORKS=OFF -DENABLE_GAMENETWORKINGSOCKETS=ON -DAUX_DATA=""
+cmake --build Build --target Overgrowth --parallel 6
+name="Overdone-$(cat VERSION)-linux-x86_64"
+python3 -B Tools/package/linux.py Build "dist/$name"
+cd dist
+tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$name.tar.gz" "$name"
+sha256sum "$name.tar.gz" > SHA256SUMS
+```
+
+The packager checks the revision and SDK flags, strips a copy of the executable
+and copies only reviewed game files, notices, glslang, protobuf and SDL2_net.
+Keep the original build for debugging. In a fresh extraction check `ldd`, run
+`./overdone --run-unit-tests --no-dialogues` and follow the [play guide](Tools/package/PLAY.md)
+to test the launcher with an installed game. Recheck the published archive after uploading.
 
 ### Existing automation needs adaptation
 

@@ -1,0 +1,17 @@
+Overdone builds on Overgrowth Online by crxhvrd and the open source Overgrowth
+engine by Wolfire Games LLC. Changes by the Overdone contributors are available
+under Apache-2.0. See LICENSE and mod/overgrowth-online/NOTICE.txt. Overgrowth
+art, sounds and levels are read from the player's installation.
+
+Source for this build, including local changes to third-party libraries, is
+available without charge at https://github.com/MikeECunningham/Overdone
+using the commit in REVISION. Third-party components keep their own terms.
+See the accompanying notices for the bundled libraries, GameNetworkingSockets,
+the glslang runtime and the Triangle mesh generator. Triangle has separate
+non-commercial distribution conditions. Portions of this software are
+copyright (c) 2022 The FreeType Project (www.freetype.org). All rights reserved.
+
+Additional components include Vulkan-Headers and SPIRV-Reflect (Apache-2.0),
+flat_hash_map by Malte Skarupke (Boost Software License 1.0, see UTF8-CPP.txt),
+crunch (crnlib) and minizip (zlib), stb_image and stb_image_write, MurmurHash3,
+glad and the nvImage DDS loader. System libraries are provided by your OS.

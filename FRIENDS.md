@@ -1,6 +1,12 @@
 # Playing Overdone with friends
 
-Install Overgrowth on each computer, then build the same revision of Overdone on each one. These instructions use direct connections. See the [release guide](RELEASE.md) for packaging and Steam integration.
+Install Overgrowth on each computer and use the same revision of Overdone on each one. These instructions use direct connections. See the [release guide](RELEASE.md) for packaging and Steam integration.
+
+## Linux download
+
+On Linux x86-64, grab the matching archive from [Releases](https://github.com/MikeECunningham/Overdone/releases).
+Extract it into its own folder, run `./overdone` and skip to [hosting and joining](#host-and-connect).
+The [Linux play guide](Tools/package/PLAY.md) lists runtime packages and explains how to specify another Steam library.
 
 ## Get the source
 
@@ -39,7 +45,7 @@ cmake --build Build --parallel 6
 
 OpenGL is the default. For ray tracing, set up Vulkan, select **Vulkan** under **Settings → Screen**, and restart the game. In **Settings → Ray Tracing**, choose **High** for diffuse global illumination. Use one local viewport. [Vulkan setup](COMPILING.md#optional-vulkan-shader-runtime)
 
-The current development Linux binary requires **glibc 2.43**, so copying that executable to an older distribution may fail. Build locally for now; portable Linux downloads need a separate release build and runtime layout.
+Local builds use your system's libraries. To play on another computer, use the release archive or build on that machine.
 
 ## Windows
 

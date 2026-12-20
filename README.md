@@ -13,10 +13,11 @@ can play through the campaign together.
 ## Getting started
 
 **Install [Overgrowth] on each computer** for the art, levels and sounds.
-Then [clone Overdone](FRIENDS.md#get-the-source), build the same commit
-and enable matching gameplay mods. The current [alpha](VERSION) has been tested
-on [Linux](FRIENDS.md#linux). [Windows instructions](FRIENDS.md#windows)
-are available, with release testing still pending.
+On Linux x86-64, download the [latest testing build](https://github.com/MikeECunningham/Overdone/releases),
+extract the archive and run `./overdone`. See the [Linux guide](Tools/package/PLAY.md)
+for setup and alternate Steam libraries. You can also [build from source](FRIENDS.md#get-the-source)
+on [Linux](FRIENDS.md#linux) or [Windows](FRIENDS.md#windows).
+Use the same build and gameplay mods on every computer.
 
 - **Play** — Set up **Game → Mode → Options → Map**, then choose **Start Game**. You can play alone, add bots or reserve seats for friends. A new lobby starts offline.
 - **Split-screen** — Press a button on an unused controller to join, even midway through a solo campaign. If P1 uses a controller, press **Enter** to join with keyboard and mouse.
