@@ -2,6 +2,13 @@
 
 Install Overgrowth on each computer and use the same revision of Overdone on each one. These instructions use direct connections. See the [release guide](RELEASE.md) for packaging and Steam integration.
 
+## Windows download
+
+Download the Windows x64 ZIP from [Releases](https://github.com/MikeECunningham/Overdone/releases)
+and extract it outside the Steam game folder. Start **Overdone.exe** and skip to
+[hosting and joining](#host-and-connect). The [Windows play guide](Tools/package/PLAY-WINDOWS.md)
+covers alternate Steam libraries and the Microsoft runtime.
+
 ## Linux download
 
 On Linux x86-64, grab the matching archive from [Releases](https://github.com/MikeECunningham/Overdone/releases).

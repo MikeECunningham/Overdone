@@ -13,9 +13,9 @@ can play through the campaign together.
 ## Getting started
 
 **Install [Overgrowth] on each computer** for the art, levels and sounds.
-On Linux x86-64, download the [latest testing build](https://github.com/MikeECunningham/Overdone/releases),
-extract the archive and run `./overdone`. See the [Linux guide](Tools/package/PLAY.md)
-for setup and alternate Steam libraries. You can also [build from source](FRIENDS.md#get-the-source)
+Download the [Windows or Linux x64 build](https://github.com/MikeECunningham/Overdone/releases)
+and extract the entire archive into a separate folder. Start [Overdone.exe on Windows](Tools/package/PLAY-WINDOWS.md)
+or [./overdone on Linux](Tools/package/PLAY.md). You can also [build from source](FRIENDS.md#get-the-source)
 on [Linux](FRIENDS.md#linux) or [Windows](FRIENDS.md#windows).
 Use the same build and gameplay mods on every computer.
 

@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current version is **0.42.0-alpha.17**, a testing prerelease. See [VERSION](VERSION)
+The current version is **0.42.0-alpha.18**, a testing prerelease. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -27,6 +27,11 @@ It updates frame pacing and remote player interpolation, and fixes a crash
 when the camera moves between areas with dense ground cover. All players
 should use the same alpha and protocol **19**.
 
+Alpha.18 adds a standalone Windows x64 download alongside the Linux package.
+Windows finds Steam libraries on other drives, keeps its profile separate from
+the original game, and accepts an explicit data or write directory. The desktop
+packages keep protocol **19** and use the same gameplay scripts.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -50,7 +55,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.42.0-alpha.17`. Create a GitHub **prerelease** from that tag and
+tag, such as `v0.42.0-alpha.18`. Create a GitHub **prerelease** from that tag and
 attach the tested artifacts.
 Do not move a published tag to different code; publish another version instead.
 
@@ -118,6 +123,35 @@ clean-machine installation and Steam-specific behavior are separate checks.
 6. **Publish and test the download.** Attach per-platform/per-networking-flavor
    archives to a versioned GitHub prerelease. Download the uploaded artifact
    and test it, rather than only testing the build directory.
+
+### Windows x64 packages
+
+Build from a clean checkout on Windows with Visual Studio 2022 and the C++ desktop
+tools. Leave Steamworks, proprietary SDKs and the local game data path out.
+
+~~~powershell
+cmake -S Projects -B Build -G "Visual Studio 17 2022" -A x64 -DBUILD_OGDA=OFF -DENABLE_STEAMWORKS=OFF -DENABLE_GAMENETWORKINGSOCKETS=ON -DAUX_DATA:PATH= -DOPEN_CONSOLE=OFF -DDEPLOY=ON
+cmake --build Build --config Release --target Overgrowth --parallel 3
+$tests = Start-Process .\Build\Release\OvergrowthOnline.exe -ArgumentList "--run-unit-tests","--no-dialogues" -PassThru -Wait -NoNewWindow
+if ($tests.ExitCode) { throw "Engine tests failed" }
+~~~
+
+Transfer only the executable to the matching clean checkout on Linux. Use the
+POSIX x64 MinGW-w64 toolchain with CMake, Ninja, Python 3, git, curl and zip.
+The runtime script builds the shader and codec DLLs from pinned sources and
+collects dependency notices. The packager checks the Git revision and x64
+imports and includes only reviewed files.
+
+~~~sh
+bash Tools/package/windows_runtime.sh /tmp/overdone-x64-runtime
+name="Overdone-$(cat VERSION)-windows-x86_64"
+python3 -B Tools/package/windows.py /tmp/OvergrowthOnline.exe /tmp/overdone-x64-runtime "dist/$name"
+(cd dist && zip -qr "$name.zip" "$name")
+~~~
+
+Extract the ZIP in a new folder and test automatic Steam discovery, an explicit
+game path, level loading and multiplayer. Ship the [Windows instructions](Tools/package/PLAY-WINDOWS.md)
+in the ZIP. Keep the build separate from the Steam launcher replacement.
 
 ### Linux x86-64 packages
 
