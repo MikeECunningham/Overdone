@@ -132,16 +132,23 @@ cmake -S Projects -B Build -DCMAKE_BUILD_TYPE=Release -DBUILD_OGDA=OFF \
 cmake --build Build --target Overgrowth --parallel 6
 name="Overdone-$(cat VERSION)-linux-x86_64"
 python3 -B Tools/package/linux.py Build "dist/$name"
+"dist/$name/overdone" --run-unit-tests --no-dialogues
 cd dist
-tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$name.tar.gz" "$name"
+tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 \
+    --numeric-owner --format=gnu --mode='u+rw,go+r,go-w,a+X' -cf - "$name" | gzip -n -8 > "$name.tar.gz"
 sha256sum "$name.tar.gz" > SHA256SUMS
 ```
 
 The packager checks the revision and SDK flags, strips a copy of the executable
 and copies only reviewed game files, notices, glslang, protobuf and SDL2_net.
-Keep the original build for debugging. In a fresh extraction check `ldd`, run
-`./overdone --run-unit-tests --no-dialogues` and follow the [play guide](Tools/package/PLAY.md)
-to test the launcher with an installed game. Recheck the published archive after uploading.
+Keep the original build for debugging. Run the developer tests in the build
+environment. Two FreeType tests read `Libraries/imgui-1.85/misc/fonts/Roboto-Medium.ttf`
+at the compiled source path. Players do not need that test font.
+
+Download the published files, run `sha256sum --check SHA256SUMS` and extract
+into a fresh directory. Check `ldd OvergrowthOnline.bin.x86_64` there and use
+the [play guide](Tools/package/PLAY.md) to test the launcher against an installed
+game. Confirm both OpenGL and Vulkan can load a level.
 
 ### Existing automation needs adaptation
 
