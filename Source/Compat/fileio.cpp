@@ -38,19 +38,23 @@ using std::string;
 using std::wstring;
 
 #ifdef _WIN32
+// With a -1 input length Win32 includes the terminating NUL in the count.
+// Keep it out of the string length so appending a path component works.
 wstring UTF16fromUTF8(const string& path_utf8) {
     int size = MultiByteToWideChar(CP_UTF8, 0, path_utf8.c_str(), -1, NULL, 0);
-    wstring path_utf16;
-    path_utf16.resize(size);
-    MultiByteToWideChar(CP_UTF8, 0, path_utf8.c_str(), -1, &path_utf16[0], size);
+    if (size <= 0) return {};
+    wstring path_utf16(size, L'\0');
+    if (MultiByteToWideChar(CP_UTF8, 0, path_utf8.c_str(), -1, &path_utf16[0], size) != size) return {};
+    path_utf16.pop_back();
     return path_utf16;
 }
 
 string UTF8fromUTF16(const wstring& path_utf16) {
     int size = WideCharToMultiByte(CP_UTF8, 0, path_utf16.c_str(), -1, NULL, 0, NULL, NULL);
-    string output;
-    output.resize(size);
-    WideCharToMultiByte(CP_UTF8, 0, path_utf16.c_str(), -1, &output[0], size, NULL, NULL);
+    if (size <= 0) return {};
+    string output(size, '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, path_utf16.c_str(), -1, &output[0], size, NULL, NULL) != size) return {};
+    output.pop_back();
     return output;
 }
 #endif

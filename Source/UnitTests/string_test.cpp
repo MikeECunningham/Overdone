@@ -23,6 +23,9 @@
 
 #include <Utility/strings.h>
 #include <Utility/serialize.h>
+#ifdef _WIN32
+#include <Compat/fileio.h>
+#endif
 
 #include <tut/tut.hpp>
 
@@ -83,4 +86,15 @@ void strings::test<2>() {
     ensure("hex code radom", hexflip(0xFEDCBA98) == 0xFEDCBA98);
     ensure("hex code radom", hexflip(0xDEADBEEF) == 0xDEADBEEF);
 }
+#ifdef _WIN32
+template <>
+template <>
+void strings::test<3>() {
+    const std::wstring root = L"D:/Jeux d'\u00e9t\u00e9";
+    const std::string game = UTF8fromUTF16(root) + "/steamapps/common/Overgrowth";
+    const auto path = UTF16fromUTF8(game) + L"/Data";
+    ensure("a converted Steam root can be extended", path == root + L"/steamapps/common/Overgrowth/Data");
+    ensure("empty paths stay empty", UTF16fromUTF8("").empty() && UTF8fromUTF16(L"").empty());
+}
+#endif
 }  // namespace tut
