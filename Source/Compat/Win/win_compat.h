@@ -58,3 +58,4 @@ static const char* win_compat_err_str[] = {
     "Short path version of write dir could not fit in buffer"};
 
 void SetWorkingDir(const char* path);
+std::string FindInstalledOvergrowth();

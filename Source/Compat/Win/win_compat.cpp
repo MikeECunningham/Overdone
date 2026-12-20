@@ -50,6 +50,8 @@
 #include <conio.h>
 
 #include <cassert>
+#include <algorithm>
+#include <fstream>
 #include <iostream>
 #include <cstdio>
 #include <cstdlib>
@@ -123,8 +125,77 @@ string GetAbsPath(const char *full_rel_path) {
     return UTF8fromUTF16(wstring(w_full_path));
 }
 
-// Get the Windows write directory
-// ("$VOL:/$USERNAME/Documents/Wolfire/Overgrowth")
+// Standalone builds read only the original content from Steam. No Steam
+// client or particular drive letter is required. Prefer an explicit path
+// and only consider local, absolute paths from libraryfolders.vdf.
+static string InstalledGame(string root) {
+    std::replace(root.begin(), root.end(), '\\', '/');
+    if (root.size() < 3 || root[1] != ':' || root[2] != '/' || root.size() >= kPathSize - 32) {
+        return "";
+    }
+    return UTF8Access(root + "/Data/Characters/turner.xml", F_OK) == 0 ? root : "";
+}
+
+static string SteamLibrary(const string& library) {
+    return InstalledGame(library + "/steamapps/common/Overgrowth");
+}
+
+std::string FindInstalledOvergrowth() {
+    if (const wchar_t* override_path = _wgetenv(L"OVERGROWTH_GAME_DATA")) {
+        const string game = InstalledGame(UTF8fromUTF16(override_path));
+        if (!game.empty()) {
+            return game;
+        }
+    }
+    vector<wstring> roots;
+    wchar_t path[kPathSize] = {};
+    DWORD bytes = sizeof(path);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath",
+                     RRF_RT_REG_SZ, NULL, path, &bytes) == ERROR_SUCCESS) {
+        roots.emplace_back(path);
+    }
+    for (const wchar_t* var : {L"ProgramFiles(x86)", L"ProgramFiles"}) {
+        if (const wchar_t* dir = _wgetenv(var)) {
+            roots.push_back(wstring(dir) + L"/Steam");
+        }
+    }
+    for (const wstring& root : roots) {
+        string game = SteamLibrary(UTF8fromUTF16(root));
+        if (!game.empty()) {
+            return game;
+        }
+        std::ifstream vdf((root + L"/steamapps/libraryfolders.vdf").c_str());
+        string line;
+        while (std::getline(vdf, line)) {
+            const size_t key = line.find("\"path\"");
+            if (key == string::npos) {
+                continue;
+            }
+            const size_t start = line.find('"', key + 6);
+            if (start == string::npos) {
+                continue;
+            }
+            const size_t end = line.find('"', start + 1);
+            if (end == string::npos || end - start > kPathSize) {
+                continue;
+            }
+            string library = line.substr(start + 1, end - start - 1);
+            for (size_t pos = 0; (pos = library.find("\\\\", pos)) != string::npos; ++pos) {
+                library.replace(pos, 2, "/");
+            }
+            if (!utf8::is_valid(library.begin(), library.end())) {
+                continue;
+            }
+            game = SteamLibrary(library);
+            if (!game.empty()) {
+                return game;
+            }
+        }
+    }
+    return "";
+}
+
+// Use an independent profile. The stock game owns Wolfire/Overgrowth.
 int initWriteDir(char *writedir, int kPathBufferSize) {
     // Read documents path into UTF16 char buffer
     wchar_t writedir_utf16_buf[MAX_PATH];
@@ -177,13 +248,14 @@ int initWriteDir(char *writedir, int kPathBufferSize) {
     }
     // Append slash to the end if there isn't one already
     if (writedir[len - 1] != '/') {
-        if (len == kPathBufferSize) {
+        if (len + 1 >= kPathBufferSize) {
             return 3;
         }
         strcat(writedir, "/");
+        ++len;
     }
     // Add program identifier
-    const char *to_append = "Wolfire/Overgrowth/";
+    const char *to_append = "Wolfire/OvergrowthOnline/";
     if (len + (int)strlen(to_append) >= kPathBufferSize) {
         return 3;
     }

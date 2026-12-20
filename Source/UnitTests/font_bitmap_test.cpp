@@ -1,5 +1,6 @@
 #include <Graphics/font_bitmap.h>
 #include <tut/tut.hpp>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -9,14 +10,20 @@ typedef test_group<datafontbitmap> tg_fontbitmap;
 tg_fontbitmap test_group_fontbitmap("FontBitmap");
 typedef tg_fontbitmap::object fontbitmap;
 
+static std::string TestFontPath() {
+    std::string source = __FILE__;
+    std::replace(source.begin(), source.end(), '\\', '/');
+    const size_t marker = source.rfind("Source/UnitTests/");
+    const std::string root = marker == std::string::npos ? "" : source.substr(0, marker);
+    return root + "Libraries/imgui-1.85/misc/fonts/Roboto-Medium.ttf";
+}
+
 template <> template <>
 void fontbitmap::test<1>() {
     set_test_name("atlas glyphs ignore a canvas face's fractional rotated transform");
     FT_Library library = nullptr;
     ensure_equals("FreeType initializes", FT_Init_FreeType(&library), 0);
-    const std::string source = __FILE__;
-    const size_t marker = source.find("Source/UnitTests/");
-    const std::string path = source.substr(0, marker) + "Libraries/imgui-1.85/misc/fonts/Roboto-Medium.ttf";
+    const std::string path = TestFontPath();
     FT_Face face = nullptr;
     const FT_Error loaded = FT_New_Face(library, path.c_str(), 0, &face);
     if (loaded) {
@@ -80,9 +87,7 @@ void fontbitmap::test<4>() {
     set_test_name("auto-hinter shaping preserves a face's pixel size and first glyph raster");
     FT_Library library = nullptr;
     ensure_equals("FreeType initializes", FT_Init_FreeType(&library), 0);
-    const std::string source = __FILE__;
-    const size_t marker = source.find("Source/UnitTests/");
-    const std::string path = source.substr(0, marker) + "Libraries/imgui-1.85/misc/fonts/Roboto-Medium.ttf";
+    const std::string path = TestFontPath();
     bool sizes_preserved = true;
     bool bitmaps_stable = true;
     FT_Error error = 0;

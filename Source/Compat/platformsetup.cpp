@@ -101,16 +101,16 @@ void SetUpEnvironment(char* program_path, const char* overloaded_write_dir, cons
         AddPath(ApplicationPathSeparators(cwd).c_str(), kDataPaths);
 #endif
     }
-    char write_path[kPathSize];
-    int err = initWriteDir(write_path, kPathSize);
-    if (err != 0) {
-        FatalError("Error", win_compat_err_str[err]);
-    }
-
     if (strcmp(overloaded_write_dir, "") != 0) {
         AddPath(overloaded_write_dir, kWriteDir);
     } else {
-        AddPath(write_path, kWriteDir);
+        // AddPath sets the global write_path used by the permission check.
+        char default_dir[kPathSize];
+        const int err = initWriteDir(default_dir, kPathSize);
+        if (err != 0) {
+            FatalError("Error", win_compat_err_str[err]);
+        }
+        AddPath(default_dir, kWriteDir);
     }
 
     {  // Add working directory to data paths
@@ -158,6 +158,11 @@ void SetUpEnvironment(char* program_path, const char* overloaded_write_dir, cons
 #endif
 
     // Overgrowth Online: --game-data, the Overgrowth install to read the game from
+#ifdef _WIN32
+    if (g_game_data_dir.empty()) {
+        g_game_data_dir = FindInstalledOvergrowth();
+    }
+#endif
     if (!g_game_data_dir.empty()) {
         string dir = g_game_data_dir;
         if (dir.back() != '/' && dir.back() != '\\') {
