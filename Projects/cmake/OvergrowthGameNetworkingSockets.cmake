@@ -79,6 +79,18 @@ function(overgrowth_configure_gns)
     # keeps the strict C++ standard selected by the parent project.
     set_property(TARGET GameNetworkingSockets_s PROPERTY CXX_EXTENSIONS ON)
 
+    # GNS 1.4.0 selects C++11 and links libprotobuf directly. Newer Protobuf
+    # headers use Abseil, whose symbols also have to reach the final link.
+    # Keep the newer language requirement private to the networking library.
+    if(Protobuf_VERSION VERSION_GREATER_EQUAL 4)
+        target_compile_features(GameNetworkingSockets_s PRIVATE cxx_std_17)
+        target_compile_options(GameNetworkingSockets_s PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/cmake/gns_protobuf.h>")
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(GNS_PROTOBUF REQUIRED IMPORTED_TARGET protobuf)
+        target_link_libraries(GameNetworkingSockets_s PRIVATE PkgConfig::GNS_PROTOBUF)
+    endif()
+
     add_library(overgrowth_gns INTERFACE)
     add_library(Overgrowth::GameNetworkingSockets ALIAS overgrowth_gns)
     target_link_libraries(overgrowth_gns INTERFACE GameNetworkingSockets_s)
