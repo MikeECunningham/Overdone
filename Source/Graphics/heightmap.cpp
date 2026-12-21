@@ -22,6 +22,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "heightmap.h"
+#include "heightmap_samples.h"
 
 #include <Internal/checksum.h>
 #include <Internal/common.h>
@@ -106,9 +107,14 @@ bool HeightmapImage::LoadData(const std::string& rel_path, HMScale scaled) {
             depth_ = img_height;
         }
 
-        int heightDataSize = width_ * depth_;
+        const size_t heightDataSize = static_cast<size_t>(width_) * depth_;
 
         if (0 < heightDataSize) {
+            if (!HeightmapSamples::CompactGray(data, static_cast<size_t>(img_width) * img_height, num_comp)) {
+                stbi_image_free(data);
+                FatalError("Error", "Heightmap needs grayscale samples: %s", rel_path.c_str());
+                return false;
+            }
             // ...allocate enough space for the height data...
             height_data_.resize(heightDataSize, 0);
             // m_flowData.resize(heightDataSize,vecf(2,0));
@@ -117,16 +123,12 @@ bool HeightmapImage::LoadData(const std::string& rel_path, HMScale scaled) {
             float x_scale = img_width / (float)width_;
             float z_scale = img_height / (float)depth_;
 
-            if (num_comp == 1) {                    // monochrome texture
-                for (int z = 0; z < depth_; z++) {  // flipped
-                    stbi_us* bits = &data[((int)(z * z_scale)) * img_height];
-                    for (int x = 0; x < width_; x++) {
-                        // Convert unsigned shorts to floats
-                        height_data_[x + (((depth_ - 1) - z) * width_)] = (float)(bits[(int)(x * x_scale)]) / scale_factor;
-                    }
+            for (int z = 0; z < depth_; z++) {
+                const stbi_us* bits = data + static_cast<size_t>(z * z_scale) * img_width;
+                const size_t row = static_cast<size_t>(depth_ - 1 - z) * width_;
+                for (int x = 0; x < width_; x++) {
+                    height_data_[row + x] = bits[static_cast<int>(x * x_scale)] / scale_factor;
                 }
-            } else {
-                FatalError("Error", "Heightmaps must be 16-bit grayscale PNGs.");
             }
             stbi_image_free(data);
             char path[kPathSize];
@@ -134,6 +136,7 @@ bool HeightmapImage::LoadData(const std::string& rel_path, HMScale scaled) {
             WriteCacheFile(path);
             return true;
         }
+        stbi_image_free(data);
     }
     return false;
 }

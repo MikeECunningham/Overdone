@@ -5729,7 +5729,7 @@ void Engine::PreloadAssets(const Path& level_path) {
     }
 }
 
-void Engine::LoadLevelData(const Path& level_path) {
+bool Engine::LoadLevelData(const Path& level_path) {
     LOGI << "Load Level: \"" << level_path << "\"" << std::endl;
 #if THREADED
     PROFILER_NAME_THREAD(g_profiler_ctx, "Level loading thread");
@@ -5759,7 +5759,7 @@ void Engine::LoadLevelData(const Path& level_path) {
         loading_in_progress_ = false;
         waiting_for_input_ = false;
         loading_mutex_.unlock();
-        return;
+        return false;
     }
 
     AddLoadingText("Preloading assets...");
@@ -5785,6 +5785,7 @@ void Engine::LoadLevelData(const Path& level_path) {
     scenegraph_->map_editor->QueueSaveHistoryState();
 
     loading_mutex_.unlock();
+    return true;
 }
 
 void Engine::ClearLoadedLevel() {
@@ -5941,13 +5942,14 @@ void Engine::LoadLevel(Path queued_level) {
 
             interrupt_loading = false;
 
+            bool ready = false;
 #if THREADED
             loading_in_progress_ = true;
-            std::thread load_thread(std::bind(&Engine::LoadLevelData, this, level_path));
-            bool keep_looping = loading_in_progress_;
+            std::thread load_thread([this, level_path, &ready]() { ready = LoadLevelData(level_path); });
+            bool keep_looping = true;
             last_loading_input_time = SDL_TS_GetTicks();
             while (keep_looping) {
-                LoadScreenLoop(loading_in_progress_);
+                LoadScreenLoop(true);
                 DisplayLastQueuedError();
                 loading_mutex_.lock();
                 keep_looping = loading_in_progress_;
@@ -5955,11 +5957,11 @@ void Engine::LoadLevel(Path queued_level) {
             }
             load_thread.join();
 #else
-            LoadLevelData(level_path);
+            ready = LoadLevelData(level_path);
 #endif
             Graphics::Instance()->setSimpleShadows(config["simple_shadows"].toNumber<bool>());
 
-            if (interrupt_loading) {
+            if (interrupt_loading || !ready) {
                 ClearLoadedLevel();
                 return;
             }

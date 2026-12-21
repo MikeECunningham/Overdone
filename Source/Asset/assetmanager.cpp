@@ -353,6 +353,28 @@ void AssetManager::Update() {
     for (unsigned i = 0; i < loading_instances.Count(); i++) {
         LoadingInstance& loading_instance = loading_instances[i];
         if (loading_instance.in_queue == false) {
+            const auto finish = [&](AssetLoadingState state) {
+                // A callback may request another asset and grow the list.
+                // Finish all access to this entry before calling it.
+                const auto request = loading_instance;
+                loading_instance.in_queue = true;
+                loading_instance.loader = NULL;
+                loading_instance.asset_ref = NULL;
+                remove_loading_instance_indexes.push_back(i);
+                if (state == ASSET_LOADING_LOADED) {
+                    request.caller->AssetLoadedCallback(request.load_id, request.asset_ref);
+                } else {
+                    request.caller->AssetFailedLoadCallback(request.load_id, request.asset_ref);
+                }
+                delete request.loader;
+                delete request.asset_ref;
+            };
+            // Additional requests for the same asset share the first loader.
+            if (!loading_instance.loader) {
+                const auto state = asset_list[GetAsset(loading_instance.asset_id)].load_state;
+                if (state != ASSET_LOADING_LOADING) finish(state);
+                continue;
+            }
             if (loading_instance.load_step_result != kLoadOk) {
                 int ret = DisplayFormatError(_ok_cancel_retry,
                                              true,
@@ -396,18 +418,9 @@ void AssetManager::Update() {
                 loading_instance.next_step_id++;
             } else if ((int)loading_instance.next_step_id >= loading_instance.loader->GetAssetLoadStepCount()) {
                 uint32_t asset_index = GetAsset(loading_instance.asset_id);
-                asset_list[asset_index].load_state = ASSET_LOADING_LOADED;
+                asset_list[asset_index].load_state = loading_instance.load_step_result == kLoadOk ? ASSET_LOADING_LOADED : ASSET_LOADING_FAILED;
 
-                if (loading_instance.load_step_result == kLoadOk) {
-                    loading_instance.caller->AssetLoadedCallback(loading_instance.load_id, loading_instance.asset_ref);
-                } else {
-                    loading_instance.caller->AssetFailedLoadCallback(loading_instance.load_id, loading_instance.asset_ref);
-                }
-
-                delete loading_instance.asset_ref;
-                loading_instance.asset_ref = NULL;
-
-                remove_loading_instance_indexes.push_back(i);
+                finish(asset_list[asset_index].load_state);
             }
         }
     }

@@ -44,6 +44,23 @@
 ObjectFile::ObjectFile(AssetManager* owner, uint32_t asset_id) : AssetInfo(owner, asset_id), sub_error(0) {
 }
 
+// A legacy layered material still has its own color and normal maps. Resolve
+// the optional detail set before uploading any array slices, so a missing
+// Workshop texture cannot leave half a material in the scene.
+static bool HasDetailImages(TiXmlElement* layer, const std::string& object) {
+    for (int i = 0; layer && i < 4; ++i, layer = layer->NextSiblingElement("DetailMap")) {
+        for (const char* attribute : {"colorpath", "normalpath"}) {
+            const char* path = layer->Attribute(attribute);
+            char resolved[kPathSize];
+            if (!path || !*path || FindImagePath(path, resolved, kPathSize, kDataPaths | kModPaths | kWriteDir | kModWriteDirs, false) == -1) {
+                LOGW << "Missing detail texture " << (path ? path : attribute) << " in " << object << ". Using base maps." << std::endl;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
     sub_error = 0;
     TiXmlDocument doc;
@@ -99,7 +116,16 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
     }
 
     TiXmlElement* detail_map_element = hDoc.FirstChildElement("Object").FirstChildElement("DetailMaps").FirstChildElement("DetailMap").Element();
-    while (detail_map_element) {
+    if ((shader_name == "detailmap4" || shader_name == "detailmap4tangent") && !HasDetailImages(detail_map_element, rel_path)) {
+        shader_name = "envobject #TANGENT";
+        detail_map_element = nullptr;
+    }
+    // The material has one layer per component of a vec4 weight.
+    while (detail_map_element && m_detail_map_scale.size() < 4) {
+        if (!detail_map_element->Attribute("colorpath") || !detail_map_element->Attribute("normalpath")) {
+            sub_error = 5;
+            return kLoadErrorMissingSubFile;
+        }
         m_detail_color_maps.push_back(detail_map_element->Attribute("colorpath"));
         m_detail_normal_maps.push_back(detail_map_element->Attribute("normalpath"));
         const char* material = detail_map_element->Attribute("materialpath");
@@ -110,7 +136,7 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
         } else {
             m_detail_materials.push_back("Data/Materials/default.xml");
         }
-        detail_map_element = detail_map_element->NextSiblingElement();
+        detail_map_element = detail_map_element->NextSiblingElement("DetailMap");
     }
 
     TiXmlElement* detail_object_element = hDoc.FirstChildElement("Object").FirstChildElement("DetailObjects").FirstChildElement("DetailObject").Element();
@@ -234,6 +260,8 @@ const char* ObjectFile::GetLoadErrorString() {
             return "Normal map not found. Aborting object load.";
         case 4:
             return "Shader name not found. Aborting object load.";
+        case 5:
+            return "Detail map missing a color or normal image.";
         default:
             return "Undefined error";
     }

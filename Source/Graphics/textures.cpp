@@ -32,6 +32,7 @@
 
 #include <Graphics/reversez.h>
 #include <Graphics/textures.h>
+#include <Graphics/texture_extent.h>
 #include <Graphics/vboringcontainer.h>
 #include <Graphics/shaders.h>
 #include <Graphics/graphics.h>
@@ -1164,8 +1165,10 @@ void Textures::TextureToVRAM(unsigned int which) {
     }
 
     if (!tex.no_reduce) {
-        tex.width /= Graphics::Instance()->config_.texture_reduction_factor();
-        tex.height /= Graphics::Instance()->config_.texture_reduction_factor();
+        const int drop = Graphics::Instance()->config_.texture_reduce();
+        const unsigned int levels = tex_compressed ? num_mips : FullMipCount(tex.width, tex.height);
+        tex.width = ReducedTextureExtent(tex.width, drop, levels);
+        tex.height = ReducedTextureExtent(tex.height, drop, levels);
     }
 
     // Overgrowth Online (GL 4.6 stage 2.1): DSA with immutable storage. Nothing
@@ -1391,37 +1394,30 @@ void Textures::TextureToVRAM(unsigned int which) {
                 for (unsigned int slice = 0; slice < tex.num_slices; slice++) {
                     TextureData* tex_data = tex.sub_textures[slice].texture_data;
 
-                    int width = tex_data->GetWidth();
-                    int height = tex_data->GetHeight();
-
                     LOG_ASSERT(tex_data->IsCompressed());
                     LOG_ASSERT(num_mips <= tex_data->GetMipLevels());
 
                     // in case the slice is larger than others find the starting level
                     unsigned int start_mip;
                     for (start_mip = 0; start_mip < tex_data->GetMipLevels(); start_mip++) {
-                        if (width == tex.width && height == tex.height) {
+                        if (int(tex_data->GetMipWidth(start_mip)) == tex.width && int(tex_data->GetMipHeight(start_mip)) == tex.height) {
                             break;
                         }
-                        width = std::max(1, (width + 1) / 2);
-                        height = std::max(1, (height + 1) / 2);
                     }
 
                     for (unsigned int i = start_mip; i < tex_data->GetMipLevels() && (int)(i - start_mip) < levels; i++) {
-                        GLVK(CompressedTextureSubImage3D)(id,
-                                                          i - start_mip,
-                                                          0,
-                                                          0,
-                                                          slice,
-                                                          width,
-                                                          height,
-                                                          1,
-                                                          internal_format,
-                                                          tex_data->GetMipDataSize(0, i),
-                                                          tex_data->GetMipData(0, i));
-
-                        width = std::max(1, (width + 1) / 2);
-                        height = std::max(1, (height + 1) / 2);
+                        GLVK(CompressedTextureSubImage3D)
+                        (id,
+                         i - start_mip,
+                         0,
+                         0,
+                         slice,
+                         tex_data->GetMipWidth(i),
+                         tex_data->GetMipHeight(i),
+                         1,
+                         internal_format,
+                         tex_data->GetMipDataSize(0, i),
+                         tex_data->GetMipData(0, i));
                     }
                 }
             }

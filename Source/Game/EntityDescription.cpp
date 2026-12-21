@@ -129,6 +129,16 @@ void EntityDescription::AddPalette(EntityDescriptionFieldType type, const OGPale
     WritePaletteToRAM(val, fields.back().data);
 }
 
+// A level can refer to a Workshop dependency that is absent or disabled.
+// Keep its own path in the report, but only traverse successfully loaded assets.
+template <typename T>
+static void CollectAssetPaths(const std::string& path, PathSet& paths) {
+    auto asset = Engine::Instance()->GetAssetManager()->LoadSync<T>(path);
+    if (asset.valid()) {
+        asset->ReturnPaths(paths);
+    }
+}
+
 void EntityDescription::ReturnPaths(PathSet& path_set) {
     std::string str;
     EntityType type = _no_type;
@@ -151,28 +161,22 @@ void EntityDescription::ReturnPaths(PathSet& path_set) {
 
     switch (type) {
         case _env_object:
-            // ObjectFiles::Instance()->ReturnRef(str)->ReturnPaths(path_set);
-            Engine::Instance()->GetAssetManager()->LoadSync<ObjectFile>(str)->ReturnPaths(path_set);
+            CollectAssetPaths<ObjectFile>(str, path_set);
             break;
         case _decal_object:
-            // DecalFiles::Instance()->ReturnRef(str)->ReturnPaths(path_set);
-            Engine::Instance()->GetAssetManager()->LoadSync<DecalFile>(str)->ReturnPaths(path_set);
+            CollectAssetPaths<DecalFile>(str, path_set);
             break;
         case _hotspot_object:
-            // HotspotFiles::Instance()->ReturnRef(str)->ReturnPaths(path_set);
-            Engine::Instance()->GetAssetManager()->LoadSync<HotspotFile>(str)->ReturnPaths(path_set);
+            CollectAssetPaths<HotspotFile>(str, path_set);
             break;
         case _ambient_sound_object:
-            // AmbientSounds::Instance()->ReturnRef(str)->ReturnPaths(path_set);
-            Engine::Instance()->GetAssetManager()->LoadSync<AmbientSound>(str)->ReturnPaths(path_set);
+            CollectAssetPaths<AmbientSound>(str, path_set);
             break;
         case _movement_object:
-            // ActorFiles::Instance()->ReturnRef(str)->ReturnPaths(path_set);
-            Engine::Instance()->GetAssetManager()->LoadSync<ActorFile>(str)->ReturnPaths(path_set);
+            CollectAssetPaths<ActorFile>(str, path_set);
             break;
         case _item_object:
-            // Items::Instance()->ReturnRef(str)->ReturnPaths(path_set);
-            Engine::Instance()->GetAssetManager()->LoadSync<Item>(str)->ReturnPaths(path_set);
+            CollectAssetPaths<Item>(str, path_set);
             break;
         case _group: {
             for (auto& child : children) {

@@ -60,6 +60,11 @@ PlaceholderObject::PlaceholderObject() : special_type_(kSpawn),
 
 void PlaceholderObject::DisposePreviewObjects() {
     for (auto& preview_object : preview_objects_) {
+        // Initialized previews own scene resources, but are not members
+        // of the scene graph's normal disposal list.
+        if (preview_object->scenegraph_) {
+            preview_object->Dispose();
+        }
         delete preview_object;
     }
     preview_objects_.clear();

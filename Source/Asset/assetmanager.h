@@ -50,7 +50,8 @@
 enum AssetLoadingState {
     ASSET_LOADING_UNLOADED,
     ASSET_LOADING_LOADING,
-    ASSET_LOADING_LOADED
+    ASSET_LOADING_LOADED,
+    ASSET_LOADING_FAILED
 };
 
 struct AssetInstanceCounter {
@@ -197,6 +198,11 @@ class AssetManager {
         int64_t new_modified;
         for (size_t i = 0; i < asset_list_count; i++) {
             if (asset_list[i].type == TAsset::GetType()) {
+                if (asset_list[i].load_state == ASSET_LOADING_FAILED) {
+                    // Retry on next demand after a mod or file reload.
+                    asset_list[i].load_state = ASSET_LOADING_UNLOADED;
+                    continue;
+                }
                 TAsset* asset = static_cast<TAsset*>(asset_list[i].asset);
                 Path file_path = FindFilePath(asset->path_, kDataPaths | kModPaths | kAbsPath, false);
                 new_modified = GetDateModifiedInt64(file_path.GetFullPath());
@@ -246,7 +252,7 @@ class AssetManager {
             loading_instances[load_index].asset_ref = new AssetRef<TAsset>(asset_list[asset_index].asset);
             loading_instances[load_index].load_step_result = kLoadOk;
 
-        } else if (asset_list[asset_index].load_state == ASSET_LOADING_UNLOADED) {
+        } else if (asset_list[asset_index].load_state == ASSET_LOADING_UNLOADED || asset_list[asset_index].load_state == ASSET_LOADING_FAILED) {
             asset_list[asset_index].load_state = ASSET_LOADING_LOADING;
             loading_instances[load_index].in_queue = false;
             loading_instances[load_index].next_step_id = 0;
@@ -291,7 +297,7 @@ class AssetManager {
             LOGI << "Trying to synchronously load an asset being asynchronously loaded"
                     ", will wait until it's finished."
                  << std::endl;
-            while (asset_list[internal_id].load_state != ASSET_LOADING_LOADED) {
+            while (asset_list[internal_id].load_state == ASSET_LOADING_LOADING) {
                 Update();
             }
 
@@ -303,6 +309,11 @@ class AssetManager {
             }
         }
 
+        // A level can reference a missing dependency many times. Continuing
+        // past the first error must never expose a half-initialized object.
+        if (asset_list[internal_id].load_state == ASSET_LOADING_FAILED) {
+            return AssetRef<TAsset>();
+        }
         if (!failed_load && asset_list[internal_id].load_state == ASSET_LOADING_UNLOADED) {
             asset_list[internal_id].load_state = ASSET_LOADING_LOADING;
 #ifdef MEASURE_LOADS
@@ -343,9 +354,7 @@ class AssetManager {
 
                         );
 
-                        if (ret == _continue) {
-                            failed_load = true;
-                        }
+                        failed_load = ret != _retry;
                         break;
                     }
                 }
@@ -356,7 +365,7 @@ class AssetManager {
             asset_load_times.push_back(AssetLoadTime(getCPUTSC() - start_load, SDL_TS_GetTicks() - start_load_ms, TAsset::GetTypeName(), TAsset::GetType()));
 #endif
             asset_list[internal_id].modified = GetDateModifiedInt64(str.c_str());
-            asset_list[internal_id].load_state = ASSET_LOADING_LOADED;
+            asset_list[internal_id].load_state = failed_load ? ASSET_LOADING_FAILED : ASSET_LOADING_LOADED;
         } else if (asset_list[internal_id].load_state == ASSET_LOADING_LOADED) {
         } else {
             LOGE << "Unknown load state for asset" << std::endl;

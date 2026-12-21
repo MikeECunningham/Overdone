@@ -218,8 +218,8 @@ int SkeletonAsset::Load(const std::string &rel_path, uint32_t load_flags) {
             int num_read_verts;
             int precollapse_num_vertices = model.precollapse_num_vertices;
             if (version >= 11) {
-                fread(&num_read_verts, sizeof(int), 1, file);
-                if (num_read_verts != precollapse_num_vertices) {
+                if (fread(&num_read_verts, sizeof(int), 1, file) != 1 || num_read_verts != precollapse_num_vertices) {
+                    fclose(file);
                     sub_error = 4;
                     return kLoadErrorCorruptFile;
                 }
@@ -230,17 +230,26 @@ int SkeletonAsset::Load(const std::string &rel_path, uint32_t load_flags) {
 
             std::vector<vec4> temp_bone_weights(precollapse_num_vertices);
             std::vector<vec4> temp_bone_ids(precollapse_num_vertices);
-            fread(&temp_bone_weights[0], sizeof(vec4), temp_bone_weights.size(), file);
-            fread(&temp_bone_ids[0], sizeof(vec4), temp_bone_ids.size(), file);
-            std::vector<vec4> temp_bone_weights2(model.precollapse_vert_reorder.size());
-            std::vector<vec4> temp_bone_ids2(model.precollapse_vert_reorder.size());
-            for (int i = 0; i < model_num_vertices; ++i) {
-                temp_bone_weights2[i] = temp_bone_weights[model.precollapse_vert_reorder[i]];
-                temp_bone_ids2[i] = temp_bone_ids[model.precollapse_vert_reorder[i]];
+            if (fread(temp_bone_weights.data(), sizeof(vec4), temp_bone_weights.size(), file) != temp_bone_weights.size() ||
+                fread(temp_bone_ids.data(), sizeof(vec4), temp_bone_ids.size(), file) != temp_bone_ids.size() ||
+                model.optimize_vert_reorder.size() < static_cast<size_t>(model_num_vertices)) {
+                fclose(file);
+                sub_error = 4;
+                return kLoadErrorCorruptFile;
             }
+            // Optimization removes unused vertices. Each surviving index
+            // refers into the earlier, potentially larger collapse table.
             for (int i = 0; i < model_num_vertices; ++i) {
-                data.model_bone_weights[i] = temp_bone_weights2[model.optimize_vert_reorder[i]];
-                data.model_bone_ids[i] = temp_bone_ids2[model.optimize_vert_reorder[i]];
+                const size_t collapsed = model.optimize_vert_reorder[i];
+                if (collapsed >= model.precollapse_vert_reorder.size() ||
+                    static_cast<size_t>(model.precollapse_vert_reorder[collapsed]) >= temp_bone_weights.size()) {
+                    fclose(file);
+                    sub_error = 4;
+                    return kLoadErrorCorruptFile;
+                }
+                const size_t source = model.precollapse_vert_reorder[collapsed];
+                data.model_bone_weights[i] = temp_bone_weights[source];
+                data.model_bone_ids[i] = temp_bone_ids[source];
             }
             for (int i = 0; i < model_num_vertices; ++i) {
                 const vec4 &w = data.model_bone_weights[i];

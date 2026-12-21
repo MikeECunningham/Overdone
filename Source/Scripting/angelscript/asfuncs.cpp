@@ -3273,8 +3273,20 @@ Hotspot* ASReadHotspot(int which) {
 
 MovementObject* ASReadCharacterID(int which) {
     if (which == -1) {
-        std::string callstack = active_context_stack.top()->GetCallstack();
-        LOGW << "Called ReadCharacter ID with parameter -1 from\n " << callstack.c_str() << std::endl;
+        // A script can receive thousands of added_object messages while
+        // preloading, before it knows the local player. Keep each distinct
+        // diagnostic and sample repetitions of the same call chain.
+        static thread_local std::string last_stack;
+        static thread_local unsigned count = 0;
+        const std::string callstack = active_context_stack.top()->GetCallstack();
+        if (last_stack != callstack) {
+            last_stack = callstack;
+            count = 0;
+        }
+        ++count;
+        if (count == 1 || count % 1024 == 0) {
+            LOGW << "ReadCharacterID(-1) returned null (occurrence " << count << ")\n " << callstack << std::endl;
+        }
         return NULL;
     }
     Object* obj = the_scenegraph->GetObjectFromID(which);

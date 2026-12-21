@@ -23,6 +23,7 @@
 #include "scenegraph.h"
 
 #include <Graphics/decaltextures.h>
+#include <Graphics/cluster_lookup.h>
 #include <Graphics/decal_cluster_bounds.h>
 #include <Graphics/flares.h>
 #include <Graphics/graphics.h>
@@ -62,6 +63,7 @@
 #include <Internal/common.h>
 #include <Internal/profiler.h>
 #include <Internal/config.h>
+#include <Internal/level_object_ids.h>
 #include <Threading/job_system.h>
 #include <Internal/timer.h>
 
@@ -261,33 +263,15 @@ static Object* GetIdToObjectMapValue(std::vector<Object*>& object_from_id_map_, 
 }
 
 void SceneGraph::AssignID(Object* obj) {
-    int temp_id = obj->GetID();
-    bool say_new_id = false;
-
-    // The id 0 is reserved for the terrain.
-    if (temp_id == 0 && obj->GetType() != _terrain_type) {
-        temp_id = -1;
-    }
-
-    if (temp_id != -1) {
-        Object* obj_with_id = GetObjectFromID(temp_id);
-        if (temp_id < 0 || (obj_with_id != obj && obj_with_id != NULL)) {
-            if (temp_id != -1) {
-                LOGI << "Object has a taken id: " << *obj << " giving it a new id" << std::endl;
-                LOGI << "It collided with: " << *obj_with_id << std::endl;
-                say_new_id = true;
-            }
-            temp_id = -1;
-        }
-    }
-
-    int id;
-    if (temp_id != -1) {
-        id = temp_id;
-    } else {
+    // Standalone prefabs can be spawned without passing through level XML
+    // repair. Give invalid local IDs a fresh slot. Zero belongs to terrain.
+    int id = obj->GetID();
+    const bool valid = LevelObjectIDs::IsDense(id) && (id != 0 || obj->GetType() == _terrain_type);
+    Object* occupied = valid ? GetIdToObjectMapValue(object_from_id_map_, id) : nullptr;
+    if (!valid || (occupied && occupied != obj)) {
         id = GetAndReserveID();
-        if (say_new_id) {
-            LOGI << "Gave object id " << id << std::endl;
+        if (occupied) {
+            LOGI << "Assigning ID " << id << " to " << *obj << " after a collision with " << *occupied << std::endl;
         }
         obj->SetID(id);
     }
@@ -2212,21 +2196,6 @@ bool SceneGraph::AddDynamicDecal(DecalObject* decal) {
     return true;
 }
 
-#define COUNT_BITS 24u
-#define COUNT_MASK ((1u << (32u - COUNT_BITS)) - 1u)
-#define INDEX_MASK ((1u << (COUNT_BITS)) - 1u)
-
-uint32_t SetCount(uint32_t val, uint32_t count) {
-    uint32_t count_shifted = count << COUNT_BITS;
-    LOG_ASSERT(count_shifted >> COUNT_BITS == count);
-    return val | count_shifted;
-}
-
-uint32_t SetIndex(uint32_t val, uint32_t index) {
-    LOG_ASSERT(index == (index & INDEX_MASK));
-    return val | index;
-}
-
 // - z_near + 1.0f = minimum of 1.0, log of that = 0.0f
 // z_mult already contains num_z_clusters
 float ZCLUSTERFUNC(float val, float z_near, float z_mult) {
@@ -2531,18 +2500,7 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
         // TODO: try to reuse buffer contents
         cluster_decals.clear();
         for (int unsigned i = 0; i < numclusters; i++) {
-            unsigned int cluster_num_decals = 0;
-            decal_grid_lookup[i] = SetIndex(0, cluster_decals.size());
-
-            uint32_t index = cluster_list_heads[i];
-            while (index != 0) {
-                const ClusterData& data = cluster_list_contents[index];
-                cluster_decals.push_back(data.item);
-                cluster_num_decals++;
-                index = data.next;
-            }
-
-            decal_grid_lookup[i] = SetCount(decal_grid_lookup[i], cluster_num_decals);
+            decal_grid_lookup[i] = ClusterLookup::Append(cluster_list_heads[i], cluster_list_contents, cluster_decals);
         }
 
         // LOGI << "decal buffer size: " << cluster_decals.size() << std::endl;
@@ -2644,18 +2602,7 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
     // TODO: try to reuse buffer contents
     cluster_lights.clear();
     for (int unsigned j = 0; j < numclusters; j++) {
-        unsigned int cluster_num_lights = 0;
-        light_grid_lookup[j] = SetIndex(0, cluster_lights.size());
-
-        uint32_t index = cluster_list_heads[j];
-        while (index != 0) {
-            const ClusterData& data = cluster_list_contents[index];
-            cluster_lights.push_back(data.item);
-            cluster_num_lights++;
-            index = data.next;
-        }
-
-        light_grid_lookup[j] = SetCount(light_grid_lookup[j], cluster_num_lights);
+        light_grid_lookup[j] = ClusterLookup::Append(cluster_list_heads[j], cluster_list_contents, cluster_lights);
     }
 
     LOG_ASSERT_EQ(sizeof(ShaderDecal), (12 + 4 + 4 + 4) * 4);

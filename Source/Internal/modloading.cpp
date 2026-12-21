@@ -527,7 +527,10 @@ void ModInstance::PurgeActiveSettings() {
 
 std::string ModInstance::Level::AssetPath() const {
     const auto file = path.str();
-    return file.compare(0, 12, "Data/Levels/") == 0 ? file : "Data/Levels/" + file;
+    if (file.compare(0, 12, "Data/Levels/") == 0 || file.compare(0, 12, "Data/Custom/") == 0) {
+        return file;
+    }
+    return "Data/Levels/" + file;
 }
 
 void ModInstance::ParseLevel(ModInstance::Level* level, TiXmlElement* pElemLevel, uint32_t fallback_id) {
@@ -615,6 +618,17 @@ void ModInstance::ParseLevel(ModInstance::Level* level, TiXmlElement* pElemLevel
         //}
 
         level->parameter.type.set("empty");
+    }
+    // Strip stray formatting controls before the extension in old level
+    // lists. Keep ordinary spaces and never rewrite the installed manifest.
+    auto name = level->path.str();
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".xml") == 0) {
+        const size_t end = name.size() - 4;
+        const size_t cut = name.find_last_not_of("\t\r\n", end - 1) + 1;
+        if (cut < end) {
+            name.erase(cut, end - cut);
+            level->path.set(name.c_str());
+        }
     }
 }
 

@@ -23,6 +23,7 @@
 #include <Internal/levelxml.h>
 #include <Internal/comma_separated_list.h>
 #include <Internal/filesystem.h>
+#include <Internal/level_object_ids.h>
 #include <Internal/returnpathutil.h>
 
 #include <Asset/Asset/material.h>
@@ -63,9 +64,6 @@ void HandleDetailMaps(std::vector<DetailMapInfo>& dmiv, const TiXmlElement* fiel
             dmi.materialpath = "Data/Materials/default.xml";
         }
         field = field->NextSiblingElement();
-    }
-    if (dmiv.size() < 4) {
-        FatalError("Error", "Detail textures are not specified");
     }
 }
 
@@ -260,7 +258,7 @@ void ParseLevelXML(const std::string& path, LevelInfo& li) {
     ExtractLevelName(path, li.level_name_);
     li.path_ = path;
 
-    const TiXmlElement* root = doc.RootElement();
+    TiXmlElement* root = doc.RootElement();
 
     // Check if this is the newer level format with the "correct" Level root node
     // If it is, reassign, otherwise iterator on the "bottom" of the document.
@@ -272,6 +270,9 @@ void ParseLevelXML(const std::string& path, LevelInfo& li) {
     if (!root) {
         LOGE << "Level Root is null!" << std::endl;
     }
+
+    const auto repaired = LevelObjectIDs::Repair(root);
+    if (repaired) LOGW << "Reassigned " << repaired << " out-of-range level object IDs in memory" << std::endl;
 
     for (const TiXmlElement* field = root; field; field = field->NextSiblingElement()) {
         const char* val = field->Value();

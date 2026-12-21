@@ -25,6 +25,7 @@
 
 #include <Asset/AssetLoader/fallbackassetloader.h>
 #include <Asset/assetloaderrors.h>
+#include <Images/texture_data.h>
 
 #include <Internal/cachefile.h>
 #include <Internal/common.h>
@@ -45,7 +46,7 @@ namespace {
 const char* suffix = "_image_sample_cache";
 }
 
-ImageSampler::ImageSampler(AssetManager* owner, uint32_t asset_id) : Asset(owner, asset_id) {
+ImageSampler::ImageSampler(AssetManager* owner, uint32_t asset_id) : Asset(owner, asset_id), sub_error(0) {
 }
 
 vec4 ImageSampler::GetInterpolatedColorUV(float x, float y) const {
@@ -88,6 +89,7 @@ ImageSampler::byte4 ImageSampler::GetPixel(int x, int y) const {
 }
 
 int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
+    sub_error = 0;
     std::string load_path;
     ModID cache_modsource;
     bool loaded_cache = false;
@@ -103,8 +105,30 @@ int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
     if (loaded_cache == false) {
         char abs_path[kPathSize];
         ModID modsource;
-        if (FindImagePath(path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths | kWriteDir | kModWriteDirs, true, NULL, false, false, &modsource) == -1) {
-            return kLoadErrorMissingFile;
+        const auto paths = kDataPaths | kModPaths | kWriteDir | kModWriteDirs;
+        if (FindImagePath(path.c_str(), abs_path, kPathSize, paths, false, NULL, false, false, &modsource) == -1) {
+            // Some levels ship only the converted DDS. Read mip zero on the CPU
+            // so footsteps work at every texture quality. Do not cache this as
+            // a copy of the source image, which a mod may supply later.
+            if (FindImagePath(path.c_str(), abs_path, kPathSize, paths, false, NULL, false, true, &modsource) == -1) {
+                return kLoadErrorMissingFile;
+            }
+            TextureData texture;
+            if (!texture.Load(abs_path) || texture.IsCube() || !texture.GetWidth() || !texture.GetHeight() ||
+                uint64_t(texture.GetWidth()) * texture.GetHeight() > 8192u * 8192u) {
+                return kLoadErrorGeneralFileError;
+            }
+            width_ = texture.GetWidth();
+            height_ = texture.GetHeight();
+            pixels_.resize(size_t(width_) * height_);
+            if (!texture.GetUncompressedData(reinterpret_cast<unsigned char*>(pixels_.data()))) {
+                return kLoadErrorGeneralFileError;
+            }
+            for (auto& pixel : pixels_) {
+                std::swap(pixel[0], pixel[2]);  // BGRA to sampler RGBA
+            }
+            modsource_ = modsource;
+            return kLoadOk;
         }
         LOGI << "Loading " << abs_path << std::endl;
         /*
@@ -120,6 +144,7 @@ int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
         // stbi will always ensure that the total output channels will match the specified (4); 'n' will contain the source images' channels
         // So we only need to throw an error if the data doesn't exist, it's format is guaranteed
         if (data == nullptr) {  // || n != 4
+            sub_error = 1;
             return kLoadErrorGeneralFileError;
         }
 
@@ -140,8 +165,10 @@ const char* ImageSampler::GetLoadErrorString() {
     switch (sub_error) {
         case 0:
             return "";
-        default:
-            return stbi_failure_reason();
+        default: {
+            const char* reason = stbi_failure_reason();
+            return reason ? reason : "Invalid or unsupported image";
+        }
     }
 }
 
@@ -169,25 +196,21 @@ bool ImageSampler::ReadCacheFile(const std::string& path, uint16_t checksum) {
     }
     CacheFile::ScopedFileCloser file_closer(file);
     unsigned char version;
-    fread(&version, sizeof(version), 1, file);
-    if (version != kImageSamplerCacheVersion) {
+    if (fread(&version, sizeof(version), 1, file) != 1 || version != kImageSamplerCacheVersion) {
         return false;
     }
     uint16_t file_checksum;
-    fread(&file_checksum, sizeof(file_checksum), 1, file);
-    if (checksum != 0 && checksum != file_checksum) {
+    if (fread(&file_checksum, sizeof(file_checksum), 1, file) != 1 || (checksum != 0 && checksum != file_checksum)) {
         return false;
     }
 
-    fread(&width_, sizeof(width_), 1, file);
-    fread(&height_, sizeof(height_), 1, file);
-    if (width_ <= 0 || height_ <= 0) {
+    if (fread(&width_, sizeof(width_), 1, file) != 1 || fread(&height_, sizeof(height_), 1, file) != 1 ||
+        width_ <= 0 || height_ <= 0 || uint64_t(width_) * height_ > 8192u * 8192u) {
         return false;
     }
 
-    pixels_.resize(width_ * height_);
-    fread(&pixels_[0], sizeof(pixels_[0]) * width_ * height_, 1, file);
-    return true;
+    pixels_.resize(size_t(width_) * height_);
+    return fread(pixels_.data(), sizeof(byte4), pixels_.size(), file) == pixels_.size();
 }
 
 void ImageSampler::WriteCacheFile(const std::string& path) {

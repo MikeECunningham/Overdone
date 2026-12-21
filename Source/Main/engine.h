@@ -168,7 +168,7 @@ class Engine : public ModLoadingCallback {
    private:
     void LoadLevel(Path queued_level);
     void PreloadAssets(const Path& level_path);
-    void LoadLevelData(const Path& level_path);
+    bool LoadLevelData(const Path& level_path);
 
     bool back_to_menu;  // Used after cache generation to queue up the state
     std::vector<Path> cache_generation_paths;

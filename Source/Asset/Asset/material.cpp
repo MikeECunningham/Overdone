@@ -52,10 +52,15 @@ int Material::Load(const std::string& path, uint32_t load_flags) {
     }
 
     TiXmlDocument doc;
-    LoadXMLRetryable(doc, path, "Material");
+    if (!LoadXMLRetryable(doc, path, "Material")) {
+        return kLoadErrorMissingFile;
+    }
     TiXmlHandle h_doc(&doc);
     TiXmlHandle h_root = h_doc.FirstChildElement();
-    TiXmlElement* events = h_root.ToElement()->FirstChild("events")->ToElement();
+    if (!h_root.ToElement()) {
+        return kLoadErrorCouldNotOpenXML;
+    }
+    TiXmlElement* events = h_root.ToElement()->FirstChildElement("events");
     while (events) {
         const char* mod_cstr = events->Attribute("mod");
         std::string mod;

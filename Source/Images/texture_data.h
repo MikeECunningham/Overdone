@@ -70,7 +70,7 @@ class TextureData {
     ColorSpace GetColorSpace() const { return m_colorSpace; }
     unsigned int GetMipDataSize(unsigned int face, unsigned int mip) const;
     const char* GetMipData(unsigned int face, unsigned int mip) const;
-    void GetUncompressedData(unsigned char* data);
+    bool GetUncompressedData(unsigned char* data);
     void SetColorSpace(ColorSpace color_space);
 
     bool Load(const char* abs_path);

@@ -32,6 +32,7 @@
 #include <Internal/locale.h>
 #include <Internal/memwrite.h>
 #include <Internal/levelxml.h>
+#include <Internal/mod_asset.h>
 #include <Internal/config.h>
 
 #include <Objects/terrainobject.h>
@@ -73,10 +74,74 @@
 #include <GUI/widgetframework.h>
 #include <Online/online.h>
 
+#include <algorithm>
 #include <tinyxml.h>
+#include <unordered_set>
 
 extern std::string script_dir_path;
 extern bool g_level_shadows;
+
+static bool MissingMapAsset(const std::string& kind, const std::string& path, bool image = false) {
+    const std::string message = MissingMapAssetMessage(kind, path, image);
+    LOGE << message << std::endl;
+    Engine::Instance()->QueueErrorMessage("Map could not load", message);
+    return false;
+}
+
+// These objects need their definitions during construction. A missing actor
+// or weapon also leaves unresolved connections in other scene objects.
+static bool CheckPlacements(const EntityDescriptionList& descriptions, std::unordered_set<std::string>& checked) {
+    for (const auto& desc : descriptions) {
+        if (!desc.children.empty() && !CheckPlacements(desc.children, checked)) return false;
+        const auto* type = desc.GetField(EDF_ENTITY_TYPE);
+        if (!type) continue;
+        int value;
+        type->ReadInt(&value);
+        if (value != _movement_object && value != _item_object && value != _decal_object) continue;
+        const auto* file = desc.GetField(EDF_FILE_PATH);
+        if (!file) continue;
+        std::string path;
+        file->ReadString(&path);
+        if (!path.empty() && checked.insert(path).second && !FileExists(path, kAnyPath)) {
+            return MissingMapAsset("object definition", path);
+        }
+    }
+    return true;
+}
+
+// Texture arrays require every slice. Check while a failed load can still
+// return to the menu, before constructing the terrain on the loader thread.
+static bool CheckTerrainLayers(const TerrainInfo& terrain) {
+    const auto fail = [](const std::string& message) {
+        LOGE << message << std::endl;
+        Engine::Instance()->QueueErrorMessage("Map could not load", message);
+        return false;
+    };
+    const auto check_image = [&](const std::string& path) {
+        char resolved[kPathSize];
+        if (path.empty() || FindImagePath(path.c_str(), resolved, kPathSize, kDataPaths | kModPaths | kWriteDir | kModWriteDirs, false) == -1) {
+            return MissingMapAsset("terrain texture", path, true);
+        }
+        return true;
+    };
+    if (!check_image(terrain.colormap)) return false;
+    const auto& height = terrain.heightmap;
+    if (height.empty() || !FindFilePath(height, kDataPaths | kModPaths, false).isValid()) {
+        // Some packs ship only the height samples. Full terrain loads both resolutions.
+        if (height.empty() || !FindFilePath(height + "_hmcache_scaled", kAnyPath, false).isValid() ||
+            (!terrain.minimal && !FindFilePath(height + "_hmcache", kAnyPath, false).isValid())) {
+            return MissingMapAsset("heightmap", height);
+        }
+    }
+    if (terrain.minimal) return true;
+    if (terrain.detail_map_info.size() < 4) {
+        return fail("This map needs at least four terrain detail layers.");
+    }
+    for (const auto& layer : terrain.detail_map_info) {
+        if (!check_image(layer.colorpath) || !check_image(layer.normalpath)) return false;
+    }
+    return true;
+}
 
 void LoadTerrain(SceneGraph& s, const TerrainInfo& ti) {
     AddLoadingText("Loading terrain object...");
@@ -270,7 +335,6 @@ static int IDAndType_CompareID(const void* a, const void* b) {
 
 // Finds entity IDs that are used more than once, and replaces repeats with -1 so they will be automatically reassigned
 static void ExtractFlatList(EntityDescriptionList* desc_list, std::vector<IDAndType>& id_used) {
-    uint32_t counter = 1;  // Zero is assigned to the terrain
     // bool print_results = false;
     for (auto& it : *desc_list) {
         id_used.resize(id_used.size() + 1);
@@ -278,7 +342,7 @@ static void ExtractFlatList(EntityDescriptionList* desc_list, std::vector<IDAndT
         id_and_type->desc = &it;
         id_and_type->desc->GetEditableField(EDF_ENTITY_TYPE)->ReadInt((int*)&id_and_type->type);
         id_and_type->desc->GetEditableField(EDF_ID)->ReadInt(&id_and_type->id);
-        id_and_type->counter = counter++;
+        id_and_type->counter = static_cast<uint32_t>(id_used.size());
         if (!id_and_type->desc->children.empty()) {
             ExtractFlatList(&id_and_type->desc->children, id_used);
         }
@@ -307,6 +371,19 @@ static void FixDuplicateIDs(EntityDescriptionList* desc_list, bool has_terrain) 
             terrain_id_and_type.type = _terrain_type;
             terrain_id_and_type.desc = &terrain_desc;
             id_used.push_back(terrain_id_and_type);
+        }
+        // A placement without an ID can precede a character that owns the
+        // next free slot. Allocate from the complete list, before linking.
+        if (std::any_of(id_used.begin(), id_used.end(), [](const IDAndType& entry) { return entry.id == -1; })) {
+            std::unordered_set<int> reserved;
+            for (const auto& entry : id_used) reserved.insert(entry.id);
+            int next = 0;
+            for (auto& entry : id_used) {
+                if (entry.id != -1) continue;
+                while (reserved.count(next)) ++next;
+                entry.id = next++;
+                SetDescID(entry.desc, entry.id);
+            }
         }
         qsort(&id_used[0], id_used.size(), sizeof(id_used[0]), IDAndType_CompareID);
         int free_index = 1;
@@ -438,9 +515,14 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
     s.level_visible_description_ = li.visible_description_;
     gi->post_shader_name = li.shader_;
 
+    {
+        std::unordered_set<std::string> checked;
+        if (!CheckPlacements(li.desc_list_, checked)) return false;
+    }
     bool has_terrain = !li.terrain_info_.colormap.empty();
     if (has_terrain) {
         PROFILER_ZONE(g_profiler_ctx, "Loading terrain");
+        if (!CheckTerrainLayers(li.terrain_info_)) return false;
         LoadTerrain(s, li.terrain_info_);
     }
 

@@ -21,6 +21,7 @@
 #include <Graphics/local_viewport.h>
 #include <UserInput/input.h>
 #include <Internal/filesystem.h>
+#include <Utility/strings.h>
 #include <Compat/fileio.h>
 #include <Objects/hotspot.h>
 #include <Objects/movementobject.h>
@@ -62,14 +63,38 @@ std::string Image(int slot, const Json::Value& record) {
 }
 std::string MapPath(std::string path) {
     std::replace(path.begin(), path.end(), '\\', '/');
-    const auto at = path.find("Data/Levels/");
+    const auto at = std::min(path.find("Data/Levels/"), path.find("Data/Custom/"));
     if (at != std::string::npos) path.erase(0, at);
     return path;
 }
 bool ValidMap(const std::string& path) {
-    return path.size() > 16 && path.size() <= 4096 && path.compare(0, 12, "Data/Levels/") == 0 &&
-           path.compare(path.size() - 4, 4, ".xml") == 0 && path.find("..") == std::string::npos &&
-           path.find_first_of("\r\n\\:") == std::string::npos && path.find('\0') == std::string::npos;
+    if (path.size() <= 16 || path.size() > 4096 || path.compare(path.size() - 4, 4, ".xml") != 0 ||
+        path.find("..") != std::string::npos || path.find("//") != std::string::npos || path.find("/./") != std::string::npos ||
+        path.find_first_of("\\:#") != std::string::npos ||
+        std::any_of(path.begin(), path.end(), [](unsigned char c) { return c < 32 || c == 127; })) {
+        return false;
+    }
+    return path.compare(0, 12, "Data/Levels/") == 0 ||
+           (path.compare(0, 12, "Data/Custom/") == 0 && path.find("/Levels/", 12) != std::string::npos);
+}
+// The level picker accepts full paths in mod manifests. A card can name
+// a custom level only while its supplying mod is active. Keep the card
+// visible and deletable when that mod is disabled.
+bool AvailableMap(const std::string& path) {
+    if (!ValidMap(path)) return false;
+    if (path.compare(0, 12, "Data/Levels/") == 0) return true;
+    const auto wanted = UTF8ToLower(path);
+    const auto matches = [&](const ModInstance::Level& level) {
+        return UTF8ToLower(level.path.str()) == wanted;
+    };
+    for (const auto* mod : ModLoading::Instance().GetMods()) {
+        if (!mod->IsActive()) continue;
+        if (std::any_of(mod->levels.begin(), mod->levels.end(), matches)) return true;
+        for (const auto& campaign : mod->campaigns) {
+            if (std::any_of(campaign.levels.begin(), campaign.levels.end(), matches)) return true;
+        }
+    }
+    return false;
 }
 bool Read(int slot, Json::Value& record) {
     if (!Slot(slot)) return false;
@@ -102,7 +127,7 @@ bool WorldReady() {
     auto* online = Online::Instance();
     return !(online->IsActive() && online->LobbyWaiting()) && engine->IsLevelLoaded() && graph && graph->level && graph->map_editor &&
            graph->map_editor->state_ == MapEditor::kInGame &&
-           ValidMap(MapPath(engine->GetLatestLevelPath().GetOriginalPathStr()));
+           AvailableMap(MapPath(engine->GetLatestLevelPath().GetOriginalPathStr()));
 }
 std::string CurrentMap() { return MapPath(Engine::Instance()->GetLatestLevelPath().GetOriginalPathStr()); }
 Json::Value Vector(const vec3& v) {
@@ -565,7 +590,7 @@ bool Load(int slot) {
     }
     SessionMods::MigrateSave(r);
     if (!SessionMods::Validate(r["session_mods"], SessionMods::Scope::Save, status)) return false;
-    if (!FindFilePath(r["map"].asString(), kAnyPath, false).isValid()) {
+    if (!AvailableMap(r["map"].asString()) || !FindFilePath(r["map"].asString(), kAnyPath, false).isValid()) {
         status = "The save or its map is unavailable.";
         return false;
     }

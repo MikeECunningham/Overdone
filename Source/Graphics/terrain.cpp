@@ -938,6 +938,9 @@ vec2 Terrain::GetUVAtPoint(const vec3 &point, int *tri) const {
 }
 
 vec4 Terrain::SampleWeightMapAtPoint(vec3 point, int *tri) {
+    if (!weight_bitmap.valid()) {
+        return vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    }
     vec2 uv = GetUVAtPoint(point, tri);
 
     vec3 color = weight_bitmap->GetInterpolatedColorUV(uv[0], uv[1]).xyz();
@@ -950,6 +953,9 @@ vec4 Terrain::SampleWeightMapAtPoint(vec3 point, int *tri) {
 }
 
 vec3 Terrain::SampleColorMapAtPoint(vec3 point, int *tri) {
+    if (!color_bitmap.valid()) {
+        return vec3(1.0f);
+    }
     vec2 uv = GetUVAtPoint(point, tri);
     vec3 color = color_bitmap->GetInterpolatedColorUV(uv[0], uv[1]).xyz();
     for (int i = 0; i < 3; ++i) {

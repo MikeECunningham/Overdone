@@ -48,6 +48,8 @@
 #include <Internal/levelxml.h>
 #include <Internal/profiler.h>
 #include <Internal/modloading.h>
+#include <Internal/mod_asset.h>
+#include <utf8/utf8.h>
 #include <Internal/locale.h>
 
 #include <Graphics/pxdebugdraw.h>
@@ -156,8 +158,14 @@ void Level::Initialize(SceneGraph* scenegraph, GUI* gui) {
     if (!level_script.empty()) {
         Path level_specific_script_path = FindScript(level_script);
         if (level_specific_script_path.isValid() == false) {
-            DisplayError("Couldn't find file", "Couldn't find player script file, default will be used", ErrorType::_ok);
-            LOGE << "Could not find file specified in <Script> in level: " << level_script << std::endl;
+            std::string message = "The map contains an invalid level script name.";
+            if (utf8::is_valid(level_script.begin(), level_script.end()) && level_script.find_first_of("\r\n\t") == std::string::npos) {
+                const auto path = level_script.rfind("Data/", 0) == 0 ? level_script : script_dir_path + level_script;
+                message = MissingMapAssetMessage("level script", path);
+            }
+            message += " The map will open without its custom rules.";
+            LOGE << message << std::endl;
+            DisplayError("Level script unavailable", message.c_str(), ErrorType::_ok);
         }
 
         if (level_specific_script_path.isValid()) {

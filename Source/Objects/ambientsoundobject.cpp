@@ -44,6 +44,7 @@
 //-----------------------------------------------------------------------------
 
 bool AmbientSoundObject::Initialize() {
+    if (!as_ref.valid()) return false;
     if (as_ref->GetSoundType() == _continuous) {
         SoundPlayInfo spi;
         spi.path = as_ref->GetPath();
@@ -74,6 +75,7 @@ bool AmbientSoundObject::SetFromDesc(const EntityDescription& desc) {
                     if (!as_ref.valid() || as_ref->path_ != obj_file) {
                         // as_ref = AmbientSounds::Instance()->ReturnRef(type_file);
                         as_ref = Engine::Instance()->GetAssetManager()->LoadSync<AmbientSound>(type_file);
+                        if (!as_ref.valid()) return false;
                         if (as_ref->GetSoundType() == _occasional) {
                             delay = as_ref->GetDelayNoLower();
                         }

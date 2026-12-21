@@ -1760,7 +1760,11 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
     // ofc = ObjectFiles::Instance()->ReturnRef(char_ref->GetObjPath());
     ofc = Engine::Instance()->GetAssetManager()->LoadSync<ObjectFile>(char_ref->GetObjPath());
 
-    if (ofc->shader_name.empty() || ofc->shader_name == "cubemapobjchar") {
+    // Older character files use the same tangent-space cubemap material
+    // as legacy environment objects. They still need the skinned variant.
+    if (ofc->shader_name == "cubemap") {
+        ofc->shader_name = "envobject #CHARACTER #TANGENT";
+    } else if (ofc->shader_name.empty() || ofc->shader_name == "cubemapobjchar") {
         ofc->shader_name = "envobject #CHARACTER";
     }
 

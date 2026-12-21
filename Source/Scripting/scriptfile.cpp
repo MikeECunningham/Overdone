@@ -184,6 +184,11 @@ static std::string ReadScriptFile(const Path& path) {
 
     fclose(file);
 
+    // A Windows editor can leave a UTF-8 signature in front of the first
+    // include. Strip it at the source boundary, including for nested files.
+    if (script.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+        script.erase(0, 3);
+    }
     return script;
 }
 

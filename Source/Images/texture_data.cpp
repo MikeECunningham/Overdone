@@ -274,7 +274,7 @@ bool TextureData::EnsureInRAM() {
     return true;
 }
 
-void TextureData::GetUncompressedData(unsigned char *data) {
+bool TextureData::GetUncompressedData(unsigned char *data) {
     if (is_loaded) {
         pixel_format format = m_crnTex.get_format();
         // In both `terrain.cpp` and `textures.cpp`, both uses of this function imply that the only valid data format
@@ -291,6 +291,9 @@ void TextureData::GetUncompressedData(unsigned char *data) {
 
         image_u8 image;
         image_u8 *pImg = m_crnTex.get_level_image(0, 0, image);
+        if (!pImg || !data) {
+            return false;
+        }
 
         /*
         if (imageBits == 8) {
@@ -345,9 +348,10 @@ void TextureData::GetUncompressedData(unsigned char *data) {
             bits += bytesPerPixel;
         }
         */
-    } else {
-        LOGE << "Unable to load LoadUncompressedData from texturedata, data is unloaded " << endl;
+        return true;
     }
+    LOGE << "Unable to load LoadUncompressedData from texturedata, data is unloaded " << endl;
+    return false;
 }
 
 void TextureData::SetColorSpace(ColorSpace color_space) {
