@@ -108,7 +108,8 @@ bool g_s3tc_dxt5_support = false;
 bool g_s3tc_dxt5_textures = true;
 bool g_opengl_callback_error_dialog = true;
 bool g_perform_occlusion_query = false;
-std::string VulkanStartGuard();  // Overgrowth Online (stage 5.8; below)
+static constexpr uint64_t kRendererGuardFrames = 120;
+std::string VulkanStartGuard();  // Shared by Vulkan and Direct3D.
 static void LogSlowFrame();      // (below)
 bool g_gamma_correct_final_output = true;
 bool g_attrib_envobj_instancing_support = false;
@@ -976,9 +977,10 @@ void Graphics::SwapToScreen() {
 
     if (UseExplicitRenderer()) {  // Overgrowth Online (GL 4.6 stage 5.2): the window's frame, flipped
         PROFILER_ZONE_STALL(g_profiler_ctx, "Present");
+        present_attempted_ = true;
         VkDraw::Present();
         LogSlowFrame();
-        if (VkBackend::FramesPresented() == 120) {
+        if (VkBackend::FramesPresented() == kRendererGuardFrames) {
             deletefile(VulkanStartGuard().c_str());  // (it started: see InitScreen)
         }
     } else {
@@ -1140,7 +1142,13 @@ void Graphics::Dispose() {
     post_effects.motion_blur_tex.clear();
 
     if (UseExplicitRenderer()) {
+        const auto presented = VkBackend::FramesPresented();
         VkBackend::Shutdown();  // (before the window: its surface)
+        // An early, clean quit is safe. Preserve the recovery file if the
+        // renderer tried to present but never displayed a single frame.
+        if (presented < kRendererGuardFrames && (!present_attempted_ || presented != 0)) {
+            deletefile(VulkanStartGuard().c_str());
+        }
     }
     if (gl_context) {
         SDL_GL_DeleteContext(gl_context);
@@ -1490,6 +1498,7 @@ void Graphics::InitScreen() {
             want_explicit = false;
         }
         if (want_explicit) {
+            present_attempted_ = false;
             createfile(VulkanStartGuard().c_str());
         }
         g_render_backend = want_explicit && (requested != RenderBackend::kVulkan || VkBackend::LoadVulkan())

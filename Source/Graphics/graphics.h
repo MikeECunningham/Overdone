@@ -429,6 +429,7 @@ class Graphics {
     bool old_post_effects_enable;
     bool first_load;
     bool initialized;
+    bool present_attempted_ = false;
     bool settings_changed;  // for detail objects
 
     // Overgrowth Online (GL 4.6 stage 5.0): the render target stack (was framebuffer
