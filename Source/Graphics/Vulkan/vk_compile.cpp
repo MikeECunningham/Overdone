@@ -564,6 +564,18 @@ uint64_t Fnv(const void* data, size_t n, uint64_t h) {
     return h;
 }
 
+// Include the terminator in the existing shader key. In the Windows release
+// build MSVC was inlining Fnv(text, strlen(text) + 1, h) and calling strlen
+// inside the byte loop. Walk each shader once, even on a cache hit.
+uint64_t HashSource(const char* text, uint64_t h) {
+    uint8_t byte;
+    do {
+        byte = static_cast<uint8_t>(*text++);
+        h = (h ^ byte) * 1099511628211ull;
+    } while (byte != 0);
+    return h;
+}
+
 bool Exists(const std::string& path) {
     FILE* f = my_fopen(path.c_str(), "rb");
     if (f) {
@@ -629,12 +641,12 @@ std::string ProgramDir(const std::string& name, const char* const sources[kStage
         return std::string();
     }
     uint64_t h = 1469598103934665603ull;
-    h = Fnv(kVersion, strlen(kVersion) + 1, h);
+    h = HashSource(kVersion, h);
     h = Fnv(g.version.c_str(), g.version.size() + 1, h);
     for (int s = 0; s < kStages; ++s) {
         const char* text = sources[s] ? sources[s] : "";
         h = Fnv(&s, sizeof(s), h);
-        h = Fnv(text, strlen(text) + 1, h);
+        h = HashSource(text, h);
     }
     char key[32];
     snprintf(key, sizeof(key), "%016llx", (unsigned long long)h);

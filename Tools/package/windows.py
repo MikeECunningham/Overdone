@@ -37,7 +37,8 @@ RUNTIME_NOTICES = (
     "MinGW-w64.txt", "GCC-runtime.txt",
 )
 SYSTEM = set("""advapi32.dll comdlg32.dll dbghelp.dll gdi32.dll imm32.dll iphlpapi.dll
-d3d11.dll d3d12.dll d3dcompiler_47.dll dxgi.dll bcrypt.dll ntdll.dll userenv.dll
+d3d11.dll d3d12.dll d3dcompiler_47.dll dxgi.dll bcrypt.dll bcryptprimitives.dll
+ntdll.dll userenv.dll combase.dll rpcrt4.dll
 kernel32.dll msvcrt.dll ole32.dll oleaut32.dll setupapi.dll shell32.dll user32.dll
 version.dll winmm.dll ws2_32.dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll""".split())
 

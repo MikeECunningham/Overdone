@@ -159,14 +159,14 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
         std::vector<uint32_t> code;
         if (!ReadFile(dir + "/" + sf.file, code)) {
             if (sf.stage == VK_SHADER_STAGE_VERTEX_BIT || sf.stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
-                LOGE << "Vulkan: " << program.name << " has no " << sf.file << " in " << dir << std::endl;
+                LOGE << "SPIR-V: " << program.name << " has no " << sf.file << " in " << dir << std::endl;
                 ok = false;
             }
             continue;
         }
         SpvReflectShaderModule module;
         if (spvReflectCreateShaderModule(code.size() * 4, code.data(), &module) != SPV_REFLECT_RESULT_SUCCESS) {
-            LOGE << "Vulkan: " << program.name << ": " << sf.file << " can't be read as SPIR-V" << std::endl;
+            LOGE << "SPIR-V: " << program.name << ": " << sf.file << " can't be read as SPIR-V" << std::endl;
             ok = false;
             continue;
         }
@@ -209,7 +209,7 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
                 code[b->word_offset.binding] = 0;
                 continue;
             } else {
-                LOGE << "Vulkan: " << program.name << ": a descriptor the engine doesn't bind (" << (b->name ? b->name : "?") << ", set "
+                LOGE << "SPIR-V: " << program.name << ": a descriptor the engine doesn't bind (" << (b->name ? b->name : "?") << ", set "
                      << b->set << ", binding " << b->binding << ", type " << (int)b->descriptor_type << ")" << std::endl;
                 ok = false;
                 continue;
@@ -286,7 +286,7 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
                     if (seen == members.end()) {
                         members[v.name] = m;
                     } else if (seen->second.offset != m.offset) {
-                        LOGE << "Vulkan: " << program.name << ": default block member " << v.name << " at two offsets" << std::endl;
+                        LOGE << "SPIR-V: " << program.name << ": default block member " << v.name << " at two offsets" << std::endl;
                     }
                 }
             }
