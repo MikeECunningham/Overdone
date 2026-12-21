@@ -350,6 +350,9 @@ pub enum Query {
 }
 
 pub trait Device {
+    fn failed(&self) -> bool {
+        false
+    }
     fn occlusion(&mut self, op: Query) -> Result<Option<u64>>;
     fn name(&self) -> &str;
     fn vendor(&self) -> u32;

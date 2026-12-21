@@ -977,7 +977,7 @@ bool Init(SDL_Window* window, bool vsync, int validation) {
         }
         const std::string cache = GetWritePath(CoreGameModID) + "Data/Direct3D";
         if (!Direct3D::dx_start(static_cast<uint32_t>(g_render_backend), info.info.win.window, vsync,
-                                cache.data(), cache.size(), Direct3DLog)) {
+                                cache.data(), cache.size(), Direct3DLog, SDL_PumpEvents)) {
             return false;
         }
         s.window = window;

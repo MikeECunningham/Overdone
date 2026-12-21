@@ -20,6 +20,8 @@ mod scene;
 #[cfg(windows)]
 mod screen;
 pub mod shader;
+#[cfg(any(windows, test))]
+mod startup;
 #[cfg(all(test, windows))]
 mod tests;
 #[cfg(windows)]

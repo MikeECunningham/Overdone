@@ -2,7 +2,6 @@
 //! Native hardware tests. Run with --ignored on Windows, optionally with
 //! OVERDONE_D3D_WARP=1 for the software adapter.
 use super::{
-    adapter::Adapter,
     fxc::Compiler,
     gl::*,
     images::{Images, Transfer},
@@ -11,7 +10,7 @@ use super::{
 };
 use windows::{core::w, Win32::UI::WindowsAndMessaging::*};
 
-fn verify(make: impl FnOnce(Adapter) -> Result<Box<dyn Device>>) -> Result {
+fn verify(version: u32) -> Result {
     let window = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -29,11 +28,14 @@ fn verify(make: impl FnOnce(Adapter) -> Result<Box<dyn Device>>) -> Result {
         )
     }
     .map_err(super::adapter::error)?;
-    let mut adapter = Adapter::enumerate(window)?;
-    let mut dev = make(adapter.remove(0))?;
-    println!("Adapter {}", dev.name());
-    check(&mut *dev)?;
-    drop(dev);
+    let mut scene = super::scene::Scene::new(version, window, false, None, || {})?;
+    assert_eq!(
+        scene.frames, 0,
+        "the display check must not count as a game frame"
+    );
+    println!("Adapter {}", scene.device.name());
+    check(&mut *scene.device)?;
+    drop(scene);
     unsafe { DestroyWindow(window) }.map_err(super::adapter::error)
 }
 fn check(d: &mut dyn Device) -> Result {
@@ -220,11 +222,11 @@ fn indexed_depth(d: &mut dyn Device, compiler: &mut Compiler) -> Result {
 #[test]
 #[ignore = "needs a Direct3D 11 device and Windows desktop"]
 fn direct3d11() -> Result {
-    verify(|a| Ok(Box::new(super::d11::D11::new(a)?)))
+    verify(11)
 }
 
 #[test]
 #[ignore = "needs a Direct3D 12 device and Windows desktop"]
 fn direct3d12() -> Result {
-    verify(|a| Ok(Box::new(super::d12::D12::new(a)?)))
+    verify(12)
 }

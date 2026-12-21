@@ -1309,7 +1309,7 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
 
 // ---- the window
 
-void Present() {
+bool Present() {
 #ifdef _WIN32
     if (UseDirect3D()) {
         EnsureWindow();
@@ -1320,11 +1320,12 @@ void Present() {
     if (window_color == 0) {
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         VkBackend::Present(black);
-        return;
+        return true;
     }
     const float unused[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     const GLuint frame = window_color;
     VkBackend::Present(unused, [frame](VkImage image, uint32_t width, uint32_t height) { vkgl::BlitToSwapchain(frame, image, width, height); });
+    return true;
 }
 
 GLuint WindowColor() {

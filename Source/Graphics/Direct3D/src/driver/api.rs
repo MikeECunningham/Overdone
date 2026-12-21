@@ -53,12 +53,14 @@ fn call<T: Default>(body: impl FnOnce(&mut Scene) -> Result<T>) -> T {
 }
 /// # Safety
 /// The HWND must belong to this render thread and remain valid until shutdown.
+/// The pump must only buffer native events, without running the game loop.
 pub unsafe fn start(
     version: u32,
     hwnd: *mut c_void,
     vsync: bool,
     cache: Option<PathBuf>,
     out: Option<Log>,
+    pump: impl Fn(),
 ) -> bool {
     dx_shutdown();
     REPORTED.with_borrow_mut(HashSet::clear);
@@ -67,7 +69,7 @@ pub unsafe fn start(
         log("no Windows window handle");
         return false;
     }
-    match Scene::new(version, HWND(hwnd), vsync, cache) {
+    match Scene::new(version, HWND(hwnd), vsync, cache, pump) {
         Ok(scene) => {
             log(&format!("Direct3D {version} on {}", scene.device.name()));
             DEVICE.set(Some(scene));
@@ -82,6 +84,7 @@ pub unsafe fn start(
 /// # Safety
 /// The window and the length-delimited UTF-8 cache path must be valid.
 /// The logger, when supplied, lives until shutdown and copies its message.
+/// The event pump is called synchronously only during startup.
 #[no_mangle]
 pub unsafe extern "C" fn dx_start(
     version: u32,
@@ -90,6 +93,7 @@ pub unsafe extern "C" fn dx_start(
     path: *const u8,
     len: usize,
     logger: Option<Log>,
+    pump: extern "C" fn(),
 ) -> bool {
     let cache = if path.is_null() || len == 0 {
         None
@@ -98,7 +102,7 @@ pub unsafe extern "C" fn dx_start(
             .ok()
             .map(PathBuf::from)
     };
-    unsafe { start(version, hwnd, vsync != 0, cache, logger) }
+    unsafe { start(version, hwnd, vsync != 0, cache, logger, || pump()) }
 }
 #[no_mangle]
 pub extern "C" fn dx_shutdown() {
@@ -444,6 +448,9 @@ pub extern "C" fn dx_param(id: u32, key: u32, value: f32) {
 }
 pub fn program(name: u32, vs: &[u32], ps: &[u32]) -> bool {
     call(|s| {
+        if s.frames == 0 && s.programs.is_empty() {
+            s.startup.note("Compiling first game shader");
+        }
         let p = s
             .compiler
             .program(vs, ps)
@@ -516,6 +523,9 @@ pub extern "C" fn dx_draw(
     units: &[TextureUnit; NUNIT],
 ) {
     call(|s| {
+        if s.frames == 0 && s.draws == 0 && s.skipped == 0 {
+            s.startup.note("Drawing first game geometry");
+        }
         s.draw(target, *state, *cmd, units).map_err(|e| {
             s.skipped += 1;
             format!("draw {}: {e}", cmd.program)
@@ -554,7 +564,31 @@ pub extern "C" fn dx_blit(
 ) {
     call(|s| s.blit(*src, *from, *dst, *to, depth != 0, linear != 0))
 }
+/// False requests recovery once. A transient unavailable window image gets
+/// another chance, but a failed queue must not receive any more commands.
 #[no_mangle]
-pub extern "C" fn dx_present(image: u32) {
-    call(|s| s.present(image))
+pub extern "C" fn dx_present(image: u32) -> bool {
+    const LIMIT: u8 = 3;
+    call(|s| {
+        if s.missed == LIMIT {
+            return Ok(true); // the engine is already shutting down
+        }
+        if let Err(reason) = s.present(image) {
+            s.startup
+                .note(format_args!("Presentation failed: {reason}"));
+            s.missed += 1;
+            if s.device.failed() || s.missed == LIMIT {
+                s.missed = LIMIT;
+                s.startup
+                    .note("Stopping renderer. Next launch will use OpenGL");
+                return Err(format!(
+                    "Cannot present a frame: {reason}. Restart to use OpenGL."
+                ));
+            }
+            report(reason);
+        } else {
+            s.missed = 0;
+        }
+        Ok(true)
+    })
 }

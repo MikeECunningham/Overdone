@@ -67,6 +67,7 @@
 #include <Logging/logdata.h>
 #include <Objects/decalobject.h>
 #include <Main/engine.h>
+#include <UserInput/input.h>
 
 #include <SDL.h>
 
@@ -961,6 +962,14 @@ void Graphics::TakeScreenshot() {
     delete[] pixels;
 }
 
+static void RestoreOpenGL() {
+    config.GetRef("renderer") = std::string("gl");
+    if (config.Save(GetConfigPath())) {
+        // A saved fallback must not veto the next deliberate renderer change.
+        deletefile(VulkanStartGuard().c_str());
+    }
+}
+
 // End the scene drawing by drawing the backbuffer to the screen
 void Graphics::SwapToScreen() {
     LOG_ASSERT(viewport_dims_stack.empty());
@@ -978,7 +987,10 @@ void Graphics::SwapToScreen() {
     if (UseExplicitRenderer()) {  // Overgrowth Online (GL 4.6 stage 5.2): the window's frame, flipped
         PROFILER_ZONE_STALL(g_profiler_ctx, "Present");
         present_attempted_ = true;
-        VkDraw::Present();
+        if (!VkDraw::Present()) {
+            RestoreOpenGL();
+            Input::Instance()->RequestQuit();
+        }
         LogSlowFrame();
         if (VkBackend::FramesPresented() == kRendererGuardFrames) {
             deletefile(VulkanStartGuard().c_str());  // (it started: see InitScreen)
@@ -1492,9 +1504,7 @@ void Graphics::InitScreen() {
         bool want_explicit = requested != RenderBackend::kGL;
         if (want_explicit && fileexists(VulkanStartGuard().c_str()) == 0) {
             LOGE << "The previous renderer failed during startup. Using OpenGL." << std::endl;
-            deletefile(VulkanStartGuard().c_str());
-            config.GetRef("renderer") = std::string("gl");
-            config.Save(GetConfigPath());
+            RestoreOpenGL();
             want_explicit = false;
         }
         if (want_explicit) {
@@ -1626,6 +1636,9 @@ void Graphics::InitScreen() {
                     SDL_DestroyWindow(sdl_window_);
                     sdl_window_ = NULL;
                 }
+                if (UseDirect3D()) {
+                    RestoreOpenGL();
+                }
                 g_render_backend = RenderBackend::kGL;
             }
         }
@@ -1640,10 +1653,7 @@ void Graphics::InitScreen() {
                 window_flags | SDL_WINDOW_OPENGL);
         } else {
             // (the GPU lost or out of reach later: the next start is OpenGL's, stage 5.8)
-            VkBackend::OnFatal([] {
-                config.GetRef("renderer") = std::string("gl");
-                config.Save(GetConfigPath());
-            });
+            VkBackend::OnFatal(RestoreOpenGL);
         }
 
         if (!sdl_window_) {

@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CPU-side handles, uniform ranges and binding state shared by both drivers.
 use super::{
-    adapter::Adapter, d11::D11, d12::D12, formats::Format, fxc::Compiler, gl::*, images::Images,
-    screen::Screen, types::*,
+    adapter::Adapter,
+    d11::D11,
+    d12::D12,
+    formats::Format,
+    fxc::Compiler,
+    gl::*,
+    images::Images,
+    screen::Screen,
+    startup::{prepare, Startup},
+    types::*,
 };
-use std::{collections::HashMap, ops::Range, path::PathBuf};
+use std::{collections::HashMap, ops::Range, path::PathBuf, time::Duration};
 use windows::Win32::Foundation::HWND;
 
 pub struct Buffer {
@@ -50,6 +58,49 @@ impl Buffer {
     }
 }
 const FAN_BUFFER: u32 = u32::MAX - 1;
+
+/// Test the actual window, final shader, command queue and display while
+/// the engine can still recreate the window with OpenGL.
+/// A black frame here isn't a game frame or a simulation tick.
+fn first_frame(
+    device: &mut dyn Device,
+    compiler: &mut Compiler,
+    screen: &mut Screen,
+    [w, h]: [u32; 2],
+    startup: &mut Startup,
+) -> Result {
+    startup.note("Preparing display shader");
+    let mut images = Images::default();
+    images.create(1, TEXTURE_2D);
+    images.allocate(device, 1, 1, RGBA8, [1, 1, 1], 1)?;
+    let (pixel, desc) = images.get(1)?;
+    let mut src = Surface {
+        width: 1,
+        height: 1,
+        samples: 1,
+        count: 1,
+        ..Default::default()
+    };
+    src.colors[0] = pixel;
+    device.clear(&src, Some([0., 0., 0., 1.]), false)?;
+    screen.blit(
+        device,
+        compiler,
+        pixel,
+        desc,
+        [0, 1, 1, 0],
+        Surface::backbuffer(w, h),
+        [0, 0, w as i32, h as i32],
+        false,
+    )?;
+    startup.note("Submitting display check");
+    device.present(false)?;
+    startup.note("Waiting for graphics queue");
+    device.wait()?;
+    images.delete(device, 1);
+    Ok(())
+}
+
 pub struct Scene {
     pub device: Box<dyn Device>,
     pub images: Images,
@@ -62,49 +113,98 @@ pub struct Scene {
     pub screen: Screen,
     pub size: [u32; 2],
     pub frames: u64,
+    pub missed: u8,
     pub draws: u64,
     pub skipped: u64,
     pub uploads: u64,
     pub uploaded: u64,
     pub vsync: bool,
+    pub startup: Startup,
 }
 impl Scene {
-    pub fn new(version: u32, window: HWND, vsync: bool, dir: Option<PathBuf>) -> Result<Self> {
-        let mut last = "no suitable adapter".to_string();
-        for adapter in Adapter::enumerate(window)? {
-            let size = adapter.size();
+    pub fn new(
+        version: u32,
+        window: HWND,
+        vsync: bool,
+        dir: Option<PathBuf>,
+        pump: impl Fn(),
+    ) -> Result<Self> {
+        let mut startup = Startup::begin(dir.as_deref(), version, vsync);
+        startup.note("Processing initial window events");
+        pump();
+        startup.note("Enumerating DXGI adapters");
+        let adapters = Adapter::enumerate(window).inspect_err(|e| startup.note(e))?;
+        let mut errors = Vec::new();
+        let mut compiler = Compiler::new(dir);
+        for adapter in adapters {
+            let size = adapter.size().map(|v| v.max(1));
+            let name = adapter.name.clone();
+            startup.note(format_args!(
+                "Trying {} at {} x {}",
+                adapter.name, size[0], size[1]
+            ));
             let device: Result<Box<dyn Device>> = match version {
                 11 => D11::new(adapter).map(|v| Box::new(v) as Box<dyn Device>),
-                12 => D12::new(adapter).map(|v| Box::new(v) as Box<dyn Device>),
+                12 => {
+                    startup.note("Creating Direct3D 12 device and command queue");
+                    let gpu = adapter.gpu.clone();
+                    // Unsupported adapters can be skipped. If the driver
+                    // itself stops responding, don't start another worker.
+                    let created = prepare(Duration::from_secs(12), move || D12::create(gpu), &pump)
+                        .inspect_err(|e| startup.note(format_args!("{e}. Returning to OpenGL")))?;
+                    created
+                        .and_then(|pair| D12::new(adapter, pair, &mut startup))
+                        .map(|v| Box::new(v) as Box<dyn Device>)
+                }
                 _ => return Err("unknown Direct3D version".into()),
             };
-            let device = match device {
+            let mut device = match device {
                 Ok(d) => d,
                 Err(e) => {
-                    last = e;
+                    startup.note(format_args!("Device creation failed: {e}"));
+                    errors.push(format!("{name}: {e}"));
                     continue;
                 }
             };
+            let mut screen = Screen::default();
+            if version == 12 {
+                if let Err(e) =
+                    first_frame(&mut *device, &mut compiler, &mut screen, size, &mut startup)
+                {
+                    // A flip-model swap chain was already attached to this
+                    // HWND. Retrying on a second adapter can obscure the
+                    // actual failure with a DXGI error about that window.
+                    startup.note(format_args!(
+                        "Display check failed: {e}. Returning to OpenGL"
+                    ));
+                    return Err(format!("{name}: {e}"));
+                }
+            }
+            pump();
+            startup.note("Device ready, loading game");
             return Ok(Self {
                 device,
                 images: Images::default(),
                 samplers: HashMap::new(),
                 buffers: HashMap::new(),
                 programs: HashMap::new(),
-                compiler: Compiler::new(dir),
+                compiler,
                 input: Input::default(),
                 uniforms: [Uniform::default(); NUNIT],
-                screen: Screen::default(),
+                screen,
                 size,
                 frames: 0,
+                missed: 0,
                 draws: 0,
                 skipped: 0,
                 uploads: 0,
                 uploaded: 0,
                 vsync,
+                startup,
             });
         }
-        Err(last)
+        startup.note("No working device. Returning to OpenGL");
+        Err(errors.join(" / "))
     }
     pub fn buffer(&mut self, name: u32, len: usize, data: Option<&[u8]>) -> Result {
         if len > i32::MAX as usize {
@@ -148,6 +248,9 @@ impl Scene {
         Ok(())
     }
     pub fn present(&mut self, name: u32) -> Result {
+        if self.frames == 0 {
+            self.startup.note("Presenting first game frame");
+        }
         let (mut src, desc) = self.images.get(name)?;
         let [w, h] = [desc.width, desc.height];
         if self.size != [w, h] {
@@ -167,6 +270,9 @@ impl Scene {
         )?;
         self.device.present(self.vsync)?;
         self.frames += 1;
+        if self.frames <= 120 {
+            self.startup.presented(self.frames);
+        }
         Ok(())
     }
     pub fn blit(

@@ -89,7 +89,7 @@ void Draw(const State& state, GLuint program, GLenum mode, uint32_t first, uint3
           size_t index_offset, uint32_t instances);
 
 // ---- the window
-void Present();
+bool Present();
 // GL's glReadPixels from the current target (color: its attachment index; a depth
 // format reads the depth attachment)
 bool ReadPixels(int x, int y, int w, int h, GLenum format, GLenum type, void* out, size_t out_size, int color);

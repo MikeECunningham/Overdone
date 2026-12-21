@@ -5,11 +5,13 @@
 mod memory;
 mod pipeline;
 mod queries;
+mod sync;
 mod views;
 use super::{
     adapter::{error, Adapter},
     formats,
     gl::*,
+    startup::Startup,
     types::*,
 };
 use memory::*;
@@ -18,13 +20,13 @@ use std::{collections::HashMap, mem::ManuallyDrop, ptr};
 use windows::{
     core::{s, Interface},
     Win32::{
-        Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, HANDLE, RECT},
         Graphics::{
             Direct3D::*,
             Direct3D12::*,
             Dxgi::{Common::*, *},
         },
-        System::Threading::{CreateEventW, WaitForSingleObject},
+        System::Threading::CreateEventW,
     },
 };
 
@@ -46,6 +48,7 @@ pub struct D12 {
     serial: u64,
     fence: ID3D12Fence,
     event: Event,
+    failure: Option<String>,
     images: HashMap<u32, Texture>,
     buffers: HashMap<u32, Buffer>,
     pipelines: Pipelines,
@@ -54,7 +57,7 @@ pub struct D12 {
     queries: queries::Queries,
 }
 impl D12 {
-    pub fn new(adapter: Adapter) -> Result<Self> {
+    pub fn create(gpu: IDXGIAdapter1) -> Result<(ID3D12Device, ID3D12CommandQueue)> {
         if std::env::var_os("OVERDONE_D3D_DEBUG").is_some() {
             let mut debug: Option<ID3D12Debug> = None;
             unsafe { D3D12GetDebugInterface(&mut debug) }.map_err(error)?;
@@ -63,8 +66,8 @@ impl D12 {
             }
         }
         let mut device: Option<ID3D12Device> = None;
-        unsafe { D3D12CreateDevice(&adapter.gpu, D3D_FEATURE_LEVEL_11_0, &mut device) }
-            .map_err(error)?;
+        unsafe { D3D12CreateDevice(&gpu, D3D_FEATURE_LEVEL_11_0, &mut device) }
+            .map_err(|e| format!("D3D12CreateDevice: {}", error(e)))?;
         let device = device.ok_or("no D3D12 device")?;
         let queue: ID3D12CommandQueue = unsafe {
             device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -72,11 +75,20 @@ impl D12 {
                 ..Default::default()
             })
         }
-        .map_err(error)?;
+        .map_err(|e| format!("CreateCommandQueue: {}", error(e)))?;
+        Ok((device, queue))
+    }
+    pub fn new(
+        adapter: Adapter,
+        (device, queue): (ID3D12Device, ID3D12CommandQueue),
+        startup: &mut Startup,
+    ) -> Result<Self> {
+        startup.note("Creating DXGI swap chain");
         let swap: IDXGISwapChain3 = adapter
             .swap(&queue.cast().map_err(error)?)?
             .cast()
             .map_err(error)?;
+        startup.note("Allocating frame resources");
         let fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(error)?;
         let event = Event(unsafe { CreateEventW(None, false, false, None) }.map_err(error)?);
         let rtv = Heap::new(
@@ -103,6 +115,7 @@ impl D12 {
             serial: 0,
             fence,
             event,
+            failure: None,
             images: HashMap::new(),
             buffers: HashMap::new(),
             pipelines: Pipelines::default(),
@@ -127,26 +140,11 @@ impl D12 {
         }
         Ok(())
     }
-    fn wait_for(&self, n: u64) -> Result {
-        let completed = unsafe { self.fence.GetCompletedValue() };
-        if completed == u64::MAX {
-            return unsafe { self.device.GetDeviceRemovedReason() }.map_err(error);
-        }
-        if completed >= n {
-            return Ok(());
-        }
-        unsafe {
-            self.fence
-                .SetEventOnCompletion(n, self.event.0)
-                .map_err(error)?;
-            if WaitForSingleObject(self.event.0, 30000) != WAIT_OBJECT_0 {
-                self.device.GetDeviceRemovedReason().map_err(error)?;
-                return Err("D3D12 queue timed out".into());
-            }
-        }
-        Ok(())
-    }
     fn submit(&mut self, present: Option<bool>) -> Result {
+        self.ready()?;
+        self.submit_batch(present).map_err(|e| self.fail(e))
+    }
+    fn submit_batch(&mut self, present: Option<bool>) -> Result {
         let b = &mut self.batches[self.batch];
         let resume = self.queries.end(&b.list, self.serial + 1);
         unsafe {
@@ -154,10 +152,14 @@ impl D12 {
             self.queue
                 .ExecuteCommandLists(&[Some(b.list.cast().map_err(error)?)]);
         }
-        let status = present.map(|sync| unsafe { self.swap.Present(sync.into(), DXGI_PRESENT(0)) });
+        // The list is already executing even if DXGI rejects the flip.
+        // Keep track of that work and report the original error first.
+        let status = present.map(|vsync| self.flip(vsync)).transpose();
         self.serial += 1;
-        unsafe { self.queue.Signal(&self.fence, self.serial) }.map_err(error)?;
-        b.fence = self.serial;
+        let signal = unsafe { self.queue.Signal(&self.fence, self.serial) };
+        status?;
+        signal.map_err(|e| format!("Signalling DX12 queue: {}", error(e)))?;
+        self.batches[self.batch].fence = self.serial;
         self.batch = (self.batch + 1) % IN_FLIGHT;
         self.wait_for(self.batches[self.batch].fence)?;
         self.batches[self.batch].reset()?;
@@ -168,12 +170,10 @@ impl D12 {
         for v in self.buffers.values_mut() {
             v.state = D3D12_RESOURCE_STATE_COMMON;
         }
-        if let Some(result) = status {
-            result.ok().map_err(error)?
-        }
         Ok(())
     }
     fn space(&mut self) -> Result {
+        self.ready()?;
         let b = &self.batches[self.batch];
         if b.uploads.total > 64 * 1024 * 1024
             || b.views.next + 64 > b.views.capacity
@@ -186,13 +186,21 @@ impl D12 {
 }
 impl Drop for D12 {
     fn drop(&mut self) {
-        let _ = self.wait();
+        // Unsubmitted commands can be abandoned. Only submitted work may
+        // still refer to our resources. Never submit again after a failure.
         let _ = self.wait_for(self.serial);
     }
 }
 impl Device for D12 {
+    fn failed(&self) -> bool {
+        self.failure.is_some()
+    }
     fn occlusion(&mut self, op: Query) -> Result<Option<u64>> {
+        self.ready()?;
         let done = unsafe { self.fence.GetCompletedValue() };
+        if done == u64::MAX {
+            return Err(self.fail("DX12 device removed during an occlusion query".into()));
+        }
         self.queries
             .command(op, &self.batches[self.batch].list, self.serial + 1, done)
     }
@@ -213,6 +221,7 @@ impl Device for D12 {
         self.get_backbuffers()
     }
     fn image(&mut self, id: u32, d: Image) -> Result {
+        self.ready()?;
         let flags = if d.format.depth() {
             D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
         } else if d.format.block == 1 {
@@ -286,6 +295,7 @@ impl Device for D12 {
         Ok(())
     }
     fn read(&mut self, r: Region, data: &mut [u8]) -> Result {
+        self.ready()?;
         let b = &mut self.batches[self.batch];
         let t = self
             .images
@@ -453,6 +463,7 @@ impl Device for D12 {
         Ok(())
     }
     fn clear(&mut self, dst: &Surface, color: Option<[f32; 4]>, depth: bool) -> Result {
+        self.ready()?;
         if let Some(rgba) = color {
             for (i, &v) in dst.outputs().iter().enumerate() {
                 if v.id != 0 {
@@ -480,6 +491,7 @@ impl Device for D12 {
         Ok(())
     }
     fn present(&mut self, vsync: bool) -> Result {
+        self.ready()?;
         let index = unsafe { self.swap.GetCurrentBackBufferIndex() } as usize;
         let (raw, state) = self.back.get_mut(index).ok_or("missing back buffer")?;
         transition(
