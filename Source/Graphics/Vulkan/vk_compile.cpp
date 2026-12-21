@@ -170,7 +170,7 @@ bool Load() {
         const char* libraries = "libglslang.so and libglslang-default-resource-limits.so";
 #endif
         LOGE << "SPIR-V: no glslang (" << libraries << " beside the game or on the library path): programs missing from "
-                "the SPIR-V build can't be made"
+                                                       "the SPIR-V build can't be made"
              << std::endl;
         return false;
     }

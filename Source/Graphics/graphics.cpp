@@ -1493,7 +1493,8 @@ void Graphics::InitScreen() {
             createfile(VulkanStartGuard().c_str());
         }
         g_render_backend = want_explicit && (requested != RenderBackend::kVulkan || VkBackend::LoadVulkan())
-                               ? requested : RenderBackend::kGL;
+                               ? requested
+                               : RenderBackend::kGL;
 
         // Set GL attributes
         SDL_GL_SetAttributeErrCheck(SDL_GL_RED_SIZE, 8);

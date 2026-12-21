@@ -119,11 +119,16 @@ Direct3D::Target DirectTarget() {
 Textures::UnitKind UnitKind(const VkPrograms::Binding& b) {
     if (b.type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) return Textures::kUnitBuffer;
     switch (b.view) {
-        case VK_IMAGE_VIEW_TYPE_CUBE: return Textures::kUnitCube;
-        case VK_IMAGE_VIEW_TYPE_2D_ARRAY: return Textures::kUnit2DArray;
-        case VK_IMAGE_VIEW_TYPE_3D: return Textures::kUnit3D;
-        case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY: return Textures::kUnitCubeArray;
-        default: return b.multisampled ? Textures::kUnit2DMultisample : Textures::kUnit2D;
+        case VK_IMAGE_VIEW_TYPE_CUBE:
+            return Textures::kUnitCube;
+        case VK_IMAGE_VIEW_TYPE_2D_ARRAY:
+            return Textures::kUnit2DArray;
+        case VK_IMAGE_VIEW_TYPE_3D:
+            return Textures::kUnit3D;
+        case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY:
+            return Textures::kUnitCubeArray;
+        default:
+            return b.multisampled ? Textures::kUnit2DMultisample : Textures::kUnit2D;
     }
 }
 

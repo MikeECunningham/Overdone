@@ -47,7 +47,8 @@ struct TextureUnit {
     uint32_t texture, sampler;
 };
 static_assert(sizeof(Target) == 112 && sizeof(State) == 88 && sizeof(Input) == 1032 &&
-              sizeof(Command) == 28 && sizeof(TextureUnit) == 8, "Direct3D command ABI mismatch");
+                  sizeof(Command) == 28 && sizeof(TextureUnit) == 8,
+              "Direct3D command ABI mismatch");
 
 extern "C" {
 bool dx_start(uint32_t version, void* hwnd, uint32_t vsync, const char* cache, size_t len,

@@ -12,14 +12,27 @@ function(overdone_direct3d game)
     set(crate "${SRCDIR}/Graphics/Direct3D")
     set(out "${CMAKE_BINARY_DIR}/Direct3D")
     set(triple x86_64-pc-windows-msvc)
+    # SPIRV-Cross and the game must agree on the MSVC runtime and STL
+    # iterator ABI. Keep the two archives separate in multi-config builds.
+    if(CMAKE_VERSION VERSION_LESS 3.20)
+        set(out "${out}/${CMAKE_CFG_INTDIR}")
+    else()
+        set(out "${out}$<$<CONFIG:Debug>:-debug>")
+    endif()
+    set(debug_flags)
+    foreach(var CFLAGS_x86_64_pc_windows_msvc CXXFLAGS_x86_64_pc_windows_msvc)
+        list(APPEND debug_flags "$<$<CONFIG:Debug>:${var}=$ENV{${var}} /MDd>")
+    endforeach()
     set(lib "${out}/${triple}/release/overdone_direct3d.lib")
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${crate}/src/*.rs")
     add_custom_command(OUTPUT "${lib}"
-        COMMAND "${OVERDONE_CARGO}" build --lib --release --locked --manifest-path "${crate}/Cargo.toml"
+        COMMAND "${CMAKE_COMMAND}" -E env ${debug_flags}
+            "${OVERDONE_CARGO}" build --lib --release --locked --manifest-path "${crate}/Cargo.toml"
             --target ${triple} --target-dir "${out}"
         DEPENDS ${sources} "${crate}/Cargo.toml" "${crate}/Cargo.lock"
         WORKING_DIRECTORY "${crate}"
         COMMENT "Building the Direct3D 11 and 12 renderers"
+        COMMAND_EXPAND_LISTS
         VERBATIM)
     add_custom_target(overdone_direct3d_driver DEPENDS "${lib}")
     add_dependencies(${game} overdone_direct3d_driver)

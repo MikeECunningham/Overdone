@@ -18,10 +18,14 @@ inline bool UseDirect3D() {
 inline bool UseExplicitRenderer() { return g_render_backend != RenderBackend::kGL; }
 inline const char* RendererName() {
     switch (g_render_backend) {
-        case RenderBackend::kD3D11: return "d3d11";
-        case RenderBackend::kD3D12: return "d3d12";
-        case RenderBackend::kVulkan: return "vulkan";
-        default: return "gl";
+        case RenderBackend::kD3D11:
+            return "d3d11";
+        case RenderBackend::kD3D12:
+            return "d3d12";
+        case RenderBackend::kVulkan:
+            return "vulkan";
+        default:
+            return "gl";
     }
 }
 
