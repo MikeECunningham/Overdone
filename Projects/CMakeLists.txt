@@ -1217,6 +1217,19 @@ IF(BUILD_OVERGROWTH)
         OUTPUT_NAME ${OVERGROWTH_OUTPUT_NAME}
     )
 
+    # Optimize the game at link time without changing the ABI of external
+    # libraries or assuming the build machine's CPU on other players' PCs.
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT OVERDONE_IPO_AVAILABLE OUTPUT OVERDONE_IPO_ERROR LANGUAGES C CXX)
+    if(OVERDONE_IPO_AVAILABLE)
+        set_property(TARGET Overgrowth PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+        if(MSVC)
+            target_link_options(Overgrowth PRIVATE "$<$<CONFIG:Release>:/INCREMENTAL:NO;/OPT:REF>")
+        endif()
+    else()
+        message(STATUS "Release link-time optimization unavailable: ${OVERDONE_IPO_ERROR}")
+    endif()
+
     target_add_grouped_source(Overgrowth AI)
     target_add_grouped_source(Overgrowth Asset)
     target_add_grouped_source(Overgrowth Asset/Asset)

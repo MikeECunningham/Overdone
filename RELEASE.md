@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current version is **0.42.0-alpha.18**, a testing prerelease. See [VERSION](VERSION)
+The current version is **0.42.0-alpha.19**, a testing prerelease. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -32,6 +32,10 @@ Windows finds Steam libraries on other drives, keeps its profile separate from
 the original game, and accepts an explicit data or write directory. The desktop
 packages keep protocol **19** and use the same gameplay scripts.
 
+Alpha.19 starts new Windows installations on DirectX 12 and tries DirectX 11
+if startup fails. It fixes compressed texture copies and keeps the DirectX 12
+log when falling back. The multiplayer protocol remains **19**.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -55,7 +59,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.42.0-alpha.18`. Create a GitHub **prerelease** from that tag and
+tag, such as `v0.42.0-alpha.19`. Create a GitHub **prerelease** from that tag and
 attach the tested artifacts.
 Do not move a published tag to different code; publish another version instead.
 

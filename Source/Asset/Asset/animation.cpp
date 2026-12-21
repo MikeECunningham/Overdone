@@ -71,6 +71,7 @@ Animation::Animation(AssetManager* owner, uint32_t asset_id) : AnimationAsset(ow
     clear();
 }
 
+namespace {
 struct DepthSorter {
     int depth;
     int bone_id;
@@ -82,6 +83,7 @@ class DepthSorterCompare {
         return a.depth < b.depth;
     }
 };
+}  // namespace
 
 static void SwitchStringRightLeft(string& the_string) {
     size_t index = 0;

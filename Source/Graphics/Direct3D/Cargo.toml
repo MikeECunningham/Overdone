@@ -8,6 +8,12 @@ publish = false
 [lib]
 crate-type = ["staticlib", "rlib"]
 
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+incremental = false
+
 [dependencies]
 spirv-cross2 = { version = "=0.7.2", default-features = false, features = ["hlsl"] }
 
