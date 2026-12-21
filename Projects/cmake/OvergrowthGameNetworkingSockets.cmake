@@ -63,16 +63,35 @@ function(overgrowth_configure_gns)
             message(FATAL_ERROR "OVERGROWTH_GNS_SOURCE_DIR must point to a GameNetworkingSockets source tree")
         endif()
         set(_gns_source "${OVERGROWTH_GNS_SOURCE_DIR}")
-        add_subdirectory("${_gns_source}" "${CMAKE_CURRENT_BINARY_DIR}/gns" EXCLUDE_FROM_ALL)
     else()
         include(FetchContent)
         # Valve's v1.4.0 tag, matching Libraries/GameNetworkingSockets-1.4.0.
-        FetchContent_Declare(overgrowth_gns
+        FetchContent_Populate(overgrowth_gns
             URL "https://codeload.github.com/ValveSoftware/GameNetworkingSockets/tar.gz/c26ff7cb0780a7fc4fec86a94675cbf14c13b8ff"
             URL_HASH SHA256=c0cfd5812c414446a080a632e98d4c5c94c4da8031a4972c8e84610fc86caf27)
-        FetchContent_MakeAvailable(overgrowth_gns)
         set(_gns_source "${overgrowth_gns_SOURCE_DIR}")
     endif()
+
+    # Keep the same wire library as Windows. Recent versions of Protobuf
+    # removed the uint32 alias and GetTypeName now returns a string view.
+    # Adapt a private build copy so an external SDK stays untouched.
+    if(Protobuf_VERSION VERSION_GREATER_EQUAL 4)
+        set(_gns_compat "${CMAKE_CURRENT_BINARY_DIR}/gns-src")
+        file(COPY "${_gns_source}/CMakeLists.txt" "${_gns_source}/cmake"
+            "${_gns_source}/include" "${_gns_source}/src" DESTINATION "${_gns_compat}"
+            PATTERN "steamnetworking_statsutils.h" EXCLUDE
+            PATTERN "steamnetworkingsockets_internal.h" EXCLUDE)
+        foreach(_header steamnetworking_statsutils.h steamnetworkingsockets_internal.h)
+            set(_path "src/steamnetworkingsockets/${_header}")
+            file(READ "${_gns_source}/${_path}" _source)
+            string(REPLACE "google::protobuf::uint32>" "uint32_t>" _source "${_source}")
+            string(REPLACE "msg.GetTypeName().c_str()" "std::string(msg.GetTypeName()).c_str()" _source "${_source}")
+            file(WRITE "${_gns_compat}/${_header}.tmp" "${_source}")
+            configure_file("${_gns_compat}/${_header}.tmp" "${_gns_compat}/${_path}" COPYONLY)
+        endforeach()
+        set(_gns_source "${_gns_compat}")
+    endif()
+    add_subdirectory("${_gns_source}" "${CMAKE_CURRENT_BINARY_DIR}/gns" EXCLUDE_FROM_ALL)
 
     # v1.4.0 uses GNU's empty-variadic-argument comma elision in its lock
     # assertions. Only this dependency needs GNU language extensions; the game
@@ -84,8 +103,6 @@ function(overgrowth_configure_gns)
     # Keep the newer language requirement private to the networking library.
     if(Protobuf_VERSION VERSION_GREATER_EQUAL 4)
         target_compile_features(GameNetworkingSockets_s PRIVATE cxx_std_17)
-        target_compile_options(GameNetworkingSockets_s PRIVATE
-            "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/cmake/gns_protobuf.h>")
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(GNS_PROTOBUF REQUIRED IMPORTED_TARGET protobuf)
         target_link_libraries(GameNetworkingSockets_s PRIVATE PkgConfig::GNS_PROTOBUF)
