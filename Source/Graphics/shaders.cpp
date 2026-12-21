@@ -53,7 +53,7 @@
 extern bool g_single_pass_shadow_cascade;
 
 void Shaders::Dispose() {
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         for (auto &program : programs) {
             VkPrograms::Destroy(program.gl_program);
         }
@@ -366,16 +366,16 @@ static void Preprocess(Shader *shader, ShaderType type, const std::vector<std::s
         AddShaderDefinition(&text, definition);
     }
     // (Vulkan has both: the text as GL makes it, stage 5.5)
-    if (UseVulkan() || GLAD_GL_ARB_sample_shading) {
+    if (UseExplicitRenderer() || GLAD_GL_ARB_sample_shading) {
         AddShaderDefinition(&text, "ARB_sample_shading_available");
     }
-    if ((UseVulkan() || GLAD_GL_ARB_shader_texture_lod) && type == _fragment) {
+    if ((UseExplicitRenderer() || GLAD_GL_ARB_shader_texture_lod) && type == _fragment) {
         text.insert(0, "#extension GL_ARB_shader_texture_lod : enable\n");
     }
 
     // Overgrowth Online (RT): a fragment shader tracing reflections (rt_reflect.glsl, Vulkan):
     // GLSL 4.6 and the ray query extensions
-    if (rt_reflections && includes_rt && UseVulkan() && type == _fragment) {
+    if (rt_reflections && includes_rt && UseExplicitRenderer() && type == _fragment) {
         text.insert(0,
                     "#extension GL_EXT_ray_query : require\n"
                     "#extension GL_EXT_ray_tracing_position_fetch : require\n"
@@ -417,7 +417,7 @@ void Shaders::ReloadShader(int which, ShaderType type) {
     if (which >= 0) {
         Shader &shader = shaders[which];
         if (shader.gl_shader != UNLOADED_SHADER_ID) {
-            if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+            if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
                 glDeleteShader(shader.gl_shader);
             }
             shader.gl_shader = UNLOADED_SHADER_ID;
@@ -457,7 +457,7 @@ void Shaders::Reload(bool force) {
                 }
             }
             if (unloaded) {
-                if (UseVulkan()) {
+                if (UseExplicitRenderer()) {
                     VkPrograms::Destroy(program.gl_program);
                 } else {
                     glDeleteProgram(program.gl_program);
@@ -508,7 +508,7 @@ bool Shaders::createShader(int which, ShaderType type) {
         return true;
     }
 
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         shader.gl_shader = VkStub::NewId();  // (Vulkan: stage 5.4)
     } else if (type == _vertex) {
         shader.gl_shader = glCreateShader(GL_VERTEX_SHADER);
@@ -523,7 +523,7 @@ bool Shaders::createShader(int which, ShaderType type) {
     }
     shader.type = type;
 
-    if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         const char *sources[] = {shader.text.c_str()};
         glShaderSource(shader.gl_shader, 1, sources, NULL);
         glCompileShader(shader.gl_shader);
@@ -578,7 +578,7 @@ bool Shaders::createShader(int which, ShaderType type) {
     }
 
     int status = 0;
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         status = 1;  // (Vulkan: stage 5.4)
     } else {
         glGetShaderiv(shader.gl_shader, GL_COMPILE_STATUS, &status);
@@ -630,7 +630,7 @@ GLint Shaders::returnShaderVariable(const std::string &name, int which) {
     Program::UniformAddressCacheMap::iterator iter =
         programs[which].uniform_address_cache.find(name);
     if (iter == programs[which].uniform_address_cache.end()) {
-        GLint addr = UseVulkan() ? -1 : glGetUniformLocation(programs[which].gl_program, name.c_str());  // (Vulkan: stage 5.4)
+        GLint addr = UseExplicitRenderer() ? -1 : glGetUniformLocation(programs[which].gl_program, name.c_str());  // (Vulkan: stage 5.4)
         if (addr == -1 && !programs[which].shadow_data.empty()) {
             // Overgrowth Online (GL 4.6 stage 3.4): a member of the default block
             auto member = programs[which].shadow_member_ids.find(name);
@@ -652,7 +652,7 @@ GLint Shaders::returnShaderVariableIndex(const std::string &name, int program_id
     if (iter == programs[program_id].uniform_address_cache.end()) {
         GLuint index = GL_INVALID_INDEX;
         const char *name_cstr = name.c_str();
-        if (UseVulkan()) {  // (a block member, by reflection)
+        if (UseExplicitRenderer()) {  // (a block member, by reflection)
             int m = VkPrograms::MemberIndex(programs[program_id].gl_program, name);
             index = m < 0 ? GL_INVALID_INDEX : (GLuint)m;
         } else {
@@ -671,7 +671,7 @@ GLint Shaders::returnShaderVariableOffset(int uniform_index, int program_id) {
     if (iter == programs[program_id].uniform_offset_cache.end()) {
         GLuint index = uniform_index;
         GLint offset = -1;
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             offset = VkPrograms::MemberOffset(programs[program_id].gl_program, (int)index);
         } else {
             glGetActiveUniformsiv(programs[program_id].gl_program, 1, &index, GL_UNIFORM_OFFSET, &offset);
@@ -688,7 +688,7 @@ GLint Shaders::returnShaderBlockSize(int block_index, int program_id) {
         programs[program_id].uniform_offset_cache.find(-block_index - 1);
     if (iter == programs[program_id].uniform_offset_cache.end()) {
         GLint block_size = 0;
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             block_size = VkPrograms::BlockSize(programs[program_id].gl_program, block_index);
         } else {
             glGetActiveUniformBlockiv(programs[program_id].gl_program, block_index, GL_UNIFORM_BLOCK_DATA_SIZE, &block_size);
@@ -704,7 +704,7 @@ GLint Shaders::returnShaderAttrib(const std::string &name, int which) {
     Program::AttribAddressCacheMap::iterator iter =
         programs[which].attrib_address_cache.find(name);
     if (iter == programs[which].attrib_address_cache.end()) {
-        GLint addr = UseVulkan() ? -1 : glGetAttribLocation(programs[which].gl_program, name.c_str());  // (Vulkan: stage 5.4)
+        GLint addr = UseExplicitRenderer() ? -1 : glGetAttribLocation(programs[which].gl_program, name.c_str());  // (Vulkan: stage 5.4)
         programs[which].attrib_address_cache[name] = addr;
         return addr;
     } else {
@@ -769,6 +769,13 @@ int Shaders::returnProgram(std::string name, OptionalShaders optional_shaders) {
                 }
                 def_start = -1;
                 break;
+        }
+    }
+
+    if (UseDirect3D()) {
+        optional_shaders = kNone;
+        if (short_name == "billboard") {
+            definitions.emplace_back("BILLBOARD_QUAD");
         }
     }
 
@@ -845,7 +852,7 @@ void Shaders::createProgram(int which_program) {
     if (program.gl_program != UNLOADED_SHADER_ID) {
         return;
     }
-    program.gl_program = UseVulkan() ? VkStub::NewId() : glCreateProgram();  // (Vulkan: stage 5.4)
+    program.gl_program = UseExplicitRenderer() ? VkStub::NewId() : glCreateProgram();  // (Vulkan: stage 5.4)
     std::string vulkan_dir = VulkanGlslDir(program);
     if (!vulkan_dir.empty()) {
         static const char *kStageFiles[kMaxShaderTypes] = {"vert.gl", "frag.gl", "geom.gl", "tesc.gl", "tese.gl"};
@@ -856,7 +863,7 @@ void Shaders::createProgram(int which_program) {
                 continue;
             }
             std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-            if (UseVulkan()) {
+            if (UseExplicitRenderer()) {
                 continue;  // (Vulkan: stage 5.4)
             }
             GLuint shader = glCreateShader(kStageTypes[t]);
@@ -898,7 +905,7 @@ void Shaders::createProgram(int which_program) {
     Shader *frag_shader = &shaders[program.shader_ids[_fragment]];
     if (frag_shader->depth_only == false) {
         if (frag_shader->bind_out_color) {
-            if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+            if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
                 glBindFragDataLocation(program.gl_program, 0, "out_color");
             }
             LOGI << "Binding out color for " << frag_shader->name << std::endl;
@@ -906,7 +913,7 @@ void Shaders::createProgram(int which_program) {
 
         if (frag_shader->particle == false) {
             if (frag_shader->bind_out_vel) {
-                if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+                if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
                     glBindFragDataLocation(program.gl_program, 1, "out_vel");
                     // Overgrowth Online (TAA): the motion, where the program has it
                     glBindFragDataLocation(program.gl_program, 2, "out_mv");
@@ -916,7 +923,7 @@ void Shaders::createProgram(int which_program) {
         }
     }
 
-    if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glAttachShader(program.gl_program, shaders[program.shader_ids[_vertex]].gl_shader);
         for (int i = _geom; i < kMaxShaderTypes; ++i) {
             if (program.shader_ids[i] >= 0) {
@@ -926,7 +933,7 @@ void Shaders::createProgram(int which_program) {
         glAttachShader(program.gl_program, shaders[program.shader_ids[_fragment]].gl_shader);
     }
     }  // (made from its source)
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         // Overgrowth Online (GL 4.6 stage 5.4): the program's stages from the SPIR-V
         // build, read by reflection (VkPrograms fills what GL's link gave: the default
         // block's members, the units it samples, its attribute locations)
@@ -955,7 +962,7 @@ void Shaders::createProgram(int which_program) {
             program.attrib_address_cache.clear();
             ReflectShadowBlock(program);
         } else if (!VkPrograms::Create(program.gl_program, vulkan_dir, program)) {
-            compile_failures.push_back("Vulkan program " + program.name + " (" + vulkan_dir + ")");
+            compile_failures.push_back("SPIR-V program " + program.name + " (" + vulkan_dir + ")");
         }
         program.commonShaderUniforms.assign(MAX_COMMON_UNIFORMS, -1);
         program.commonShaderUniforms[NORMAL_MATRIX] = returnShaderVariable("normalMatrix", which_program);
@@ -1117,7 +1124,7 @@ void Program::SetUniform(GLint uniformID, const mat4& value) {
     // note that this avoids all of the caching that would otherwise happen
     if (uniformID >= Shaders::kShadowUniformBase) {
         Shaders::Instance()->ShadowWrite(uniformID, &value, 1, 4, 4, false);
-    } else if (uniformID != -1 && !UseVulkan()) {
+    } else if (uniformID != -1 && !UseExplicitRenderer()) {
         glUniformMatrix4fv(uniformID, 1, GL_FALSE, value);
     }
 }
@@ -1125,7 +1132,7 @@ void Program::SetUniform(GLint uniformID, const mat4& value) {
 void Program::SetUniform(GLint uniformID, const mat3& value) {
     if (uniformID >= Shaders::kShadowUniformBase) {
         Shaders::Instance()->ShadowWrite(uniformID, &value, 1, 3, 3, false);
-    } else if (uniformID != -1 && !UseVulkan()) {
+    } else if (uniformID != -1 && !UseExplicitRenderer()) {
         glUniformMatrix3fv(uniformID, 1, GL_FALSE, value);
     }
 }
@@ -1152,7 +1159,7 @@ void Shaders::setProgram(int which) {
         }
         createProgram(which);
     }
-    if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUseProgram(programs[which].gl_program);
     }
     // Overgrowth Online (GL 4.6 stage 2.1): not every unit emptied any more, only
@@ -1168,7 +1175,7 @@ void Shaders::setProgram(int which) {
 // Stop using shaders
 void Shaders::noProgram() {
     if (bound_program == -1) return;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUseProgram(0);
     }
     bound_program = -1;
@@ -1257,7 +1264,7 @@ void Shaders::FlushShadowBlock() {
         program.shadow_dirty = false;
     }
     // (always bound: other code binds uniform buffers by index too)
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDraw::SetUniformBuffer(kDefaultBlockBinding, program.shadow_sent_buffer, program.shadow_sent_offset, program.shadow_data.size());
     } else {
         glBindBufferRange(GL_UNIFORM_BUFFER, kDefaultBlockBinding, program.shadow_sent_buffer, program.shadow_sent_offset, program.shadow_data.size());
@@ -1271,7 +1278,7 @@ static void ReflectShadowBlock(Program &program) {
     program.shadow_member_ids.clear();
     program.shadow_dirty = true;
     program.shadow_sent_frame = ~0ull;
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         return;  // (Vulkan: stage 5.4)
     }
     GLint num_blocks = 0;
@@ -1390,7 +1397,7 @@ void Shaders::SetUniformMat4(GLint var_id, const GLfloat *data) {
         }
     }
 
-    if (changed && !UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (changed && !UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniformMatrix4fv(var_id, 1, GL_FALSE, data);
     }
 }
@@ -1424,7 +1431,7 @@ void Shaders::SetUniformMat3(GLint var_id, const GLfloat *data) {
         }
     }
 
-    if (changed && !UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (changed && !UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniformMatrix3fv(var_id, 1, GL_FALSE, data);
     }
 }
@@ -1472,7 +1479,7 @@ void Shaders::SetUniformVec3(GLint var_id, const GLfloat *data) {
         }
     }
 
-    if (changed && !UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (changed && !UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniform3fv(var_id, 1, data);
     }
     CHECK_GL_ERROR();
@@ -1521,7 +1528,7 @@ void Shaders::SetUniformVec2(GLint var_id, const GLfloat *data) {
         }
     }
 
-    if (changed && !UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (changed && !UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniform2fv(var_id, 1, data);
     }
     CHECK_GL_ERROR();
@@ -1556,7 +1563,7 @@ void Shaders::SetUniformFloat(GLint var_id, const float &data) {
         value[0] = data;
     }
 
-    if (changed && !UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (changed && !UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniform1f(var_id, data);
     }
 }
@@ -1588,7 +1595,7 @@ void Shaders::SetUniformInt(GLint var_id, const int &data, ForceFlag force_flag)
         value[0] = (GLfloat)data;
     }
 
-    if ((changed || force_flag == kForce) && !UseVulkan()) {  // (Vulkan: stage 5.4)
+    if ((changed || force_flag == kForce) && !UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniform1i(var_id, data);
     }
 }
@@ -1615,7 +1622,7 @@ void Shaders::SetUniformMat4Array(GLint var_id, const std::vector<mat4> &transfo
         return;
     }
 
-    if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniformMatrix4fv(var_id, transforms.size(), GL_FALSE, &transforms[0].entries[0]);
     }
 }
@@ -1634,7 +1641,7 @@ void Shaders::SetUniformVec4Array(GLint var_id, const std::vector<vec4> &val) {
         return;
     }
 
-    if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniform4fv(var_id, val.size(), &val[0].entries[0]);
     }
 }
@@ -1653,7 +1660,7 @@ void Shaders::SetUniformVec3Array(GLint var_id, const std::vector<vec3> &val) {
         return;
     }
 
-    if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniform3fv(var_id, val.size(), &val[0].entries[0]);
     }
 }
@@ -1667,7 +1674,7 @@ void Shaders::SetUniformVec3Array(GLint var_id, const vec3 *val, int size) {
         return;
     }
 
-    if (!UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniform3fv(var_id, size, (const GLfloat *)val);
     }
 }
@@ -1695,7 +1702,7 @@ int Shaders::GetUBOBindIndex(int shader_id, const char *name) {
     if (iter == program->uniform_address_cache.end()) {
         int programHandle = program->gl_program;
         GLuint blockIndex;
-        if (UseVulkan()) {  // (by reflection)
+        if (UseExplicitRenderer()) {  // (by reflection)
             int b = VkPrograms::BlockIndex(program->gl_program, name);
             blockIndex = b < 0 ? GL_INVALID_INDEX : (GLuint)b;
         } else {
@@ -1756,7 +1763,7 @@ void Shaders::SetUniformVec4(GLint var_id, const GLfloat *data) {
         }
     }
 
-    if (changed && !UseVulkan()) {  // (Vulkan: stage 5.4)
+    if (changed && !UseExplicitRenderer()) {  // (Vulkan: stage 5.4)
         glUniform4fv(var_id, 1, data);
     }
     CHECK_GL_ERROR();
@@ -1780,7 +1787,7 @@ std::string GetShaderPath(const std::string &shader_name, const std::string &sha
 }
 
 void ShaderUniform::Submit() {
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         return;  // (Vulkan: stage 5.4)
     }
     switch (type) {

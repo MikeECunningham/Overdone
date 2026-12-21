@@ -4,6 +4,11 @@
 2. Extract **the whole ZIP** to a separate folder. Keep the DLLs and Data folder beside Overdone.exe.
 3. Run **Overdone.exe**. The game looks up Steam and its libraries at startup.
 
+On Windows, choose **DirectX 11**, **DirectX 12**, **Vulkan** or **OpenGL**
+under **Settings → Screen → Renderer**, then restart. The first time you
+load a level with a new renderer, the game may take a little longer to
+prepare its shaders. Use Vulkan for ray tracing and upscaling.
+
 If Windows reports a missing MSVCP140 or VCRUNTIME140 file, install the
 [Microsoft Visual C++ x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe).
 

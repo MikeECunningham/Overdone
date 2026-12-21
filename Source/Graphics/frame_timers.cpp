@@ -96,7 +96,7 @@ int windows_since_log = 0;
 Snapshot last;
 
 bool QueriesAvailable() {
-    if (UseVulkan()) {  // (Vulkan: the queue's timestamps, stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: the queue's timestamps, stage 5.6)
         return VkBackend::TimestampValidBits() > 0;
     }
     return GLAD_GL_VERSION_3_3 || GLAD_GL_ARB_timer_query;
@@ -263,7 +263,7 @@ bool OnRenderThread() {
 void Init() {
     render_thread = std::this_thread::get_id();
     have_thread = true;
-    g_debug_groups = config["gl_debug_groups"].toNumber<bool>() && (UseVulkan() || GLAD_GL_KHR_debug);  // (Vulkan: labels)
+    g_debug_groups = config["gl_debug_groups"].toNumber<bool>() && (UseExplicitRenderer() || GLAD_GL_KHR_debug);  // (Vulkan: labels)
     SetCpuZones(config["frame_timers_cpu"].toNumber<bool>());
     SetEnabled(config["frame_timers"].toNumber<bool>());
 }

@@ -5,6 +5,7 @@
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
 #include "vk_formats.h"
+#include <Graphics/render_backend.h>
 
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Logging/logdata.h>
@@ -366,6 +367,7 @@ Info ForGL(GLenum internal_format) {
             return Make(VK_FORMAT_D32_SFLOAT, kDepth, 4, 1);
         case GL_DEPTH_COMPONENT24:
         case GL_DEPTH_COMPONENT: {
+            if (UseDirect3D()) return Make(VK_FORMAT_D32_SFLOAT, kDepth, 4, 1);
             static const bool d24 = DepthUsable(VK_FORMAT_X8_D24_UNORM_PACK32);  // (not on AMD)
             return d24 ? Make(VK_FORMAT_X8_D24_UNORM_PACK32, kDepth, 4, 1) : Make(VK_FORMAT_D32_SFLOAT, kDepth, 4, 1);
         }

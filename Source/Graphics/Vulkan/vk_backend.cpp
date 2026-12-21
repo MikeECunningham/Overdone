@@ -9,6 +9,10 @@
 
 #include "vk_backend.h"
 #include "vk_ngx.h"
+#include "vk_compile.h"
+#include <Graphics/Direct3D/direct3d.h>
+#include <Internal/filesystem.h>
+#include <Internal/modid.h>
 
 #include <Logging/logdata.h>
 #include <Internal/config.h>
@@ -16,6 +20,12 @@
 
 #include <SDL.h>
 #include <SDL_vulkan.h>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <SDL_syswm.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -946,7 +956,39 @@ bool LoadVulkan() {
     return load_result == 1;
 }
 
+#ifdef _WIN32
+static void Direct3DLog(const char* data, size_t length) {
+    const std::string message(data, length);
+    if (message.find(" on ") != std::string::npos && message.compare(0, 9, "Direct3D ") == 0) {
+        LOGI << message << std::endl;
+    } else {
+        LOGE << "Direct3D: " << message << std::endl;
+    }
+}
+#endif
+
 bool Init(SDL_Window* window, bool vsync, int validation) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        SDL_SysWMinfo info = {};
+        SDL_VERSION(&info.version);
+        if (!SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WINDOWS || !VkCompile::Available()) {
+            return false;
+        }
+        const std::string cache = GetWritePath(CoreGameModID) + "Data/Direct3D";
+        if (!Direct3D::dx_start(static_cast<uint32_t>(g_render_backend), info.info.win.window, vsync,
+                                cache.data(), cache.size(), Direct3DLog)) {
+            return false;
+        }
+        s.window = window;
+        s.vsync = vsync;
+        char name[512];
+        const size_t length = Direct3D::dx_name(name, sizeof(name));
+        s.description = std::string(name, length) + " (" + RendererName() + ")";
+        s.properties.vendorID = Direct3D::dx_vendor();
+        return true;
+    }
+#endif
     if (!LoadVulkan()) {
         return false;
     }
@@ -964,6 +1006,14 @@ bool Init(SDL_Window* window, bool vsync, int validation) {
 }
 
 void Shutdown() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        for (auto& dispose : s.before_shutdown) dispose();
+        Direct3D::dx_shutdown();
+        s = State();
+        return;
+    }
+#endif
     if (s.device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(s.device);
         for (std::function<void()>& f : s.before_shutdown) {
@@ -1007,17 +1057,30 @@ bool Ready() {
 }
 
 void GetDrawableSize(SDL_Window* window, int* width, int* height) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        SDL_GetWindowSize(window, width, height);
+        return;
+    }
+#endif
     SDL_Vulkan_GetDrawableSize(window, width, height);
 }
 
 void WindowSize(int* width, int* height) {
     *width = *height = 0;
     if (s.window != NULL) {
-        SDL_Vulkan_GetDrawableSize(s.window, width, height);
+        GetDrawableSize(s.window, width, height);
     }
 }
 
 void SetVsync(bool vsync) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        Direct3D::dx_vsync(vsync);
+        s.vsync = vsync;
+        return;
+    }
+#endif
     if (vsync != s.vsync) {
         s.vsync = vsync;
         s.swapchain_stale = true;
@@ -1124,6 +1187,11 @@ void Present(const float clear_color[4], const std::function<void(VkImage, uint3
 }
 
 uint64_t FramesPresented() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_frames();
+    }
+#endif
     return s.presented;
 }
 
@@ -1192,6 +1260,11 @@ uint64_t CompletedSerial() {
 }
 
 void Flush() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_wait();
+    }
+#endif
     if (!s.ready) {
         return;
     }
@@ -1327,6 +1400,12 @@ bool DeviceLocalMemoryAvailable(uint64_t& bytes) {
 }
 
 std::string MemoryDescription() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return std::to_string(Direct3D::dx_stat(1) >> 20) + " MiB in textures, " +
+               std::to_string(Direct3D::dx_stat(3) >> 20) + " MiB in buffers";
+    }
+#endif
     if (s.allocator == VK_NULL_HANDLE) {
         return std::string();
     }

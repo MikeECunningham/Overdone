@@ -97,7 +97,7 @@ template <typename T>
 bool Bind(Library lib, const char* name, T* fn) {
     *fn = (T)Symbol(lib, name);
     if (!*fn) {
-        LOGE << "Vulkan: " << name << " is missing from glslang" << std::endl;
+        LOGE << "SPIR-V: " << name << " is missing from glslang" << std::endl;
     }
     return *fn != NULL;
 }
@@ -169,7 +169,7 @@ bool Load() {
 #else
         const char* libraries = "libglslang.so and libglslang-default-resource-limits.so";
 #endif
-        LOGE << "Vulkan: no glslang (" << libraries << " beside the game or on the library path): programs missing from "
+        LOGE << "SPIR-V: no glslang (" << libraries << " beside the game or on the library path): programs missing from "
                 "the SPIR-V build can't be made"
              << std::endl;
         return false;
@@ -203,7 +203,7 @@ bool Load() {
     char buf[64];
     snprintf(buf, sizeof(buf), "%d.%d.%d%s%s", v.major, v.minor, v.patch, v.flavor && *v.flavor ? "-" : "", v.flavor ? v.flavor : "");
     g.version = buf;
-    LOGI << "Vulkan: programs missing from the SPIR-V build are compiled with glslang " << g.version << " (" << g.from << ")" << std::endl;
+    LOGI << "SPIR-V: programs missing from the SPIR-V build are compiled with glslang " << g.version << " (" << g.from << ")" << std::endl;
     g.ok = g.resource != NULL;
     return g.ok;
 }
@@ -601,7 +601,7 @@ std::string ShippedDir() {
             const DWORD attributes = GetFileAttributesW(folder.c_str());
             if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
                 dir = std::string(UTF8fromUTF16(folder).c_str()) + "/";
-                LOGI << "Vulkan: shipped shaders in " << dir << std::endl;
+                LOGI << "SPIR-V: shipped shaders in " << dir << std::endl;
             }
         }
     }
@@ -613,11 +613,15 @@ std::string ShippedDir() {
         struct stat attributes;
         if (stat(folder.c_str(), &attributes) == 0 && S_ISDIR(attributes.st_mode)) {
             dir = folder + "/";
-            LOGI << "Vulkan: shipped shaders in " << dir << std::endl;
+            LOGI << "SPIR-V: shipped shaders in " << dir << std::endl;
         }
     }
 #endif
     return dir;
+}
+
+bool Available() {
+    return Load();
 }
 
 std::string ProgramDir(const std::string& name, const char* const sources[kStages]) {
@@ -649,19 +653,19 @@ std::string ProgramDir(const std::string& name, const char* const sources[kStage
     std::vector<uint32_t> spirv[kStages];
     std::string error;
     if (!Compile(sources, spirv, &error)) {
-        LOGE << "Vulkan: " << name << " doesn't compile: " << error.substr(0, 2000) << std::endl;
+        LOGE << "SPIR-V: " << name << " doesn't compile: " << error.substr(0, 2000) << std::endl;
         return std::string();
     }
     CreateParentDirs(done);
     for (int s = 0; s < kStages; ++s) {
         if (!spirv[s].empty() && !Write(dir + "/" + kFiles[s], spirv[s].data(), spirv[s].size() * 4)) {
-            LOGE << "Vulkan: can't write " << dir << "/" << kFiles[s] << std::endl;
+            LOGE << "SPIR-V: can't write " << dir << "/" << kFiles[s] << std::endl;
             return std::string();
         }
     }
     const std::string note = name + "\n";
     Write(done, note.c_str(), note.size());
-    LOGI << "Vulkan: compiled " << name << " (" << (SDL_GetTicks() - start) << " ms)" << std::endl;
+    LOGI << "SPIR-V: compiled " << name << " (" << (SDL_GetTicks() - start) << " ms)" << std::endl;
     return dir;
 }
 

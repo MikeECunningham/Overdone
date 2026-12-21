@@ -26,6 +26,7 @@
 #include <Graphics/graphics.h>
 #include <Graphics/render_backend.h>
 #include <Graphics/Vulkan/vk_gl.h>
+#include <Graphics/Direct3D/direct3d.h>
 #include <Logging/logdata.h>
 #include <Utility/assert.h>
 #include <Internal/profiler.h>
@@ -167,7 +168,7 @@ void VBORingContainer::Fill(GLuint size, void* data) {
                 PROFILER_ENTER(g_profiler_ctx, "Create VBORingContainer buffer");
             }
             storage_size = storage_size_hint;
-            if (UseVulkan()) {
+            if (UseExplicitRenderer()) {
                 vkgl::NamedBufferData(gl_VBO, storage_size, NULL, hint);
             } else {
                 glBufferData(target, storage_size, NULL, hint);
@@ -178,7 +179,7 @@ void VBORingContainer::Fill(GLuint size, void* data) {
 
         const bool kUseMapBufferRange = false;
         if (kUseMapBufferRange) {
-            if (UseVulkan()) {
+            if (UseExplicitRenderer()) {
                 void* mapped = vkgl::MapNamedBufferRange(gl_VBO, next_offset, used_size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
                 memcpy(mapped, data, used_size);
                 vkgl::UnmapNamedBuffer(gl_VBO);
@@ -189,7 +190,7 @@ void VBORingContainer::Fill(GLuint size, void* data) {
             }
         } else {
             PROFILER_ZONE(g_profiler_ctx, "glBufferSubData");
-            if (UseVulkan()) {
+            if (UseExplicitRenderer()) {
                 vkgl::NamedBufferSubData(gl_VBO, next_offset, used_size, data);
             } else {
                 glBufferSubData(target, next_offset, used_size, data);
@@ -378,6 +379,9 @@ FrameRing::Allocation FrameRing::Allocate(size_t size, size_t alignment) {
             a.buffer = ring_buffer;
             a.offset = (GLuint)at;
             a.ptr = ring_ptr + at;
+#ifdef _WIN32
+            if (UseDirect3D()) Direct3D::dx_written(ring_buffer, at, size);
+#endif
             return a;
         }
         if (ReleaseOldest()) {

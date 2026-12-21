@@ -822,7 +822,7 @@ void Textures::SetSamplingi(Texture& tex, GLenum pname, GLint value) {
     if (tex.tex_target == GL_TEXTURE_2D_MULTISAMPLE) {
         return;  // (never sampled: no sampling state)
     }
-    if (!UseVulkan()) {  // (Vulkan: samplers carry it)
+    if (!UseExplicitRenderer()) {  // (Vulkan: samplers carry it)
         glTextureParameteri(tex.gl_texture_id, pname, value);
     }
     SamplerState& st = tex.sampler;
@@ -843,7 +843,7 @@ void Textures::SetSamplingf(Texture& tex, GLenum pname, float value) {
     if (pname == GL_TEXTURE_MAX_ANISOTROPY_EXT) {
         value = std::max(1.0f, value);  // (anisotropy off is 0 in the config: 1 here, 0 is an invalid value)
     }
-    if (!UseVulkan()) {  // (Vulkan: samplers carry it)
+    if (!UseExplicitRenderer()) {  // (Vulkan: samplers carry it)
         glTextureParameterf(tex.gl_texture_id, pname, value);
     }
     SamplerState& st = tex.sampler;
@@ -861,7 +861,7 @@ void Textures::SamplingChanged(Texture& tex) {
     for (unsigned int unit = 0; unit < _texture_units; ++unit) {
         if (bound_texture[unit] != INVALID_ID && &textures[bound_texture[unit]] == &tex) {
             unit_sampler_[unit] = SamplerFor(tex);
-            if (!UseVulkan()) {  // (Vulkan: the descriptors read UnitBinding)
+            if (!UseExplicitRenderer()) {  // (Vulkan: the descriptors read UnitBinding)
                 glBindSampler(unit, unit_sampler_[unit]);
             }
         }
@@ -924,7 +924,7 @@ SamplerState Textures::GetSamplerState(const TextureRef& tex_ref) {
 void Textures::BindSampler(int which_unit, const SamplerState& state) {
     const GLuint sampler = GetSampler(state);
     unit_sampler_[which_unit] = sampler;
-    if (!UseVulkan()) {  // (Vulkan: the descriptors read UnitBinding)
+    if (!UseExplicitRenderer()) {  // (Vulkan: the descriptors read UnitBinding)
         glBindSampler(which_unit, sampler);
     }
 }
@@ -2479,7 +2479,7 @@ unsigned int Textures::makeBufferTextureInternal(size_t size, GLint internal_for
 
     GLVK(GenBuffers)(1, &texture.gl_buffer_id);
     CHECK_GL_ERROR();
-    if (UseVulkan()) {  // (the buffer by its name: no binding point)
+    if (UseExplicitRenderer()) {  // (the buffer by its name: no binding point)
         vkgl::NamedBufferData(texture.gl_buffer_id, size, data, GL_DYNAMIC_DRAW);
     } else {
         glBindBuffer(GL_TEXTURE_BUFFER, texture.gl_buffer_id);
@@ -2600,7 +2600,7 @@ void Textures::RebindTexture(int unit) {
         const GLuint sampler = texture.tex_target == GL_TEXTURE_BUFFER ? 0 : SamplerFor(texture);
         unit_texture_[unit][KindOf(texture.cube_map ? GL_TEXTURE_CUBE_MAP : texture.tex_target)] = texture.gl_texture_id;
         unit_sampler_[unit] = sampler;
-        if (!UseVulkan()) {  // (Vulkan: the descriptors read UnitBinding)
+        if (!UseExplicitRenderer()) {  // (Vulkan: the descriptors read UnitBinding)
             glBindTextureUnit(unit, texture.gl_texture_id);
             glBindSampler(unit, sampler);
         }
@@ -2609,7 +2609,7 @@ void Textures::RebindTexture(int unit) {
 
 void Textures::SetActiveTexture(int which_unit) {
     if (active_texture != which_unit) {
-        if (!UseVulkan()) {  // (Vulkan: units have no active one)
+        if (!UseExplicitRenderer()) {  // (Vulkan: units have no active one)
             glActiveTexture(GL_TEXTURE0 + which_unit);
         }
         active_texture = which_unit;
@@ -2664,7 +2664,7 @@ void Textures::bindTexture(const unsigned int& which_texture, int which_unit) {
             if (old_tex_target != GL_NONE) {
                 unit_texture_[which_unit][KindOf(old_tex_target)] = 0;
             }
-            if (old_tex_target != GL_NONE && !UseVulkan()) {  // (Vulkan: the descriptors read UnitBinding)
+            if (old_tex_target != GL_NONE && !UseExplicitRenderer()) {  // (Vulkan: the descriptors read UnitBinding)
                 // that target only, as before (glBindTextureUnit(unit, 0) would
                 // empty the unit's other targets too: see ClearUnits)
                 glActiveTexture(GL_TEXTURE0 + which_unit);
@@ -2691,7 +2691,7 @@ void Textures::InvalidateBindCacheInternal() {
             if (target == GL_TEXTURE_2D || target == GL_TEXTURE_CUBE_MAP) {
                 unit_texture_[i][KindOf(target)] = 0;
             }
-            if ((target == GL_TEXTURE_2D || target == GL_TEXTURE_CUBE_MAP) && !UseVulkan()) {  // (Vulkan: the descriptors read UnitBinding)
+            if ((target == GL_TEXTURE_2D || target == GL_TEXTURE_CUBE_MAP) && !UseExplicitRenderer()) {  // (Vulkan: the descriptors read UnitBinding)
                 glActiveTexture(GL_TEXTURE0 + i);
                 glBindTexture(target, 0);
             }
@@ -2699,7 +2699,7 @@ void Textures::InvalidateBindCacheInternal() {
         }
     }
     // Code with bare GL calls after this expects unit 0 active
-    if (!UseVulkan()) {  // (Vulkan: units have no active one)
+    if (!UseExplicitRenderer()) {  // (Vulkan: units have no active one)
         glActiveTexture(GL_TEXTURE0);
     }
     active_texture = 0;
@@ -2877,7 +2877,7 @@ void Textures::UnitBinding(int unit, UnitKind kind, GLuint* texture, GLuint* sam
 }
 
 void Textures::BindFrameRingTexels(int unit) {
-    if (!UseVulkan()) {  // (Vulkan: the descriptors read UnitBinding)
+    if (!UseExplicitRenderer()) {  // (Vulkan: the descriptors read UnitBinding)
         glBindTextureUnit(unit, FrameRing::BufferTexture());
         glBindSampler(unit, 0);
     }
@@ -2908,7 +2908,7 @@ void Textures::ClearUnits(const std::vector<int>& units) {
             if (target == GL_TEXTURE_2D || target == GL_TEXTURE_CUBE_MAP) {
                 unit_texture_[unit][KindOf(target)] = 0;
             }
-            if ((target == GL_TEXTURE_2D || target == GL_TEXTURE_CUBE_MAP) && !UseVulkan()) {  // (Vulkan: the descriptors read UnitBinding)
+            if ((target == GL_TEXTURE_2D || target == GL_TEXTURE_CUBE_MAP) && !UseExplicitRenderer()) {  // (Vulkan: the descriptors read UnitBinding)
                 glActiveTexture(GL_TEXTURE0 + unit);
                 glBindTexture(target, 0);
                 glActiveTexture(GL_TEXTURE0 + active_texture);  // (bare GL code expects its unit)
@@ -3188,13 +3188,13 @@ void Textures::updateBufferTexture(TextureRef& texture_ref, size_t size, const v
     LOG_ASSERT(texture.gl_texture_id != 0);
     LOG_ASSERT(texture.gl_buffer_id != 0);
     LOG_ASSERT(texture.tex_target == GL_TEXTURE_BUFFER);
-    if (!UseVulkan()) {  // (Vulkan: the buffer by its name, no binding point)
+    if (!UseExplicitRenderer()) {  // (Vulkan: the buffer by its name, no binding point)
         glBindBuffer(GL_TEXTURE_BUFFER, texture.gl_buffer_id);
     }
     if (size > texture.size) {
         PROFILER_ZONE(g_profiler_ctx, "Resize buffer");
         // resize the buffer
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             vkgl::NamedBufferData(texture.gl_buffer_id, size, NULL, GL_DYNAMIC_DRAW);
         } else {
             glBufferData(GL_TEXTURE_BUFFER, size, NULL, GL_DYNAMIC_DRAW);
@@ -3202,7 +3202,7 @@ void Textures::updateBufferTexture(TextureRef& texture_ref, size_t size, const v
         texture.size = size;
     } else {
         PROFILER_ZONE(g_profiler_ctx, "Discard? buffer");
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             vkgl::NamedBufferData(texture.gl_buffer_id, texture.size, NULL, GL_DYNAMIC_DRAW);
         } else {
             glBufferData(GL_TEXTURE_BUFFER, texture.size, NULL, GL_DYNAMIC_DRAW);
@@ -3215,7 +3215,7 @@ void Textures::updateBufferTexture(TextureRef& texture_ref, size_t size, const v
         // Again, i don't believe that using unsynchronized here is necessarily safe, can we guarantee this?
         // same as in vbocontainer
         void* mapped;
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             mapped = vkgl::MapNamedBufferRange(texture.gl_buffer_id, 0, size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
         } else {
             mapped = glMapBufferRange(GL_TEXTURE_BUFFER, 0, size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
@@ -3226,14 +3226,14 @@ void Textures::updateBufferTexture(TextureRef& texture_ref, size_t size, const v
             PROFILER_ZONE(g_profiler_ctx, "memcpy");
             memcpy(mapped, data, size);
         }
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             vkgl::UnmapNamedBuffer(texture.gl_buffer_id);
         } else {
             glUnmapBuffer(GL_TEXTURE_BUFFER);
         }
     } else {
         PROFILER_ZONE(g_profiler_ctx, "glBufferSubData");
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             vkgl::NamedBufferSubData(texture.gl_buffer_id, 0, size, data);
         } else {
             glBufferSubData(GL_TEXTURE_BUFFER, 0, size, data);

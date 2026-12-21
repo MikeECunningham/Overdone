@@ -80,7 +80,7 @@ With Vulkan active, use **Settings → Ray Tracing → Denoiser → NVIDIA NRD**
 
 ## Windows
 
-Install Git, CMake and Visual Studio 2022 with **Desktop development with C++**, the MSVC compiler and a Windows SDK. Python 3 is needed for the automated regression tools. Use a VS 2022 Developer PowerShell and run these commands from the checkout's root:
+Install Git, CMake, [stable Rust for Windows x64](https://rustup.rs/) (MSVC toolchain) and Visual Studio 2022 with **Desktop development with C++**, the MSVC compiler and a Windows SDK. Python 3 is needed for the automated regression tools. Use a VS 2022 Developer PowerShell and run these commands from the checkout's root:
 
 ```powershell
 $gamePath = "C:/Program Files (x86)/Steam/steamapps/common/Overgrowth"
@@ -97,7 +97,9 @@ $profilePath = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Wolfire/
 
 Replace `$gamePath` with the installation folder found through Steam. Visual Studio uses multiple configurations in one build directory: `--config Release` selects the optimized executable. Run it with the DLLs CMake places beside it.
 
-For Vulkan, install the matching Vulkan SDK and expose `VULKAN_SDK`, or put `glslang.dll` and `glslang-default-resource-limits.dll` beside `OvergrowthOnline.exe`. The optional DLSS, FSR and NRD SDKs are separate from the default build.
+On Windows 10 or 11 x64, select **DirectX 11**, **DirectX 12**, **Vulkan** or **OpenGL** under **Settings → Screen → Renderer**, then restart. OpenGL is the default. For a one-off test, append `-c "renderer: d3d12"` or `-c "renderer: d3d11"` to the launch command. Ray tracing and upscaling require Vulkan.
+
+CMake builds the Direct3D renderer with Cargo. Both DirectX and Vulkan use glslang. When `VULKAN_SDK` does not provide the DLLs, CMake builds glslang 16.2.0 and places the DLLs beside the game. To supply them yourself, configure with `-DOVERDONE_BUILD_SHADER_RUNTIME=OFF` and put `glslang.dll` and `glslang-default-resource-limits.dll` beside `OvergrowthOnline.exe`. The optional DLSS, FSR and NRD SDKs are separate from the default build.
 
 ### Local Windows DLSS builds
 
@@ -108,7 +110,7 @@ cmake -S Projects -B Build -DOVERDONE_FETCH_DLSS=ON
 cmake --build Build --config Release --parallel 6
 ```
 
-CMake fetches the pinned 310.9.16 SDK from NVIDIA into `%LOCALAPPDATA%\Overdone\SDK`, shared with Lichenthrope. Supply `-DDLSS_SDK="C:/path/to/DLSS"` to use an installed copy. With automatic setup enabled, CMake also builds the glslang DLLs from Khronos sources if `VULKAN_SDK` does not provide them. Use the Vulkan renderer and select DLSS under **Settings → Screen**.
+CMake fetches the pinned 310.9.16 SDK from NVIDIA into `%LOCALAPPDATA%\Overdone\SDK`, shared with Lichenthrope. Supply `-DDLSS_SDK="C:/path/to/DLSS"` to use an installed copy. Use the Vulkan renderer and select DLSS under **Settings → Screen**.
 
 The enabled build places the runtime DLLs and license beside the executable for local testing. Keep this build separate from public packages. [NVIDIA’s terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) set additional conditions for distribution. A fresh checkout builds without downloading the SDK unless you opt in.
 

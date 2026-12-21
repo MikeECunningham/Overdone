@@ -56,7 +56,7 @@ Local builds use your system's libraries. To play on another computer, use the r
 
 ## Windows
 
-Install CMake and Visual Studio 2022 with **Desktop development with C++** and a Windows SDK. Open a VS 2022 Developer PowerShell in the checkout's root:
+Install CMake, [stable Rust for x64 MSVC](https://rustup.rs/) and Visual Studio 2022 with **Desktop development with C++** and a Windows SDK. Open a VS 2022 Developer PowerShell in the checkout's root:
 
 ```powershell
 $gamePath = "C:/Program Files (x86)/Steam/steamapps/common/Overgrowth"

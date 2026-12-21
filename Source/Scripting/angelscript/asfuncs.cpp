@@ -7101,6 +7101,14 @@ int AS_GetMonitorCount() {
 // Overgrowth Online (RT): what the ray tracing can use on this PC, for the settings menu:
 // 1 the Vulkan renderer runs, 2 its GPU ray traces, 4 NVIDIA NRD is there, 8 DLSS Ray
 // Reconstruction is, 16 reflections and 32 GI are supported
+bool AS_SupportsDirect3D() {
+#ifdef _WIN32
+    return true;
+#else
+    return false;
+#endif
+}
+
 int AS_RayTracingSupport() {
     int support = 0;
     if (UseVulkan()) {
@@ -7251,6 +7259,9 @@ void AttachConfig(ASContext* context) {
                                     asCALL_CDECL);
     context->RegisterGlobalFunction("int GetMonitorCount()",
                                     asFUNCTION(AS_GetMonitorCount),
+                                    asCALL_CDECL);
+    context->RegisterGlobalFunction("bool SupportsDirect3D()",
+                                    asFUNCTION(AS_SupportsDirect3D),
                                     asCALL_CDECL);
     context->RegisterGlobalFunction("int RayTracingSupport()",
                                     asFUNCTION(AS_RayTracingSupport),

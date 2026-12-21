@@ -7,6 +7,7 @@
 #include <volk.h>
 
 #include "vk_draw.h"
+#include <Graphics/Direct3D/direct3d.h>
 
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_compile.h>
@@ -101,6 +102,55 @@ Target Resolve(const Target& t) {
     r.depth.texture = window_depth;
     return r;
 }
+
+#ifdef _WIN32
+Direct3D::Target DirectTarget() {
+    const Target dst = Resolve(target);
+    const auto attachment = [](const TargetAttachment& a) -> Direct3D::Attachment {
+        return {a.texture, a.level, a.layer};
+    };
+    Direct3D::Target result = {};
+    result.count = draw_count < 0 ? dst.num_color : std::min(dst.num_color, draw_count);
+    for (uint32_t i = 0; i < result.count; ++i) result.colors[i] = attachment(dst.color[i]);
+    result.depth = attachment(dst.depth);
+    return result;
+}
+
+Textures::UnitKind UnitKind(const VkPrograms::Binding& b) {
+    if (b.type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) return Textures::kUnitBuffer;
+    switch (b.view) {
+        case VK_IMAGE_VIEW_TYPE_CUBE: return Textures::kUnitCube;
+        case VK_IMAGE_VIEW_TYPE_2D_ARRAY: return Textures::kUnit2DArray;
+        case VK_IMAGE_VIEW_TYPE_3D: return Textures::kUnit3D;
+        case VK_IMAGE_VIEW_TYPE_CUBE_ARRAY: return Textures::kUnitCubeArray;
+        default: return b.multisampled ? Textures::kUnit2DMultisample : Textures::kUnit2D;
+    }
+}
+
+void DirectDraw(const State& st, const VkPrograms::Info& program, const Direct3D::Command& command) {
+    auto dst = DirectTarget();
+    Direct3D::State state = {};
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < dst.count && i < program.color_outputs; ++i) {
+        mask |= uint32_t(st.color_mask & 15) << (4 * i);
+    }
+    state.style = {st.blend, st.blend_src, st.blend_dst, st.blend_alpha_src, st.blend_alpha_dst,
+                   st.depth_test, st.depth_write, st.depth_func, st.cull, st.polygon_offset,
+                   st.alpha_to_coverage, mask, st.wireframe};
+    std::copy_n(st.viewport, 4, state.viewport);
+    std::copy_n(st.scissor, 4, state.scissor);
+    state.clip = st.scissor_test;
+    Direct3D::TextureUnit units[64] = {};
+    Textures* textures = Textures::Instance();
+    for (const auto& b : program.bindings) {
+        if (b.unit < 64 && (b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || b.type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)) {
+            auto& unit = units[b.unit];
+            textures->UnitBinding(static_cast<int>(b.unit), UnitKind(b), &unit.texture, &unit.sampler);
+        }
+    }
+    Direct3D::dx_draw(&dst, &state, &command, units);
+}
+#endif
 
 bool SameTarget(const Target& a, const Target& b) {
     if (a.num_color != b.num_color || !(a.depth == b.depth)) {
@@ -856,6 +906,15 @@ void StopWarm() {
 }
 
 void ResetForShutdown() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        rendering = vertex_input_set = false;
+        window_color = window_depth = 0;
+        target = Target();
+        draw_count = -1;
+        return;
+    }
+#endif
     StopWarm();
     rendering = false;
     window_color = window_depth = 0;  // (vk_gl destroys them, and the stand-ins)
@@ -886,6 +945,14 @@ void SetDrawCount(int count) {
 }
 
 void Clear(bool color, bool depth, const float rgba[4], bool scissor_test, const int scissor[4]) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        const auto dst = DirectTarget();
+        const float zero[4] = {};
+        const int full[4] = {};
+        return Direct3D::dx_clear(&dst, color, depth, rgba ? rgba : zero, scissor_test, scissor ? scissor : full);
+    }
+#endif
     if (rendering && depth && active.depth_read_only) {
         EndRendering();
     }
@@ -927,6 +994,21 @@ void Clear(bool color, bool depth, const float rgba[4], bool scissor_test, const
 // ---- vertex input and blocks
 
 void SetVertexInput(const VertexInput& input) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        Direct3D::Input layout = {};
+        for (const auto& a : input.attribs) {
+            if (layout.len == 32) break;
+            layout.attrs[layout.len++] = {a.location, a.binding, uint32_t(a.size), a.type, a.normalized, a.offset};
+        }
+        for (int i = 0; i < VertexInput::kMaxBindings; ++i) {
+            layout.streams[i] = {input.buffers[i], uint32_t(input.offsets[i]), uint32_t(input.strides[i]), input.divisors[i]};
+        }
+        layout.indices = input.element_buffer;
+        vertex_input_set = true;
+        return Direct3D::dx_input(&layout);
+    }
+#endif
     vertex_input = input;
     vertex_input_set = true;
     vertex_input_hash = VertexHash(input);
@@ -937,6 +1019,11 @@ void ClearVertexInput() {
 }
 
 void SetUniformBuffer(uint32_t binding, GLuint buffer, size_t offset, size_t size) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_uniform(binding, buffer, offset, size);
+    }
+#endif
     if (binding < sizeof(ubos) / sizeof(ubos[0])) {
         ubos[binding].buffer = buffer;
         ubos[binding].offset = offset;
@@ -953,6 +1040,11 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
         ++skipped;
         return;
     }
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return DirectDraw(st, *prog, {program, mode, first, count, indexed ? index_type : 0u, uint32_t(index_offset), instances});
+    }
+#endif
     if (indexed && index_type == GL_UNSIGNED_BYTE) {
         LogOnce("8-bit indices (not supported)");
         ++skipped;
@@ -1213,6 +1305,12 @@ void Draw(const State& st, GLuint program, GLenum mode, uint32_t first, uint32_t
 // ---- the window
 
 void Present() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        EnsureWindow();
+        return Direct3D::dx_present(window_color);
+    }
+#endif
     EndRendering();
     if (window_color == 0) {
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -1425,6 +1523,15 @@ void StopWarmUp() {
 }
 
 Stats GetStats() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        Stats stats;
+        stats.draws = Direct3D::dx_stat(8);
+        stats.skipped = Direct3D::dx_stat(10) + skipped;
+        stats.pipelines = Direct3D::dx_stat(9);
+        return stats;
+    }
+#endif
     Stats s;
     s.draws = draws;
     s.pipelines = pipelines.size();

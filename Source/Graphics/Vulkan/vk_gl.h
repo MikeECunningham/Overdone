@@ -25,7 +25,7 @@
 
 // The GL call, or its Vulkan twin on the Vulkan renderer:
 //   GLVK(TextureStorage2D)(id, levels, format, width, height);
-#define GLVK(name) (UseVulkan() ? &vkgl::name : gl##name)
+#define GLVK(name) (UseExplicitRenderer() ? &vkgl::name : gl##name)
 
 namespace vkgl {
 

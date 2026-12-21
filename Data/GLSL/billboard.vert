@@ -16,8 +16,31 @@
 #version 150
 #extension GL_ARB_shading_language_420pack : enable
 
-in vec3 vert_attrib;
+#ifdef BILLBOARD_QUAD
+// Generate the same strip as billboard.geom directly from the four vertex IDs.
+uniform vec2 billboardDim;
+uniform mat4 mv;
+uniform mat4 p;
+uniform float scale;
+out vec2 uv;
 
-void main() {    
+void main() {
+    uv = vec2(1 - (gl_VertexIndex & 1), gl_VertexIndex >> 1);
+    vec2 offset = (uv - vec2(0.5)) * billboardDim * scale;
+    vec4 origin = mv[3];
+    #ifdef SCREENSPACE_SCALING
+        gl_Position = p * origin;
+        gl_Position.xy += offset * gl_Position.w;
+    #else
+        gl_Position = p * (origin + vec4(offset, 0, 0));
+    #endif
+    #ifdef FLIP_Y
+        uv.y = 1.0 - uv.y;
+    #endif
+}
+#else
+in vec3 vert_attrib;
+void main() {
     gl_Position = vec4(vert_attrib, 1.0);
-} 
+}
+#endif

@@ -5,6 +5,7 @@
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
 #include "vk_programs.h"
+#include <Graphics/Direct3D/direct3d.h>
 
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_rt.h>
@@ -151,6 +152,9 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
     bool ok = true;
     VkDevice device = VkBackend::Device();
 
+#ifdef _WIN32
+    std::vector<uint32_t> vertex, pixel;
+#endif
     for (const StageFile& sf : kStages) {
         std::vector<uint32_t> code;
         if (!ReadFile(dir + "/" + sf.file, code)) {
@@ -317,6 +321,13 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
         }
         spvReflectDestroyShaderModule(&module);
 
+#ifdef _WIN32
+        if (UseDirect3D()) {
+            if (sf.stage == VK_SHADER_STAGE_VERTEX_BIT) vertex.swap(code);
+            if (sf.stage == VK_SHADER_STAGE_FRAGMENT_BIT) pixel.swap(code);
+            continue;
+        }
+#endif
         VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         mi.codeSize = code.size() * 4;
         mi.pCode = code.data();
@@ -344,33 +355,41 @@ bool Create(GLuint name, const std::string& dir, Program& program) {
         lb.push_back(b);
         info->bindings.push_back(kv.second);
     }
-    const uint32_t max_push = VkBackend::MaxPushDescriptors();
-    if (lb.size() > max_push) {
-        LOGE << "Vulkan: " << program.name << " reads " << lb.size() << " descriptors, more than the " << max_push << " a push set holds" << std::endl;
-        ok = false;
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        ok = ok && !vertex.empty() && !pixel.empty() &&
+             Direct3D::dx_program(name, vertex.data(), vertex.size(), pixel.data(), pixel.size());
     }
-    VkDescriptorSetLayoutCreateInfo sli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    sli.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    sli.bindingCount = (uint32_t)lb.size();
-    sli.pBindings = lb.data();
-    if (ok && vkCreateDescriptorSetLayout(device, &sli, NULL, &info->set_layout) != VK_SUCCESS) {
-        ok = false;
-    }
-    VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 1;
-    pli.pSetLayouts = &info->set_layout;
-    // (Overgrowth Online RT: a program tracing reflections reads VkRt's texture slots as set 1)
-    const VkDescriptorSetLayout with_rt[2] = {info->set_layout, info->traces ? VkRt::TexturesLayout() : VK_NULL_HANDLE};
-    if (info->traces) {
-        if (with_rt[1] == VK_NULL_HANDLE) {
-            LOGE << "Vulkan: " << program.name << " traces rays, but ray tracing isn't running" << std::endl;
+#endif
+    if (UseVulkan()) {
+        const uint32_t max_push = VkBackend::MaxPushDescriptors();
+        if (lb.size() > max_push) {
+            LOGE << "Vulkan: " << program.name << " reads " << lb.size() << " descriptors, more than the " << max_push << " a push set holds" << std::endl;
             ok = false;
         }
-        pli.setLayoutCount = 2;
-        pli.pSetLayouts = with_rt;
-    }
-    if (ok && vkCreatePipelineLayout(device, &pli, NULL, &info->layout) != VK_SUCCESS) {
-        ok = false;
+        VkDescriptorSetLayoutCreateInfo sli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        sli.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        sli.bindingCount = (uint32_t)lb.size();
+        sli.pBindings = lb.data();
+        if (ok && vkCreateDescriptorSetLayout(device, &sli, NULL, &info->set_layout) != VK_SUCCESS) {
+            ok = false;
+        }
+        VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &info->set_layout;
+        // (Overgrowth Online RT: a program tracing reflections reads VkRt's texture slots as set 1)
+        const VkDescriptorSetLayout with_rt[2] = {info->set_layout, info->traces ? VkRt::TexturesLayout() : VK_NULL_HANDLE};
+        if (info->traces) {
+            if (with_rt[1] == VK_NULL_HANDLE) {
+                LOGE << "Vulkan: " << program.name << " traces rays, but ray tracing isn't running" << std::endl;
+                ok = false;
+            }
+            pli.setLayoutCount = 2;
+            pli.pSetLayouts = with_rt;
+        }
+        if (ok && vkCreatePipelineLayout(device, &pli, NULL, &info->layout) != VK_SUCCESS) {
+            ok = false;
+        }
     }
 
     // What GL's link gave the engine
@@ -436,6 +455,13 @@ void OnBeforeDestroy(std::function<void()> fn) {
 }
 
 void Destroy(GLuint name) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        programs.erase(name);
+        Direct3D::dx_program_delete(name);
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }

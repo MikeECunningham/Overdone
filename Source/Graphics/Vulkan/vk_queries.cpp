@@ -7,6 +7,7 @@
 #include <volk.h>
 
 #include "vk_queries.h"
+#include <Graphics/Direct3D/direct3d.h>
 
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/render_backend.h>
@@ -189,6 +190,11 @@ void EndSlot() {
 }  // namespace
 
 GLuint Create(bool timestamp) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return VkStub::NewId();
+    }
+#endif
     const GLuint id = VkStub::NewId();
     if (!shut_down) {
         queries[id].timestamp = timestamp;
@@ -197,6 +203,11 @@ GLuint Create(bool timestamp) {
 }
 
 void Delete(GLuint query) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_query_delete(query);
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -207,6 +218,11 @@ void Delete(GLuint query) {
 }
 
 void BeginOcclusion(GLuint query) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_query_begin(query);
+    }
+#endif
     if (shut_down || !Ensure()) {
         return;
     }
@@ -227,6 +243,11 @@ void BeginOcclusion(GLuint query) {
 }
 
 void EndOcclusion() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_query_end();
+    }
+#endif
     if (shut_down || active == 0) {
         return;
     }
@@ -241,6 +262,11 @@ void EndOcclusion() {
 }
 
 void WriteTimestamp(GLuint query) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return;
+    }
+#endif
     if (shut_down || !Ensure()) {
         return;
     }
@@ -264,6 +290,11 @@ void WriteTimestamp(GLuint query) {
 }
 
 bool Available(GLuint query) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_query_ready(query);
+    }
+#endif
     if (shut_down || !usable) {
         return true;
     }
@@ -278,6 +309,11 @@ bool Available(GLuint query) {
 }
 
 uint64_t Result(GLuint query) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_query_result(query);
+    }
+#endif
     if (shut_down || !usable) {
         return 1000000;  // (no pools: visible)
     }

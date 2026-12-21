@@ -21,6 +21,8 @@
 
 namespace VkCompile {
 
+bool Available();
+
 // A program's stages, in VkPrograms' order
 enum Stage { kVert,
              kTesc,

@@ -8,6 +8,7 @@
 #include <vk_mem_alloc.h>
 
 #include "vk_gl.h"
+#include <Graphics/Direct3D/direct3d.h>
 
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_formats.h>
@@ -339,6 +340,12 @@ bool IsCubeTarget(GLenum target) {
 bool next_writable = false;  // (NextTextureWritable: for the next MakeStorage)
 
 void MakeStorage(GLuint name, GLenum target, uint32_t levels, GLenum internalformat, uint32_t w, uint32_t h, uint32_t d, uint32_t samples) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        next_writable = false;
+        return Direct3D::dx_storage(name, levels, internalformat, w, h, d, samples);
+    }
+#endif
     const bool writable = next_writable;
     next_writable = false;
     Texture* t = FindTexture(name, "TextureStorage");
@@ -452,8 +459,51 @@ void CopyIn(Texture* t, Storage& s, GLint level, GLint x, GLint y, GLint z, GLsi
     upload_bytes += bytes;
 }
 
+#ifdef _WIN32
+// The engine packs three-channel colors into four-channel storage and
+// converts client pixel types in one place for both explicit renderers.
+static bool DirectRegion(GLuint texture, GLint mip, GLint x, GLint y, GLint z,
+                         GLsizei w, GLsizei h, GLsizei d) {
+    using Direct3D::dx_level;
+    return mip >= 0 && x >= 0 && y >= 0 && z >= 0 && w > 0 && h > 0 && d > 0 &&
+           uint32_t(x) + w <= dx_level(texture, mip, GL_TEXTURE_WIDTH) &&
+           uint32_t(y) + h <= dx_level(texture, mip, GL_TEXTURE_HEIGHT) &&
+           uint32_t(z) + d <= dx_level(texture, mip, GL_TEXTURE_DEPTH);
+}
+
+static void DirectRead(GLuint texture, GLint mip, GLint x, GLint y, GLint z, GLsizei w, GLsizei h,
+                       GLsizei d, GLenum format, GLenum type, GLsizei capacity, void* out) {
+    using namespace Direct3D;
+    if (out == nullptr || capacity <= 0) return;
+    memset(out, 0, capacity);
+    if (!DirectRegion(texture, mip, x, y, z, w, h, d)) return;
+    const auto fmt = VkFormats::ForGL(dx_level(texture, mip, GL_TEXTURE_INTERNAL_FORMAT));
+    std::vector<uint8_t> bytes(VkFormats::Size(fmt, w, h, d));
+    if (dx_read(texture, mip, x, y, z, w, h, d, bytes.data(), bytes.size())) {
+        if (fmt.kind == VkFormats::kCompressed && !format) {
+            memcpy(out, bytes.data(), std::min<size_t>(capacity, bytes.size()));
+        } else if (fmt.kind != VkFormats::kCompressed && format) {
+            VkFormats::ConvertBack(fmt, bytes.data(), w, h, d, format, type, out, capacity);
+        }
+    }
+}
+#endif
+
 void SubImage(GLuint texture, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum format, GLenum type,
               const void* pixels) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        using namespace Direct3D;
+        if (!DirectRegion(texture, level, x, y, z, w, h, d)) return;
+        const auto fmt = VkFormats::ForGL(dx_level(texture, level, GL_TEXTURE_INTERNAL_FORMAT));
+        if (fmt.kind == VkFormats::kCompressed) return;
+        std::vector<uint8_t> converted(VkFormats::Size(fmt, w, h, d));
+        if (!pixels || VkFormats::Convert(fmt, format, type, pixels, w, h, d, converted.data())) {
+            dx_upload(texture, level, x, y, z, w, h, d, converted.data(), converted.size());
+        }
+        return;
+    }
+#endif
     Texture* t = FindTexture(texture, "TextureSubImage");
     Storage* s = StorageOf(t, "TextureSubImage");
     if (s == NULL || w <= 0 || h <= 0 || d <= 0) {
@@ -475,6 +525,14 @@ void SubImage(GLuint texture, GLint level, GLint x, GLint y, GLint z, GLsizei w,
 
 void CompressedSubImage(GLuint texture, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLsizei size,
                         const void* data) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        if (size > 0 && data && DirectRegion(texture, level, x, y, z, w, h, d)) {
+            Direct3D::dx_upload(texture, level, x, y, z, w, h, d, data, size);
+        }
+        return;
+    }
+#endif
     Texture* t = FindTexture(texture, "CompressedTextureSubImage");
     Storage* s = StorageOf(t, "CompressedTextureSubImage");
     if (s == NULL || w <= 0 || h <= 0 || d <= 0) {
@@ -717,6 +775,15 @@ void NextTextureWritable() {
 // ---- textures
 
 void APIENTRY CreateTextures(GLenum target, GLsizei n, GLuint* out) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        for (GLsizei i = 0; i < n; ++i) {
+            out[i] = NewName();
+            Direct3D::dx_texture(out[i], target);
+        }
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -735,6 +802,12 @@ void APIENTRY GenTextures(GLsizei n, GLuint* out) {
 }
 
 void APIENTRY DeleteTextures(GLsizei n, const GLuint* names) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        for (GLsizei i = 0; i < n; ++i) Direct3D::dx_texture_delete(names[i]);
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -748,6 +821,11 @@ void APIENTRY DeleteTextures(GLsizei n, const GLuint* names) {
 }
 
 GLboolean APIENTRY IsTexture(GLuint texture) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_is_texture(texture) ? GL_TRUE : GL_FALSE;
+    }
+#endif
     if (shut_down) {
         return GL_FALSE;
     }
@@ -812,6 +890,11 @@ void APIENTRY CompressedTextureSubImage3D(GLuint texture, GLint level, GLint xof
 }
 
 void APIENTRY GenerateTextureMipmap(GLuint texture) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_mips(texture);
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -848,6 +931,11 @@ void APIENTRY GenerateTextureMipmap(GLuint texture) {
 
 void APIENTRY TextureView(GLuint texture, GLenum target, GLuint origtexture, GLenum internalformat, GLuint minlevel, GLuint numlevels,
                           GLuint minlayer, GLuint numlayers) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_view(texture, target, origtexture, internalformat, minlevel, numlevels, minlayer, numlayers);
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -870,6 +958,11 @@ void APIENTRY TextureView(GLuint texture, GLenum target, GLuint origtexture, GLe
 }
 
 void APIENTRY TextureBuffer(GLuint texture, GLenum internalformat, GLuint buffer) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_texture_buffer(texture, internalformat, buffer);
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -885,6 +978,12 @@ void APIENTRY TextureBuffer(GLuint texture, GLenum internalformat, GLuint buffer
 }
 
 void APIENTRY GetTextureLevelParameteriv(GLuint texture, GLint level, GLenum pname, GLint* params) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        *params = static_cast<GLint>(Direct3D::dx_level(texture, level, pname));
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -909,6 +1008,11 @@ void APIENTRY GetTextureLevelParameteriv(GLuint texture, GLint level, GLenum pna
 
 void APIENTRY GetTextureSubImage(GLuint texture, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height,
                                  GLsizei depth, GLenum format, GLenum type, GLsizei bufSize, void* pixels) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return DirectRead(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, bufSize, pixels);
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -925,6 +1029,14 @@ void APIENTRY GetTextureSubImage(GLuint texture, GLint level, GLint xoffset, GLi
 }
 
 void APIENTRY GetTextureImage(GLuint texture, GLint level, GLenum format, GLenum type, GLsizei bufSize, void* pixels) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        using Direct3D::dx_level;
+        return DirectRead(texture, level, 0, 0, 0, dx_level(texture, level, GL_TEXTURE_WIDTH),
+                          dx_level(texture, level, GL_TEXTURE_HEIGHT), dx_level(texture, level, GL_TEXTURE_DEPTH),
+                          format, type, bufSize, pixels);
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -940,6 +1052,14 @@ void APIENTRY GetTextureImage(GLuint texture, GLint level, GLenum format, GLenum
 }
 
 void APIENTRY GetCompressedTextureImage(GLuint texture, GLint level, GLsizei bufSize, void* pixels) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        using Direct3D::dx_level;
+        return DirectRead(texture, level, 0, 0, 0, dx_level(texture, level, GL_TEXTURE_WIDTH),
+                          dx_level(texture, level, GL_TEXTURE_HEIGHT), dx_level(texture, level, GL_TEXTURE_DEPTH),
+                          0, 0, bufSize, pixels);
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -959,6 +1079,15 @@ void APIENTRY GetCompressedTextureImage(GLuint texture, GLint level, GLsizei buf
 // ---- buffers
 
 void APIENTRY CreateBuffers(GLsizei n, GLuint* out) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        for (GLsizei i = 0; i < n; ++i) {
+            out[i] = NewName();
+            Direct3D::dx_create_buffer(out[i]);
+        }
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -977,6 +1106,12 @@ void APIENTRY GenBuffers(GLsizei n, GLuint* out) {
 }
 
 void APIENTRY DeleteBuffers(GLsizei n, const GLuint* names) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        for (GLsizei i = 0; i < n; ++i) Direct3D::dx_buffer_delete(names[i]);
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -986,6 +1121,11 @@ void APIENTRY DeleteBuffers(GLsizei n, const GLuint* names) {
 }
 
 GLboolean APIENTRY IsBuffer(GLuint buffer) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_is_buffer(buffer) ? GL_TRUE : GL_FALSE;
+    }
+#endif
     if (shut_down) {
         return GL_FALSE;
     }
@@ -993,6 +1133,12 @@ GLboolean APIENTRY IsBuffer(GLuint buffer) {
 }
 
 void APIENTRY NamedBufferStorage(GLuint buffer, GLsizeiptr size, const void* data, GLbitfield flags) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        if (size >= 0) Direct3D::dx_buffer(buffer, size, data);
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1007,6 +1153,12 @@ void APIENTRY NamedBufferStorage(GLuint buffer, GLsizeiptr size, const void* dat
 }
 
 void APIENTRY NamedBufferData(GLuint buffer, GLsizeiptr size, const void* data, GLenum usage) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        if (size >= 0) Direct3D::dx_buffer(buffer, size, data);
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1025,6 +1177,12 @@ void APIENTRY NamedBufferData(GLuint buffer, GLsizeiptr size, const void* data, 
 }
 
 void APIENTRY NamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr size, const void* data) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        if (offset >= 0 && size > 0) Direct3D::dx_subdata(buffer, offset, size, data);
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1042,6 +1200,12 @@ void APIENTRY NamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr size
 }
 
 void* APIENTRY MapNamedBufferRange(GLuint buffer, GLintptr offset, GLsizeiptr length, GLbitfield access) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        if (offset < 0 || length <= 0) return nullptr;
+        return Direct3D::dx_map(buffer, offset, length, (access & GL_MAP_PERSISTENT_BIT) != 0);
+    }
+#endif
     if (shut_down) {
         return NULL;
     }
@@ -1075,6 +1239,11 @@ void* APIENTRY MapNamedBufferRange(GLuint buffer, GLintptr offset, GLsizeiptr le
 }
 
 GLboolean APIENTRY UnmapNamedBuffer(GLuint buffer) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return GL_TRUE;
+    }
+#endif
     if (shut_down) {
         return GL_FALSE;
     }
@@ -1091,6 +1260,12 @@ GLboolean APIENTRY UnmapNamedBuffer(GLuint buffer) {
 }
 
 void APIENTRY GetNamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr size, void* data) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        if (offset >= 0 && size > 0) Direct3D::dx_get_buffer(buffer, offset, size, data);
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1103,6 +1278,15 @@ void APIENTRY GetNamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr s
 // ---- samplers
 
 void APIENTRY CreateSamplers(GLsizei n, GLuint* out) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        for (GLsizei i = 0; i < n; ++i) {
+            out[i] = NewName();
+            Direct3D::dx_sampler(out[i]);
+        }
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1114,6 +1298,12 @@ void APIENTRY CreateSamplers(GLsizei n, GLuint* out) {
 }
 
 void APIENTRY DeleteSamplers(GLsizei count, const GLuint* names) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        for (GLsizei i = 0; i < count; ++i) Direct3D::dx_sampler_delete(names[i]);
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1127,6 +1317,11 @@ void APIENTRY DeleteSamplers(GLsizei count, const GLuint* names) {
 }
 
 void APIENTRY SamplerParameteri(GLuint sampler, GLenum pname, GLint param) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_param(sampler, pname, static_cast<float>(param));
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1150,6 +1345,11 @@ void APIENTRY SamplerParameteri(GLuint sampler, GLenum pname, GLint param) {
 }
 
 void APIENTRY SamplerParameterf(GLuint sampler, GLenum pname, GLfloat param) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_param(sampler, pname, param);
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1181,6 +1381,14 @@ void APIENTRY SamplerParameterf(GLuint sampler, GLenum pname, GLfloat param) {
 // ---- fences
 
 GLsync APIENTRY FenceSync(GLenum condition, GLbitfield flags) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        // This fence protects the CPU upload ring. Direct3D snapshots each
+        // draw into separately fenced GPU storage before the draw returns.
+        static int copied;
+        return reinterpret_cast<GLsync>(&copied);
+    }
+#endif
     if (shut_down) {
         return NULL;
     }
@@ -1190,6 +1398,11 @@ GLsync APIENTRY FenceSync(GLenum condition, GLbitfield flags) {
 }
 
 GLenum APIENTRY ClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return GL_ALREADY_SIGNALED;
+    }
+#endif
     if (shut_down) {
         return GL_WAIT_FAILED;
     }
@@ -1204,6 +1417,11 @@ GLenum APIENTRY ClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) 
 }
 
 void APIENTRY DeleteSync(GLsync sync) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1213,6 +1431,12 @@ void APIENTRY DeleteSync(GLsync sync) {
 // ---- limits
 
 void APIENTRY GetIntegerv(GLenum pname, GLint* data) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        *data = static_cast<GLint>(Direct3D::dx_limit(pname));
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1248,6 +1472,12 @@ void APIENTRY GetIntegerv(GLenum pname, GLint* data) {
 }
 
 void APIENTRY GetFloatv(GLenum pname, GLfloat* data) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        *data = static_cast<GLfloat>(Direct3D::dx_limit(pname));
+        return;
+    }
+#endif
     if (shut_down) {
         return;
     }
@@ -1265,6 +1495,20 @@ void APIENTRY GetFloatv(GLenum pname, GLfloat* data) {
 // ---- for the passes and the checks
 
 Stats GetStats() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        using Direct3D::dx_stat;
+        Stats stats;
+        stats.images = dx_stat(0);
+        stats.image_bytes = dx_stat(1);
+        stats.buffers = dx_stat(2);
+        stats.buffer_bytes = dx_stat(3);
+        stats.samplers = dx_stat(4);
+        stats.uploads = dx_stat(6);
+        stats.upload_bytes = dx_stat(7);
+        return stats;
+    }
+#endif
     Stats st;
     std::set<const Storage*> counted;
     for (const auto& kv : textures) {
@@ -1555,6 +1799,13 @@ void EndExternal(GLuint texture, bool whole) {
 
 void Blit(GLuint src, int src_level, int src_layer, const int src_rect[4], GLuint dst, int dst_level, int dst_layer, const int dst_rect[4],
           bool depth, bool linear) {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        Direct3D::Attachment a = {src, src_level, src_layer};
+        Direct3D::Attachment b = {dst, dst_level, dst_layer};
+        return Direct3D::dx_blit(&a, src_rect, &b, dst_rect, depth, linear);
+    }
+#endif
     Texture* st = FindTexture(src, "Blit (source)");
     Texture* dt = FindTexture(dst, "Blit (destination)");
     Storage* ss = StorageOf(st, "Blit (source)");

@@ -295,6 +295,7 @@ class VertexLayout {
         GLuint vao;
         std::vector<GLint> locations;  // each attribute's input location (-1: not in the program)
         uint32_t enabled;              // attributes on
+        bool has_elements = false;
     };
     std::vector<Attrib> attribs;
     std::vector<GLuint> divisors;                 // per binding

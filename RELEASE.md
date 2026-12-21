@@ -126,8 +126,8 @@ clean-machine installation and Steam-specific behavior are separate checks.
 
 ### Windows x64 packages
 
-Build from a clean checkout on Windows with Visual Studio 2022 and the C++ desktop
-tools. Leave Steamworks, proprietary SDKs and the local game data path out.
+Build from a clean checkout on Windows with Visual Studio 2022, the C++ desktop
+tools and [stable Rust for x64 MSVC](https://rustup.rs/). Leave Steamworks, proprietary SDKs and the local game data path out.
 
 ~~~powershell
 cmake -S Projects -B Build -G "Visual Studio 17 2022" -A x64 -DBUILD_OGDA=OFF -DENABLE_STEAMWORKS=OFF -DENABLE_GAMENETWORKINGSOCKETS=ON -DAUX_DATA:PATH= -DOPEN_CONSOLE=OFF -DDEPLOY=ON

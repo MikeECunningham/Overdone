@@ -56,6 +56,10 @@ void main()
 
     out_color = vec4(mix(close_stipple_color, far_stipple_color, min(distance_frag, 1)), 1.0);
 #elif defined(NAV_COLLISION_MESH)
+#ifndef HAS_GEOM
+    vec3 normal_frag = normalize(cross(dFdx(position_frag), dFdy(position_frag)));
+    if (!gl_FrontFacing) normal_frag = -normal_frag;
+#endif
 	float vec_front = dot(-camera_forward, normal_frag);
 	vec3 light_front = mix(vec3(0.14, 0.12, 0.105), vec3(0.31, 0.27, 0.24), vec_front);
 	vec3 norm_color = vec3(normal_frag.x*0.5+0.5, normal_frag.y*0.5+0.5, normal_frag.z*0.5+0.5);

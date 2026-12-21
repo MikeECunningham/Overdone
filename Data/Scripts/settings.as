@@ -381,9 +381,15 @@ void AddScreenSettingsScreen(){
     array<string> fps_options = {"Off", "30", "60", "120", "144", "165", "240"};
     AddDropDown("Frame rate limit", settings_content, DropdownConfiguration(fps_values, fps_options, fps_config_variables));
 
-    // Overgrowth Online: the renderer (a Vulkan start that fails comes back on OpenGL)
+    // Changing renderer takes effect after restarting the game.
     array<string> renderer_values = {"gl", "vulkan"};
     array<string> renderer_options = {"OpenGL", "Vulkan"};
+    if(SupportsDirect3D()) {
+        renderer_values.insertLast("d3d11");
+        renderer_options.insertLast("DirectX 11");
+        renderer_values.insertLast("d3d12");
+        renderer_options.insertLast("DirectX 12");
+    }
     AddDropDown("Renderer", settings_content, DropdownConfiguration( renderer_values, renderer_options, "renderer", "" ), "*");
 
     // Overgrowth Online: an upscaler, or else the anti-aliasing (TAA or MSAA). The upscalers
@@ -414,7 +420,7 @@ void AddScreenSettingsScreen(){
 
     AddLabel("*Requires Restart", settings_content);
     if(GetConfigValueInt("upscaler") != 0 && GetConfigValueString("renderer") != "vulkan") {
-        AddNote("Upscalers need the Vulkan renderer: TAA at full resolution on OpenGL", settings_content);
+        AddNote("Select Vulkan to use upscaling. Other renderers use full-resolution TAA.", settings_content);
     }
 }
 

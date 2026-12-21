@@ -152,8 +152,13 @@ void CalculateDecals(inout vec4 colormap, inout vec3 ws_normal, inout float spec
                     // Project onto the actual terrain/mesh fragments. A thin
                     // world-space ring stays on steps and never bridges open air.
                     float radius = 0.5 * decal.scale.x - 0.16;
-                    float edge = abs(length(world_vert.xz - decal.position.xz) - radius);
-                    float aa = max(0.008, fwidth(edge));
+                    // Use gradients computed before the per-pixel decal loop.
+                    // Adjacent fragments may be evaluating different decals.
+                    vec2 radial = world_vert.xz - decal.position.xz;
+                    float distance_to_center = length(radial);
+                    float edge = abs(distance_to_center - radius);
+                    vec2 direction = radial / max(0.0001, distance_to_center);
+                    float aa = max(0.008, abs(dot(direction, world_dx.xz)) + abs(dot(direction, world_dy.xz)));
                     float stroke = 1.0 - smoothstep(0.025, 0.065 + aa, edge);
                     float ground = smoothstep(0.2, 0.5, ws_normal.y);
                     colormap.rgb = mix(colormap.rgb, decal.tint.rgb, stroke * ground * 0.86);

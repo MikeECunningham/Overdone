@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Native D3D12 backend. Draws, transfers, resolves and presentation are
+//! ordered on a single direct queue. Only readback, resource pressure,
+//! swap-chain resize and teardown can force a CPU wait.
+mod memory;
+mod pipeline;
+mod queries;
+mod views;
+use super::{
+    adapter::{error, Adapter},
+    formats,
+    gl::*,
+    types::*,
+};
+use memory::*;
+use pipeline::Pipelines;
+use std::{collections::HashMap, mem::ManuallyDrop, ptr};
+use windows::{
+    core::{s, Interface},
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0},
+        Graphics::{
+            Direct3D::*,
+            Direct3D12::*,
+            Dxgi::{Common::*, *},
+        },
+        System::Threading::{CreateEventW, WaitForSingleObject},
+    },
+};
+
+const IN_FLIGHT: usize = 3;
+struct Event(HANDLE);
+impl Drop for Event {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+pub struct D12 {
+    adapter: Adapter,
+    device: ID3D12Device,
+    queue: ID3D12CommandQueue,
+    swap: IDXGISwapChain3,
+    back: Vec<(ID3D12Resource, D3D12_RESOURCE_STATES)>,
+    batches: Vec<Batch>,
+    batch: usize,
+    serial: u64,
+    fence: ID3D12Fence,
+    event: Event,
+    images: HashMap<u32, Texture>,
+    buffers: HashMap<u32, Buffer>,
+    pipelines: Pipelines,
+    rtv: Heap,
+    dsv: Heap,
+    queries: queries::Queries,
+}
+impl D12 {
+    pub fn new(adapter: Adapter) -> Result<Self> {
+        if std::env::var_os("OVERDONE_D3D_DEBUG").is_some() {
+            let mut debug: Option<ID3D12Debug> = None;
+            unsafe { D3D12GetDebugInterface(&mut debug) }.map_err(error)?;
+            if let Some(debug) = debug {
+                unsafe { debug.EnableDebugLayer() }
+            }
+        }
+        let mut device: Option<ID3D12Device> = None;
+        unsafe { D3D12CreateDevice(&adapter.gpu, D3D_FEATURE_LEVEL_11_0, &mut device) }
+            .map_err(error)?;
+        let device = device.ok_or("no D3D12 device")?;
+        let queue: ID3D12CommandQueue = unsafe {
+            device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                ..Default::default()
+            })
+        }
+        .map_err(error)?;
+        let swap: IDXGISwapChain3 = adapter
+            .swap(&queue.cast().map_err(error)?)?
+            .cast()
+            .map_err(error)?;
+        let fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(error)?;
+        let event = Event(unsafe { CreateEventW(None, false, false, None) }.map_err(error)?);
+        let rtv = Heap::new(
+            &device,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            MAX_MRT as u32,
+            false,
+        )?;
+        let dsv = Heap::new(&device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false)?;
+        let mut batches = (0..IN_FLIGHT)
+            .map(|_| Batch::new(&device))
+            .collect::<Result<Vec<_>>>()?;
+        batches[0].reset()?;
+        let queries = queries::Queries::new(&device)?;
+        let mut d = Self {
+            queries,
+            device,
+            queue,
+            adapter,
+            swap,
+            back: Vec::new(),
+            batches,
+            batch: 0,
+            serial: 0,
+            fence,
+            event,
+            images: HashMap::new(),
+            buffers: HashMap::new(),
+            pipelines: Pipelines::default(),
+            rtv,
+            dsv,
+        };
+        d.get_backbuffers()?;
+        d.buffer(
+            0,
+            16,
+            0,
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 63],
+        )?;
+        Ok(d)
+    }
+    fn get_backbuffers(&mut self) -> Result {
+        for i in 0..IN_FLIGHT as u32 {
+            self.back.push((
+                unsafe { self.swap.GetBuffer(i) }.map_err(error)?,
+                D3D12_RESOURCE_STATE_PRESENT,
+            ));
+        }
+        Ok(())
+    }
+    fn wait_for(&self, n: u64) -> Result {
+        let completed = unsafe { self.fence.GetCompletedValue() };
+        if completed == u64::MAX {
+            return unsafe { self.device.GetDeviceRemovedReason() }.map_err(error);
+        }
+        if completed >= n {
+            return Ok(());
+        }
+        unsafe {
+            self.fence
+                .SetEventOnCompletion(n, self.event.0)
+                .map_err(error)?;
+            if WaitForSingleObject(self.event.0, 30000) != WAIT_OBJECT_0 {
+                self.device.GetDeviceRemovedReason().map_err(error)?;
+                return Err("D3D12 queue timed out".into());
+            }
+        }
+        Ok(())
+    }
+    fn submit(&mut self, present: Option<bool>) -> Result {
+        let b = &mut self.batches[self.batch];
+        let resume = self.queries.end(&b.list, self.serial + 1);
+        unsafe {
+            b.list.Close().map_err(error)?;
+            self.queue
+                .ExecuteCommandLists(&[Some(b.list.cast().map_err(error)?)]);
+        }
+        let status = present.map(|sync| unsafe { self.swap.Present(sync.into(), DXGI_PRESENT(0)) });
+        self.serial += 1;
+        unsafe { self.queue.Signal(&self.fence, self.serial) }.map_err(error)?;
+        b.fence = self.serial;
+        self.batch = (self.batch + 1) % IN_FLIGHT;
+        self.wait_for(self.batches[self.batch].fence)?;
+        self.batches[self.batch].reset()?;
+        if let Some(name) = resume {
+            self.queries.resume(&self.batches[self.batch].list, name)
+        }
+        // Buffer resources decay to COMMON at ExecuteCommandLists boundaries.
+        for v in self.buffers.values_mut() {
+            v.state = D3D12_RESOURCE_STATE_COMMON;
+        }
+        if let Some(result) = status {
+            result.ok().map_err(error)?
+        }
+        Ok(())
+    }
+    fn space(&mut self) -> Result {
+        let b = &self.batches[self.batch];
+        if b.uploads.total > 64 * 1024 * 1024
+            || b.views.next + 64 > b.views.capacity
+            || b.samplers.next + 32 > b.samplers.capacity
+        {
+            self.submit(None)?;
+        }
+        Ok(())
+    }
+}
+impl Drop for D12 {
+    fn drop(&mut self) {
+        let _ = self.wait();
+        let _ = self.wait_for(self.serial);
+    }
+}
+impl Device for D12 {
+    fn occlusion(&mut self, op: Query) -> Result<Option<u64>> {
+        let done = unsafe { self.fence.GetCompletedValue() };
+        self.queries
+            .command(op, &self.batches[self.batch].list, self.serial + 1, done)
+    }
+    fn name(&self) -> &str {
+        &self.adapter.name
+    }
+    fn vendor(&self) -> u32 {
+        self.adapter.vendor
+    }
+    fn resize(&mut self, w: u32, h: u32) -> Result {
+        self.wait()?;
+        self.back.clear();
+        unsafe {
+            self.swap
+                .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))
+        }
+        .map_err(error)?;
+        self.get_backbuffers()
+    }
+    fn image(&mut self, id: u32, d: Image) -> Result {
+        let flags = if d.format.depth() {
+            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
+        } else if d.format.block == 1 {
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+        } else {
+            D3D12_RESOURCE_FLAG_NONE
+        };
+        let format = d.format.storage();
+        let dimension = if d.volume() {
+            D3D12_RESOURCE_DIMENSION_TEXTURE3D
+        } else {
+            D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: dimension,
+            Width: u64::from(d.width.next_multiple_of(d.format.block)),
+            Height: d.height.next_multiple_of(d.format.block),
+            DepthOrArraySize: d.depth.max(d.layers) as u16,
+            MipLevels: d.levels as u16,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: d.samples,
+                Quality: 0,
+            },
+            Flags: flags,
+            ..Default::default()
+        };
+        let state = D3D12_RESOURCE_STATE_COMMON;
+        let raw = allocate(&self.device, D3D12_HEAP_TYPE_DEFAULT, &desc, state)?;
+        self.images.insert(
+            id,
+            Texture {
+                raw,
+                desc: d,
+                states: vec![state; (d.layers * d.levels) as usize],
+            },
+        );
+        Ok(())
+    }
+    fn drop_image(&mut self, id: u32) {
+        if let Some(t) = self.images.remove(&id) {
+            self.batches[self.batch].retired.push(t.raw)
+        }
+    }
+    fn upload(&mut self, r: Region, data: &[u8]) -> Result {
+        self.space()?;
+        let b = &mut self.batches[self.batch];
+        let t = self
+            .images
+            .get_mut(&r.id)
+            .ok_or("missing texture for upload")?;
+        let stride = r.pitch.next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let stage = b.uploads.stage(
+            &self.device,
+            stride as usize * r.rows as usize * r.d as usize,
+            D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as usize,
+        )?;
+        for (src, dst) in data
+            .chunks_exact(r.pitch as usize)
+            .zip(stage.data.chunks_exact_mut(stride as usize))
+        {
+            dst[..src.len()].copy_from_slice(src);
+        }
+        t.move_to(&b.list, r.mip, r.layer, D3D12_RESOURCE_STATE_COPY_DEST);
+        let src = Location::staging(stage.raw, stage.offset, t.desc.format.storage(), r, stride);
+        let dst = Location::texture(t, r);
+        unsafe {
+            b.list
+                .CopyTextureRegion(&dst.0, r.x, r.y, r.z, &src.0, None)
+        }
+        Ok(())
+    }
+    fn read(&mut self, r: Region, data: &mut [u8]) -> Result {
+        let b = &mut self.batches[self.batch];
+        let t = self
+            .images
+            .get_mut(&r.id)
+            .ok_or("missing texture for readback")?;
+        let fmt = t.desc.format;
+        let [w, h, d] = t.desc.extent(r.mip);
+        // Depth resources require a complete subresource copy.
+        let full = Region {
+            x: 0,
+            y: 0,
+            z: 0,
+            w,
+            h,
+            d,
+            pitch: fmt.pitch(w),
+            rows: fmt.rows(h),
+            ..r
+        };
+        let stride = full
+            .pitch
+            .next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let total = u64::from(stride) * u64::from(full.rows) * u64::from(d);
+        let buf = bytes(&self.device, D3D12_HEAP_TYPE_READBACK, total)?;
+        t.move_to(&b.list, r.mip, r.layer, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        let src = Location::texture(t, r);
+        let dst = Location::staging(&buf, 0, fmt.storage(), full, stride);
+        unsafe { b.list.CopyTextureRegion(&dst.0, 0, 0, 0, &src.0, None) }
+        self.wait()?;
+        let mut mapped = ptr::null_mut();
+        // SAFETY: the copy is fenced and the region was bounded against this
+        // exact subresource in Images::transfer. Its row pitch may be padded.
+        unsafe {
+            buf.Map(0, None, Some(&mut mapped)).map_err(error)?;
+            if mapped.is_null() {
+                return Err("D3D12 readback map is null".into());
+            }
+            for (i, dst) in data.chunks_exact_mut(r.pitch as usize).enumerate() {
+                let z = r.z + i as u32 / r.rows;
+                let y = r.y / fmt.block + i as u32 % r.rows;
+                let offset = (z as usize * full.rows as usize + y as usize) * stride as usize
+                    + fmt.pitch(r.x) as usize;
+                ptr::copy_nonoverlapping(
+                    mapped.cast::<u8>().add(offset),
+                    dst.as_mut_ptr(),
+                    dst.len(),
+                );
+            }
+            buf.Unmap(0, Some(&D3D12_RANGE::default()));
+        }
+        Ok(())
+    }
+    fn buffer(&mut self, id: u32, len: u32, offset: u32, data: &[u8]) -> Result {
+        self.space()?;
+        let b = &mut self.batches[self.batch];
+        let buf = match self.buffers.entry(id) {
+            std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                let raw = bytes(&self.device, D3D12_HEAP_TYPE_DEFAULT, u64::from(len))?;
+                v.insert(Buffer {
+                    raw,
+                    size: len,
+                    state: D3D12_RESOURCE_STATE_COMMON,
+                })
+            }
+        };
+        let src = b.uploads.stage(&self.device, data.len(), 16)?;
+        src.data.copy_from_slice(data);
+        buf.move_to(&b.list, D3D12_RESOURCE_STATE_COPY_DEST);
+        unsafe {
+            b.list.CopyBufferRegion(
+                &buf.raw,
+                offset as u64,
+                src.raw,
+                src.offset,
+                data.len() as u64,
+            )
+        }
+        Ok(())
+    }
+    fn drop_buffer(&mut self, id: u32) {
+        if let Some(b) = self.buffers.remove(&id) {
+            self.batches[self.batch].retired.push(b.raw)
+        }
+    }
+
+    fn draw(&mut self, p: &Packet) -> Result {
+        self.space()?;
+        let list = &self.batches[self.batch].list;
+        self.pipelines.bind(&self.device, list, p)?;
+        let mut colors = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); MAX_MRT];
+        for (i, &v) in p.dst.outputs().iter().enumerate() {
+            colors[i] = self.color(v, i as u32)?;
+        }
+        let depth = if p.dst.depth.id != 0 {
+            Some(self.depth(p.dst.depth, p.read_depth())?)
+        } else {
+            None
+        };
+        self.bindings(p)?;
+        let list = &self.batches[self.batch].list;
+        let [x, y, w, h] = p.state.viewport;
+        let [left, top, right, bottom] = p.scissor();
+        let mut vb = [D3D12_VERTEX_BUFFER_VIEW::default(); NSLOT];
+        for (i, s) in p.input.streams.iter().enumerate() {
+            if s.buffer == 0 && i != NSLOT - 1 {
+                continue;
+            }
+            let buf = self
+                .buffers
+                .get_mut(&s.buffer)
+                .ok_or("missing vertex buffer")?;
+            buf.move_to(list, D3D12_RESOURCE_STATE_GENERIC_READ);
+            vb[i] = D3D12_VERTEX_BUFFER_VIEW {
+                BufferLocation: buf.address(s.offset),
+                SizeInBytes: buf.size.saturating_sub(s.offset),
+                StrideInBytes: s.stride,
+            };
+        }
+        let c = p.cmd;
+        unsafe {
+            list.OMSetRenderTargets(
+                p.dst.count as u32,
+                Some(colors.as_ptr()),
+                false,
+                depth.as_ref().map(ptr::from_ref),
+            );
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                TopLeftX: x as f32,
+                TopLeftY: y as f32,
+                Width: w as f32,
+                Height: h as f32,
+                MinDepth: 0.,
+                MaxDepth: 1.,
+            }]);
+            list.RSSetScissorRects(&[RECT {
+                left,
+                top,
+                right,
+                bottom,
+            }]);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY(formats::topology(c.topology)?));
+            list.IASetVertexBuffers(0, Some(&vb));
+            if c.index_type != 0 {
+                let buf = self
+                    .buffers
+                    .get_mut(&p.input.indices)
+                    .ok_or("missing index buffer")?;
+                buf.move_to(list, D3D12_RESOURCE_STATE_GENERIC_READ);
+                let view = D3D12_INDEX_BUFFER_VIEW {
+                    BufferLocation: buf.address(c.offset),
+                    SizeInBytes: buf.size.saturating_sub(c.offset),
+                    Format: if c.index_type == UNSIGNED_SHORT {
+                        DXGI_FORMAT_R16_UINT
+                    } else {
+                        DXGI_FORMAT_R32_UINT
+                    },
+                };
+                list.IASetIndexBuffer(Some(&view));
+                list.DrawIndexedInstanced(c.count, c.instances, 0, 0, 0);
+            } else {
+                list.DrawInstanced(c.count, c.instances, c.first, 0)
+            }
+        }
+        Ok(())
+    }
+    fn clear(&mut self, dst: &Surface, color: Option<[f32; 4]>, depth: bool) -> Result {
+        if let Some(rgba) = color {
+            for (i, &v) in dst.outputs().iter().enumerate() {
+                if v.id != 0 {
+                    let h = self.color(v, i as u32)?;
+                    unsafe {
+                        self.batches[self.batch]
+                            .list
+                            .ClearRenderTargetView(h, &rgba, None)
+                    }
+                }
+            }
+        }
+        if depth && dst.depth.id != 0 {
+            let h = self.depth(dst.depth, false)?;
+            unsafe {
+                self.batches[self.batch].list.ClearDepthStencilView(
+                    h,
+                    D3D12_CLEAR_FLAG_DEPTH,
+                    0.,
+                    0,
+                    None,
+                )
+            }
+        }
+        Ok(())
+    }
+    fn present(&mut self, vsync: bool) -> Result {
+        let index = unsafe { self.swap.GetCurrentBackBufferIndex() } as usize;
+        let (raw, state) = self.back.get_mut(index).ok_or("missing back buffer")?;
+        transition(
+            &self.batches[self.batch].list,
+            raw,
+            0,
+            state,
+            D3D12_RESOURCE_STATE_PRESENT,
+        );
+        self.submit(Some(vsync))
+    }
+    fn wait(&mut self) -> Result {
+        self.submit(None)?;
+        self.wait_for(self.serial)
+    }
+}

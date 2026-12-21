@@ -47,7 +47,7 @@
 #include <Testing/sampler.h>
 #include <Threading/job_system.h>
 #include <Threading/sdl_wrapper.h>
-#include <Graphics/render_backend.h>
+#include <Graphics/Direct3D/direct3d.h>
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_gl.h>
 #include <Graphics/Vulkan/vk_nrd.h>
@@ -369,7 +369,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         out["level"] = loaded ? sg->level_path_.GetOriginalPath() : "";
         out["my_avatar"] = loaded ? MyAvatar(engine) : -1;
         out["gl_problems"] = GLDebugProblemCount();  // GL debug output: errors, undefined, deprecated ("gl_debug")
-        out["renderer"] = UseVulkan() ? "vulkan" : "gl";
+        out["renderer"] = RendererName();
         out["local_players"] = online->IsActive() ? static_cast<int>(online->LocalLobbyPlayerCount()) : engine->DebugLocalPlayerCount();
         out["local_inputs"] = Input::Instance()->GetNumLocalPlayers();
         out["open_menu_players"] = Json::Value(Json::arrayValue);
@@ -387,6 +387,14 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         out["match_score"] = MatchScore::Inspect();
         out["waypoints"] = WaypointHUD::Inspect();
         out["progression_ui"] = ProgressionUI::Inspect();
+#ifdef _WIN32
+        if (UseDirect3D()) {
+            out["dx_frames"] = (Json::UInt64)Direct3D::dx_frames();
+            out["dx_draws"] = (Json::UInt64)Direct3D::dx_stat(8);
+            out["dx_draws_skipped"] = (Json::UInt64)Direct3D::dx_stat(10);
+            out["dx_problems"] = Direct3D::dx_errors();
+        }
+#endif
         if (UseVulkan()) {
             out["vk_last_trace_gi"] = VkRt::GiTraced();
             out["vk_last_nrd_dispatches"] = VkRt::LastNrdDispatchCount();
@@ -1050,7 +1058,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         out["failures"] = fails;
     } else if (cmd == "gl_problems") {
         // Overgrowth Online: the GL debug output's problems, each message with its count
-        if (req.get("provoke", false).asBool() && !UseVulkan()) {
+        if (req.get("provoke", false).asBool() && !UseExplicitRenderer()) {
             glEnable(0x7FFF);  // an invalid enum on purpose: the output must report it (gl_errors)
         }
         out["alive"] = GLDebugOutputAlive();  // the output reached the callback (our check marker)
@@ -1131,9 +1139,9 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
             list.append(v);
         }
         out["textures"] = list;
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             vkgl::Stats s = vkgl::GetStats();
-            Json::Value& vk = out["vulkan"];
+            Json::Value& vk = out[UseVulkan() ? "vulkan" : "direct3d"];
             vk["images"] = (Json::UInt64)s.images;
             vk["image_mb"] = (double)s.image_bytes / (1024.0 * 1024.0);
             vk["buffers"] = (Json::UInt64)s.buffers;

@@ -207,7 +207,7 @@ static VkDraw::Target VkTargetOf(const RenderTarget& target) {
 // Clear the framebuffer
 void Graphics::Clear(const bool clear_color_b) {
     setDepthWrite(true);
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDraw::Clear(clear_color_b, true, clear_color_, shadow_state_.scissor_test_, gl_scissor_);
         return;
     }
@@ -222,7 +222,7 @@ void Graphics::Clear(const bool clear_color_b) {
 void Graphics::setPolygonOffset(bool new_polygon_offset) {
     if (new_polygon_offset == shadow_state_.polygon_offset_enable_) return;
     shadow_state_.polygon_offset_enable_ = new_polygon_offset;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         shadow_state_.polygon_offset_enable_ ? glEnable(GL_POLYGON_OFFSET_FILL) : glDisable(GL_POLYGON_OFFSET_FILL);
     }
 }
@@ -230,7 +230,7 @@ void Graphics::setPolygonOffset(bool new_polygon_offset) {
 void Graphics::setAlphaToCoverage(const bool alpha_to_coverage) {
     if (alpha_to_coverage == shadow_state_.alpha_to_coverage_) return;
     shadow_state_.alpha_to_coverage_ = alpha_to_coverage;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         alpha_to_coverage ? glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE) : glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     }
 }
@@ -238,7 +238,7 @@ void Graphics::setAlphaToCoverage(const bool alpha_to_coverage) {
 void Graphics::setScissorTest(const bool scissor_test) {
     if (scissor_test == shadow_state_.scissor_test_) return;
     shadow_state_.scissor_test_ = scissor_test;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         scissor_test ? glEnable(GL_SCISSOR_TEST) : glDisable(GL_SCISSOR_TEST);
     }
 }
@@ -247,7 +247,7 @@ void Graphics::setColorMask(const bool red, const bool green, const bool blue, c
     unsigned char mask = (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0);
     if (mask == shadow_state_.color_mask_) return;
     shadow_state_.color_mask_ = mask;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         glColorMask(red, green, blue, alpha);
     }
 }
@@ -288,7 +288,7 @@ void Graphics::PopViewport() {
         viewport_dim[i] = dims.entries[i];
         gl_viewport_[i] = gl_scissor_[i] = viewport_dim[i];
     }
-    if (!UseVulkan()) {  // (Vulkan: the draws read gl_viewport_/gl_scissor_)
+    if (!UseExplicitRenderer()) {  // (Vulkan: the draws read gl_viewport_/gl_scissor_)
         glScissor(viewport_dim[0], viewport_dim[1], viewport_dim[2], viewport_dim[3]);
         glViewport(viewport_dim[0], viewport_dim[1], viewport_dim[2], viewport_dim[3]);
     }
@@ -298,7 +298,7 @@ void Graphics::setBlend(const bool new_blend) {
     GLState& gl_state_ = shadow_state_.gl_state_;
     if (new_blend == gl_state_.blend) return;
     gl_state_.blend = !gl_state_.blend;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         gl_state_.blend ? glEnable(GL_BLEND) : glDisable(GL_BLEND);
     }
 }
@@ -307,7 +307,7 @@ void Graphics::setDepthTest(const bool new_depth_test) {
     GLState& gl_state_ = shadow_state_.gl_state_;
     if (new_depth_test == gl_state_.depth_test) return;
     gl_state_.depth_test = !gl_state_.depth_test;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         gl_state_.depth_test ? glEnable(GL_DEPTH_TEST) : glDisable(GL_DEPTH_TEST);
     }
 }
@@ -316,7 +316,7 @@ void Graphics::setCullFace(const bool new_cull_face) {
     GLState& gl_state_ = shadow_state_.gl_state_;
     if (new_cull_face == gl_state_.cull_face) return;
     gl_state_.cull_face = !gl_state_.cull_face;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         gl_state_.cull_face ? glEnable(GL_CULL_FACE) : glDisable(GL_CULL_FACE);
     }
 }
@@ -325,7 +325,7 @@ void Graphics::setDepthWrite(const bool new_depth_write) {
     GLState& gl_state_ = shadow_state_.gl_state_;
     if (new_depth_write == gl_state_.depth_write) return;
     gl_state_.depth_write = !gl_state_.depth_write;
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         gl_state_.depth_write ? glDepthMask(1) : glDepthMask(0);
     }
 }
@@ -359,7 +359,7 @@ bool Graphics::RenderTargetKey::operator==(const RenderTargetKey& o) const {
 }
 
 static void SetDrawBuffersOf(GLuint fbo, int count) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         return;
     }
     GLenum bufs[RenderTarget::kMaxColor];
@@ -397,7 +397,7 @@ GLuint Graphics::FramebufferFor(const RenderTarget& target) {
         }
     }
     GLuint fbo = 0;
-    if (UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         fbo = VkStub::NewId();
     } else {
         glCreateFramebuffers(1, &fbo);
@@ -430,7 +430,7 @@ GLuint Graphics::FramebufferFor(const RenderTarget& target) {
 void Graphics::BindRenderTarget(const RenderTarget& target) {
     current_target_ = target;
     current_fbo_ = FramebufferFor(target);
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDraw::SetTarget(VkTargetOf(target));
         VkDraw::SetDrawCount(-1);
     } else {
@@ -478,7 +478,7 @@ void Graphics::SetDrawBuffers(int count) {
     if (count == current_draw_count_) {
         return;
     }
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDraw::SetDrawCount(count);
     }
     for (CachedFramebuffer& c : render_targets_) {
@@ -497,7 +497,7 @@ void Graphics::SetClearColor(const vec4& color) {
     for (int i = 0; i < 4; ++i) {
         clear_color_[i] = color[i];
     }
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         return;
     }
     glClearColor(color[0], color[1], color[2], color[3]);
@@ -511,7 +511,7 @@ void Graphics::BlitRenderTarget(const RenderTarget& src, int src_color, const Pi
     GLbitfield mask = GL_DEPTH_BUFFER_BIT;
     if (!depth) {
         mask = GL_COLOR_BUFFER_BIT;
-        if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+        if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
             glNamedFramebufferReadBuffer(src_fbo, src_fbo != 0 ? GL_COLOR_ATTACHMENT0 + src_color : GL_BACK);
             glNamedFramebufferDrawBuffer(dst_fbo, dst_fbo != 0 ? GL_COLOR_ATTACHMENT0 + dst_color : GL_BACK);
         }
@@ -524,7 +524,7 @@ void Graphics::BlitRenderTarget(const RenderTarget& src, int src_color, const Pi
             current_draw_count_ = -1;
         }
     }
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         const int sr[4] = {s.x, s.y, s.x + s.w, s.y + s.h};
         const int dr[4] = {d.x, d.y, d.x + d.w, d.y + d.h};
         VkDraw::Blit(VkTargetOf(src), src_color, sr, VkTargetOf(dst), dst_color, dr, depth, linear);
@@ -532,12 +532,12 @@ void Graphics::BlitRenderTarget(const RenderTarget& src, int src_color, const Pi
     }
     bool scissor = shadow_state_.scissor_test_;
     setScissorTest(false);  // (a blit is clipped by the scissor box otherwise)
-    if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         glBlitNamedFramebuffer(src_fbo, dst_fbo, s.x, s.y, s.x + s.w, s.y + s.h, d.x, d.y, d.x + d.w, d.y + d.h,
                                mask, (linear && !depth) ? GL_LINEAR : GL_NEAREST);
     }
     setScissorTest(scissor);
-    if (!depth && src_fbo != 0 && !UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (!depth && src_fbo != 0 && !UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         glNamedFramebufferReadBuffer(src_fbo, GL_COLOR_ATTACHMENT0);
     }
     if (dst_fbo == current_fbo_ && current_draw_count_ < 0) {
@@ -604,7 +604,7 @@ static size_t ReadPixelBytes(GLenum format, GLenum type) {
 }
 
 void Graphics::ReadPixels(const PixelRect& r, GLenum format, GLenum type, void* out, int color) {
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         if (r.w > 0 && r.h > 0) {
             size_t row = (size_t)r.w * ReadPixelBytes(format, type);
             size_t stride = (row + 3) & ~(size_t)3;  // (GL_PACK_ALIGNMENT: 4, never changed)
@@ -617,7 +617,7 @@ void Graphics::ReadPixels(const PixelRect& r, GLenum format, GLenum type, void* 
 }
 
 void Graphics::BindUniformRing(int binding, const UniformRingBuffer& ring) {
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDraw::SetUniformBuffer(binding, ring.gl_id, ring.offset, ring.next_offset - ring.offset);
         return;
     }
@@ -629,7 +629,7 @@ void Graphics::BindUniformData(int binding, const void* data, size_t size) {
     GLVK(GetIntegerv)(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
     FrameRing::Allocation a = FrameRing::Allocate(size, (size_t)align);
     memcpy(a.ptr, data, size);
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDraw::SetUniformBuffer(binding, a.buffer, a.offset, size);
     } else {
         glBindBufferRange(GL_UNIFORM_BUFFER, binding, a.buffer, a.offset, size);
@@ -651,7 +651,7 @@ int Graphics::MaxTextureBufferSize() {
 }
 
 GLuint Graphics::CreateQuery(QueryKind kind) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         return VkQueries::Create(kind == kTimestampQuery);
     }
     GLuint q = 0;
@@ -660,7 +660,7 @@ GLuint Graphics::CreateQuery(QueryKind kind) {
 }
 
 void Graphics::DeleteQuery(GLuint query) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         VkQueries::Delete(query);
         return;
     }
@@ -668,7 +668,7 @@ void Graphics::DeleteQuery(GLuint query) {
 }
 
 void Graphics::BeginOcclusionQuery(GLuint query) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         VkQueries::BeginOcclusion(query);
         return;
     }
@@ -676,7 +676,7 @@ void Graphics::BeginOcclusionQuery(GLuint query) {
 }
 
 void Graphics::EndOcclusionQuery() {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         VkQueries::EndOcclusion();
         return;
     }
@@ -684,7 +684,7 @@ void Graphics::EndOcclusionQuery() {
 }
 
 void Graphics::WriteTimestamp(GLuint query) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         VkQueries::WriteTimestamp(query);
         return;
     }
@@ -692,7 +692,7 @@ void Graphics::WriteTimestamp(GLuint query) {
 }
 
 bool Graphics::QueryAvailable(GLuint query) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         return VkQueries::Available(query);
     }
     GLuint available = 0;
@@ -701,7 +701,7 @@ bool Graphics::QueryAvailable(GLuint query) {
 }
 
 uint64_t Graphics::QueryResult(GLuint query) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         return VkQueries::Result(query);
     }
     GLuint64 result = 0;
@@ -710,7 +710,7 @@ uint64_t Graphics::QueryResult(GLuint query) {
 }
 
 void Graphics::PushDebugGroup(const char* name) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         VkBackend::BeginLabel(name);
         return;
     }
@@ -720,7 +720,7 @@ void Graphics::PushDebugGroup(const char* name) {
 }
 
 void Graphics::PopDebugGroup() {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         VkBackend::EndLabel();
         return;
     }
@@ -731,7 +731,7 @@ void Graphics::PopDebugGroup() {
 
 void Graphics::SetWireframe(bool wireframe) {
     if (wireframe != wireframe_) {
-        if (!UseVulkan()) {  // (Vulkan: the draw state's)
+        if (!UseExplicitRenderer()) {  // (Vulkan: the draw state's)
             glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
         }
         wireframe_ = wireframe;
@@ -740,7 +740,7 @@ void Graphics::SetWireframe(bool wireframe) {
 
 void Graphics::SetPointSize(float size) {
     if (size != point_size_) {
-        if (!UseVulkan()) {  // (Vulkan: the shaders write gl_PointSize)
+        if (!UseExplicitRenderer()) {  // (Vulkan: the shaders write gl_PointSize)
             glPointSize(size);
         }
         point_size_ = size;
@@ -752,7 +752,7 @@ void Graphics::SetScissorRect(int x, int y, int width, int height) {
     gl_scissor_[1] = y;
     gl_scissor_[2] = width;
     gl_scissor_[3] = height;
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         return;
     }
     glScissor(x, y, width, height);
@@ -763,7 +763,7 @@ void Graphics::SetViewportOnly(int x, int y, int width, int height) {
     gl_viewport_[1] = y;
     gl_viewport_[2] = width;
     gl_viewport_[3] = height;
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         return;
     }
     glViewport(x, y, width, height);
@@ -776,7 +776,7 @@ void Graphics::SetViewportIndexed(int index, int x, int y, int width, int height
         gl_viewport_[2] = gl_scissor_[2] = width;
         gl_viewport_[3] = gl_scissor_[3] = height;
     }
-    if (UseVulkan()) {  // (Vulkan: viewport 0 only, stage 5.5)
+    if (UseExplicitRenderer()) {  // (Vulkan: viewport 0 only, stage 5.5)
         return;
     }
     glScissorIndexed(index, x, y, width, height);
@@ -784,7 +784,7 @@ void Graphics::SetViewportIndexed(int index, int x, int y, int width, int height
 }
 
 void Graphics::ClearColorOnly() {
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDraw::Clear(true, false, clear_color_, shadow_state_.scissor_test_, gl_scissor_);
         return;
     }
@@ -792,7 +792,7 @@ void Graphics::ClearColorOnly() {
 }
 
 void Graphics::Flush() {
-    if (UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         return;
     }
     glFlush();
@@ -806,13 +806,13 @@ void Graphics::ForgetRenderTargets(GLuint texture_name) {
         }
         if (uses) {
             if (current_fbo_ == render_targets_[i].fbo) {
-                if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+                if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
                     glBindFramebuffer(GL_FRAMEBUFFER, 0);
                 }
                 current_fbo_ = 0;
                 current_target_ = RenderTarget();
             }
-            if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+            if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
                 glDeleteFramebuffers(1, &render_targets_[i].fbo);
             }
             render_targets_[i] = render_targets_.back();
@@ -874,7 +874,7 @@ void Graphics::BindArrayVBO(int val) {
     LOGS << "Value " << val << std::endl;
     if (vbo_array_bound != val) {
         vbo_array_bound = val;
-        if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+        if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
             glBindBuffer(GL_ARRAY_BUFFER, val);
         }
     } else {
@@ -888,7 +888,7 @@ void Graphics::BindElementVBO(int val) {
     }
     if (vbo_element_bound != val) {
         vbo_element_bound = val;
-        if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+        if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, val);
         }
     }
@@ -974,8 +974,8 @@ void Graphics::SwapToScreen() {
         SetMediaMode(pre_screenshot_media_mode_state);
     }
 
-    if (UseVulkan()) {  // Overgrowth Online (GL 4.6 stage 5.2): the window's frame, flipped
-        PROFILER_ZONE_STALL(g_profiler_ctx, "Vulkan present");
+    if (UseExplicitRenderer()) {  // Overgrowth Online (GL 4.6 stage 5.2): the window's frame, flipped
+        PROFILER_ZONE_STALL(g_profiler_ctx, "Present");
         VkDraw::Present();
         LogSlowFrame();
         if (VkBackend::FramesPresented() == 120) {
@@ -1005,7 +1005,7 @@ void Graphics::setViewport(const GLint startx, const GLint starty, const GLint e
     for (int i = 0; i < 4; ++i) {
         gl_viewport_[i] = gl_scissor_[i] = viewport_dim[i];
     }
-    if (!UseVulkan()) {  // (Vulkan: the draws read gl_viewport_/gl_scissor_)
+    if (!UseExplicitRenderer()) {  // (Vulkan: the draws read gl_viewport_/gl_scissor_)
         glScissor(viewport_dim[0], viewport_dim[1], viewport_dim[2], viewport_dim[3]);
         glViewport(viewport_dim[0], viewport_dim[1], viewport_dim[2], viewport_dim[3]);
     }
@@ -1022,7 +1022,7 @@ void Graphics::SetBlendFunc(const int src, const int dst, const int alpha_src, c
     GLState& gl_state_ = shadow_state_.gl_state_;
     if (src != gl_state_.blend_src || dst != gl_state_.blend_dst || alpha_src != gl_state_.blend_alpha_src || alpha_dst != gl_state_.blend_alpha_dst) {
         // glBlendFunc(src,dst);
-        if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+        if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
             glBlendFuncSeparate(src, dst, alpha_src, alpha_dst);
         }
         gl_state_.blend_src = src;
@@ -1043,7 +1043,7 @@ void Graphics::setDepthFunc(const int type) {
             case GL_GREATER: reversed = GL_LESS; break;
             case GL_GEQUAL: reversed = GL_LEQUAL; break;
         }
-        if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+        if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
             glDepthFunc(reversed);
         }
         shadow_state_.depth_func_type_ = type;
@@ -1139,7 +1139,7 @@ void Graphics::Dispose() {
     post_effects.tone_mapped_tex.clear();
     post_effects.motion_blur_tex.clear();
 
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkBackend::Shutdown();  // (before the window: its surface)
     }
     if (gl_context) {
@@ -1177,7 +1177,7 @@ const char* glErrorString(GLenum errCode) {
 }
 
 bool CheckGLError(int line, const char* file, const char* exterrmsg) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         return false;
     }
     GLenum errCode;
@@ -1205,7 +1205,7 @@ bool CheckGLError(int line, const char* file, const char* exterrmsg) {
 }
 
 bool CheckGLErrorStr(char* output, unsigned length) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         return false;
     }
     GLenum errCode;
@@ -1220,7 +1220,7 @@ bool CheckGLErrorStr(char* output, unsigned length) {
 }
 
 void CheckFBOError(int line, const char* file) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         return;
     }
     if (!glCheckFramebufferStatus) {
@@ -1285,7 +1285,7 @@ void Graphics::BlitDepthBuffer() {
 }
 
 static void ApplyVsync(bool val) {
-    if (UseVulkan()) {  // (a present mode: the swapchain is made again)
+    if (UseExplicitRenderer()) {  // (a present mode: the swapchain is made again)
         VkBackend::SetVsync(val);
         return;
     }
@@ -1301,7 +1301,7 @@ static void ApplyVsync(bool val) {
 }
 
 void Graphics::SetAnisotropy(float val) {
-    if (UseVulkan() || GLAD_GL_VERSION_4_6 || GLAD_GL_EXT_texture_filter_anisotropic) {
+    if (UseExplicitRenderer() || GLAD_GL_VERSION_4_6 || GLAD_GL_EXT_texture_filter_anisotropic) {
         static float max_anisotropy = -1.0f;
         if (max_anisotropy == -1.0f) {
             GLVK(GetFloatv)(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &max_anisotropy);
@@ -1316,7 +1316,7 @@ void Graphics::SetAnisotropy(float val) {
 
 // The window's size in pixels, on either renderer (Overgrowth Online stage 5.2)
 static void GetDrawableSize(SDL_Window* window, int* w, int* h) {
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkBackend::GetDrawableSize(window, w, h);
     } else {
         SDL_GL_GetDrawableSize(window, w, h);
@@ -1470,24 +1470,30 @@ void Graphics::InitScreen() {
         } else {
             LOGI << "Initialized video driver: " << SDL_GetCurrentVideoDriver() << std::endl;
         }
-        // Overgrowth Online (GL 4.6 stage 5): config "renderer" = vulkan (or auto) starts
-        // the Vulkan renderer, OpenGL when it can't start; anything else is OpenGL. (The
-        // GL attributes are set either way: a failed Vulkan start makes a GL window.) A
-        // Vulkan start that never reached its first frames (the game or the driver died
-        // there) makes the next start OpenGL's, saved in the config (stage 5.8)
+        // Keep the guard until we have successfully presented frames.
+        // Failing during device creation can leave no settings UI to recover with.
         const std::string renderer = config["renderer"].str();
-        bool want_vulkan = renderer == "vulkan" || renderer == "auto";
-        if (want_vulkan && fileexists(VulkanStartGuard().c_str()) == 0) {
-            LOGE << "The last Vulkan start didn't reach its first frames: OpenGL from now on (Settings, Graphics, Renderer)" << std::endl;
+        RenderBackend requested = RenderBackend::kGL;
+        if (renderer == "vulkan" || renderer == "auto") {
+            requested = RenderBackend::kVulkan;
+        }
+#ifdef _WIN32
+        if (renderer == "d3d11" || renderer == "dx11") requested = RenderBackend::kD3D11;
+        if (renderer == "d3d12" || renderer == "dx12") requested = RenderBackend::kD3D12;
+#endif
+        bool want_explicit = requested != RenderBackend::kGL;
+        if (want_explicit && fileexists(VulkanStartGuard().c_str()) == 0) {
+            LOGE << "The previous renderer failed during startup. Using OpenGL." << std::endl;
             deletefile(VulkanStartGuard().c_str());
             config.GetRef("renderer") = std::string("gl");
             config.Save(GetConfigPath());
-            want_vulkan = false;
+            want_explicit = false;
         }
-        if (want_vulkan) {
+        if (want_explicit) {
             createfile(VulkanStartGuard().c_str());
         }
-        g_render_backend = want_vulkan && VkBackend::LoadVulkan() ? RenderBackend::kVulkan : RenderBackend::kGL;
+        g_render_backend = want_explicit && (requested != RenderBackend::kVulkan || VkBackend::LoadVulkan())
+                               ? requested : RenderBackend::kGL;
 
         // Set GL attributes
         SDL_GL_SetAttributeErrCheck(SDL_GL_RED_SIZE, 8);
@@ -1597,15 +1603,15 @@ void Graphics::InitScreen() {
         }
 
         sdl_window_ = NULL;
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             sdl_window_ = SDL_CreateWindow(
                 window_title,
                 SDL_WINDOWPOS_UNDEFINED_DISPLAY(target_monitor), SDL_WINDOWPOS_UNDEFINED_DISPLAY(target_monitor),
                 window_dims[0], window_dims[1],
-                window_flags | SDL_WINDOW_VULKAN);
+                window_flags | (UseVulkan() ? SDL_WINDOW_VULKAN : 0));
             // ("vk_validation": 1 the validation layer, 2 with synchronization checks; test runs)
             if (sdl_window_ == NULL || !VkBackend::Init(sdl_window_, config_.vSync(), config["vk_validation"].toNumber<int>())) {
-                LOGE << "The Vulkan renderer didn't start" << (sdl_window_ ? "" : std::string(" (window: ") + SDL_GetError() + ")") << ": using OpenGL" << std::endl;
+                LOGE << RendererName() << " could not start" << (sdl_window_ ? "" : std::string(" (window: ") + SDL_GetError() + ")") << ": using OpenGL" << std::endl;
                 if (sdl_window_) {
                     SDL_DestroyWindow(sdl_window_);
                     sdl_window_ = NULL;
@@ -1613,8 +1619,8 @@ void Graphics::InitScreen() {
                 g_render_backend = RenderBackend::kGL;
             }
         }
-        if (!UseVulkan()) {
-            if (want_vulkan) {
+        if (!UseExplicitRenderer()) {
+            if (want_explicit) {
                 deletefile(VulkanStartGuard().c_str());  // (a clean fallback to GL isn't a crash)
             }
             sdl_window_ = SDL_CreateWindow(
@@ -1655,7 +1661,7 @@ void Graphics::InitScreen() {
         }
         LOGI << "Set display mode" << std::endl;
 
-        if (UseVulkan()) {  // (no GL context)
+        if (UseExplicitRenderer()) {  // (no GL context)
             GetDrawableSize(sdl_window_, &window_dims[0], &window_dims[1]);
         } else {
             gl_context = SDL_GL_CreateContext(sdl_window_);
@@ -1726,7 +1732,7 @@ void Graphics::InitScreen() {
             FatalError("Error", "No support for S3TC DXT5 textures detected. This means either your GPU is too old to run the game, or your drivers are out-of-date");
         }
 
-        if (!UseVulkan()) {  // (Vulkan: the validation layer, "vk_validation")
+        if (!UseExplicitRenderer()) {  // (Vulkan: the validation layer, "vk_validation")
             // (this was a local of the same name: the setting never reached the callback)
             const bool gl_debug = config["gl_debug"].toNumber<bool>();
             g_opengl_callback_error_dialog = config["opengl_callback_error_dialog"].toNumber<bool>() && !gl_debug;
@@ -1757,7 +1763,7 @@ void Graphics::InitScreen() {
 
         FrameTimers::Init();  // Overgrowth Online: "frame_timers", "gl_debug_groups"
 
-        if (UseVulkan()) {  // (Vulkan 1.3 has these; vsync and reversed-Z's [0, 1] depth are the backend's)
+        if (UseExplicitRenderer()) {  // (Vulkan 1.3 has these; vsync and reversed-Z's [0, 1] depth are the backend's)
             features_.SetFrameBufferFSAAEnabled(true);
             g_attrib_envobj_instancing_support = true;
         } else {
@@ -1800,10 +1806,10 @@ void Graphics::InitScreen() {
         vendor = GetGLVendor();
         SetAnisotropy(config_.anisotropy());
 
-        features_.SetHDREnable(UseVulkan() || GLAD_GL_VERSION_3_0 || GLAD_GL_ARB_texture_float);
+        features_.SetHDREnable(UseExplicitRenderer() || GLAD_GL_VERSION_3_0 || GLAD_GL_ARB_texture_float);
 
         // Set initial GL state so it is in sync with shadow state
-        if (!UseVulkan()) {
+        if (!UseExplicitRenderer()) {
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_CULL_FACE);
             glDisable(GL_BLEND);
@@ -2011,7 +2017,7 @@ void Graphics::InitScreen() {
     settings_changed = true;
     SetSeamlessCubemaps(config_.seamless_cubemaps_);
 
-    if (!UseVulkan()) {  // (Vulkan: vertex layouts, stage 5.5)
+    if (!UseExplicitRenderer()) {  // (Vulkan: vertex layouts, stage 5.5)
         if (!glGenVertexArrays) {
             FatalError("Error", "No support detected for vertex array objects");
         }
@@ -2137,7 +2143,7 @@ void Graphics::SetLineWidth(int val) {
     if (line_width != val) {
         line_width = val;
 #ifndef PLATFORM_MACOSX
-        if (!UseVulkan()) {  // (Vulkan: the draw state's)
+        if (!UseExplicitRenderer()) {  // (Vulkan: the draw state's)
             glLineWidth((float)val);
         }
 #endif
@@ -2145,7 +2151,7 @@ void Graphics::SetLineWidth(int val) {
 }
 
 void Graphics::LogGPUMemory(const char* when) {
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         LOGI << "GPU memory " << when << ": " << VkBackend::MemoryDescription() << std::endl;
         return;
     }
@@ -2420,7 +2426,7 @@ void Graphics::SetDetailObjectShadows(bool val) {
 }
 
 void Graphics::SetSeamlessCubemaps(bool val) {
-    if (UseVulkan()) {  // (Vulkan: cube maps are always seamless)
+    if (UseExplicitRenderer()) {  // (Vulkan: cube maps are always seamless)
         config_.seamless_cubemaps_ = val;
         return;
     }
@@ -2491,7 +2497,7 @@ static void LogSlowFrame() {
     const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
     ++frames;
     uint64_t pipelines = 0;
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         pipelines = VkDraw::GetStats().pipelines;
     }
     if (have_last) {
@@ -2604,7 +2610,7 @@ void Graphics::DrawArrays(GLenum mode, int first, unsigned int count) {
     }
     Shaders::Instance()->FlushShadowBlock();  // Overgrowth Online (GL 4.6 stage 3.4)
     SetVertexAttribArrays();
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDrawCall(mode, (unsigned)first, count, false, GL_NONE, NULL, 1);
         return;
     }
@@ -2619,7 +2625,7 @@ void Graphics::DrawElements(GLenum mode, unsigned int count, GLenum type, const 
     }
     Shaders::Instance()->FlushShadowBlock();  // Overgrowth Online (GL 4.6 stage 3.4)
     SetVertexAttribArrays();
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDrawCall(mode, 0, count, true, type, indices, 1);
         return;
     }
@@ -2634,7 +2640,7 @@ void Graphics::DrawElementsInstanced(GLenum mode, unsigned int count, GLenum typ
     }
     Shaders::Instance()->FlushShadowBlock();  // Overgrowth Online (GL 4.6 stage 3.4)
     SetVertexAttribArrays();
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDrawCall(mode, 0, count, true, type, indices, primcount);
         return;
     }
@@ -2649,7 +2655,7 @@ void Graphics::DrawRangeElements(GLenum mode, unsigned int start, unsigned int e
     }
     Shaders::Instance()->FlushShadowBlock();  // Overgrowth Online (GL 4.6 stage 3.4)
     SetVertexAttribArrays();
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         VkDrawCall(mode, 0, count, true, type, indices, 1);
         return;
     }
@@ -2702,7 +2708,7 @@ void Graphics::BeginVertexLayout(VertexLayout& layout, int program, uint32_t ena
         }
         if (index == -1) {
             VertexLayout::Vao v;
-            if (UseVulkan()) {  // (Vulkan: stage 5.5)
+            if (UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
                 v.vao = VkStub::NewId();
             } else {
                 glCreateVertexArrays(1, &v.vao);
@@ -2728,7 +2734,7 @@ void Graphics::BeginVertexLayout(VertexLayout& layout, int program, uint32_t ena
     VertexLayout::Vao& v = layout.vaos[index];
     g_layout_label = layout.attribs.empty() ? "" : layout.attribs.back().name.c_str();
     if (!vertex_layout_bound_ || layout_vao_bound_ != v.vao) {
-        if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+        if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
             glBindVertexArray(v.vao);
         }
         layout_vao_bound_ = v.vao;
@@ -2739,12 +2745,12 @@ void Graphics::BeginVertexLayout(VertexLayout& layout, int program, uint32_t ena
     for (size_t i = 0; i < layout.attribs.size(); ++i) {
         if ((enabled & (1u << i)) && v.locations[i] != -1) {
             on |= 1u << i;
-            if (!UseVulkan()) {  // (Vulkan: stage 5.5)
+            if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
                 glVertexArrayVertexBuffer(v.vao, layout.attribs[i].binding, buffers[i], offsets[i], strides[i]);
             }
         }
     }
-    if (UseVulkan()) {
+    if (UseExplicitRenderer()) {
         // (the attributes on, each at its input's location; a binding's buffer is its
         // last attribute's, as glVertexArrayVertexBuffer leaves it)
         VkDraw::VertexInput in;
@@ -2786,7 +2792,12 @@ void Graphics::BeginVertexLayout(VertexLayout& layout, int program, uint32_t ena
         }
     }
     v.enabled = on;
-    glVertexArrayElementBuffer(v.vao, element_buffer);
+    // The selected VAO is current. Leave empty layouts (e.g. blood lines)
+    // alone and only detach when switching away from indexed geometry.
+    if (element_buffer != 0 || v.has_elements) {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, element_buffer);
+        v.has_elements = element_buffer != 0;
+    }
 }
 
 void Graphics::BeginVertexLayout(VertexLayout& layout, int program, VBOContainer* const* vbos, GLuint element_buffer) {
@@ -2807,7 +2818,7 @@ void Graphics::BeginVertexLayout(VertexLayout& layout, int program, VBOContainer
 
 void Graphics::EndVertexLayout() {
     if (vertex_layout_bound_) {
-        if (UseVulkan()) {
+        if (UseExplicitRenderer()) {
             VkDraw::ClearVertexInput();
         } else {
             glBindVertexArray(vao_);
@@ -2862,7 +2873,7 @@ void Graphics::SetVertexAttribArrays() {
     if (vertex_layout_bound_) {
         return;  // (a layout's VAO has its own)
     }
-    if (UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         active_vertex_attrib_arrays = wanted_vertex_attrib_arrays;
         return;
     }
@@ -2900,7 +2911,7 @@ void Graphics::ClearGLState() {
     // reset everything in case someone else has changed these
     active_vertex_attrib_arrays = 0;
     wanted_vertex_attrib_arrays = 0;
-    if (UseVulkan()) {  // (Vulkan: stage 5.5)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
         return;
     }
     for (int i = 0; i < max_vertex_attrib_arrays; i++) {
@@ -2957,7 +2968,7 @@ void Graphics::SetUpShadowTextures() {
 
 void Graphics::DebugTracePrint(const char* message) {
 #if GPU_MARKERS
-    if (UseVulkan()) {  // (Vulkan: stage 5.6)
+    if (UseExplicitRenderer()) {  // (Vulkan: stage 5.6)
         VkBackend::InsertLabel(message);
         return;
     }

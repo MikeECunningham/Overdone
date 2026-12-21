@@ -37,6 +37,7 @@ RUNTIME_NOTICES = (
     "MinGW-w64.txt", "GCC-runtime.txt",
 )
 SYSTEM = set("""advapi32.dll comdlg32.dll dbghelp.dll gdi32.dll imm32.dll iphlpapi.dll
+d3d11.dll d3d12.dll d3dcompiler_47.dll dxgi.dll bcrypt.dll ntdll.dll userenv.dll
 kernel32.dll msvcrt.dll ole32.dll oleaut32.dll setupapi.dll shell32.dll user32.dll
 version.dll winmm.dll ws2_32.dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll""".split())
 
@@ -91,6 +92,7 @@ def stage(exe, runtime, out):
     notices = out / "licenses"
     notices.mkdir()
     common_notices(notices)
+    copy_file(ROOT / "Source/Graphics/Direct3D/THIRD_PARTY.txt", notices / "Direct3D.txt")
     for name, path in NOTICES.items():
         copy_file(ROOT / "Libraries" / path, notices / (name + ".txt"))
     for name in RUNTIME_NOTICES:

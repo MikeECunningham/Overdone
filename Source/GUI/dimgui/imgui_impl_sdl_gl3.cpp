@@ -436,7 +436,7 @@ void ImGui_ImplSdlGL3_NewFrame(SDL_Window* window, bool ignore_mouse) {
     int w, h;
     int display_w, display_h;
     SDL_GetWindowSize(window, &w, &h);
-    if (UseVulkan()) {  // (Overgrowth Online stage 5.2)
+    if (UseExplicitRenderer()) {  // (Overgrowth Online stage 5.2)
         VkBackend::GetDrawableSize(window, &display_w, &display_h);
     } else {
         SDL_GL_GetDrawableSize(window, &display_w, &display_h);

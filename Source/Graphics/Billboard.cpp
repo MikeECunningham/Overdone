@@ -36,6 +36,7 @@
 
 #include <Internal/profiler.h>
 
+#include <Graphics/render_backend.h>
 #include <cmath>
 
 static RC_VBOContainer vbo;
@@ -125,7 +126,11 @@ void DrawBillboard(const TextureRef& texture_ref, const vec3& pos, float scale, 
 
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "DrawArrays");
-        graphics->DrawArrays(GL_POINTS, 0, vbo->size() / sizeof(float) / 3);
+        if (UseDirect3D()) {
+            graphics->DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        } else {
+            graphics->DrawArrays(GL_POINTS, 0, vbo->size() / sizeof(float) / 3);
+        }
     }
     graphics->EndVertexLayout();
 

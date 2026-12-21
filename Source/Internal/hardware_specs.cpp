@@ -48,7 +48,7 @@ const int TEMP_STRING_LENGTH = 256;
 
 #include <cctype>
 GLVendor GetGLVendor() {
-    if (UseVulkan()) {  // (Overgrowth Online stage 5.2: the Vulkan device's vendor)
+    if (UseExplicitRenderer()) {  // (Overgrowth Online stage 5.2: the Vulkan device's vendor)
         switch (VkBackend::VendorID()) {
             case 0x10DE: return _nvidia;
             case 0x1002: return _ati;
@@ -85,7 +85,7 @@ GLVendor GetGLVendor() {
 
 void QueryVRAM(std::string &total_string) {
     char temp_string[TEMP_STRING_LENGTH];
-    if (UseVulkan()) {  // (GL queries)
+    if (UseExplicitRenderer()) {  // (GL queries)
         FormatString(temp_string, TEMP_STRING_LENGTH, "VRAM query not supported.\n");
         total_string += temp_string;
     } else if (GLAD_GL_NVX_gpu_memory_info) {
@@ -165,7 +165,7 @@ static std::map<std::string, ivec2> ivec2_limits;
 static std::vector<std::string> extensions;
 
 static void LazyInit() {
-    if (initialized == false && UseVulkan()) {  // (the limits the engine asks for, from the device; no GL extensions)
+    if (initialized == false && UseExplicitRenderer()) {  // (the limits the engine asks for, from the device; no GL extensions)
         GLint value = 0;
         GLVK(GetIntegerv)(GL_MAX_TEXTURE_SIZE, &value);
         max_texture_size = value;
@@ -220,7 +220,7 @@ void PrintGPU(std::string &total_string, bool short_output) {
     CHECK_GL_ERROR();
     switch (vendor) {
         case _unknown:
-            FormatString(temp_string, TEMP_STRING_LENGTH, "GPU Vendor: %s\n", UseVulkan() ? "unknown" : (const char *)glGetString(GL_VENDOR));
+            FormatString(temp_string, TEMP_STRING_LENGTH, "GPU Vendor: %s\n", UseExplicitRenderer() ? "unknown" : (const char *)glGetString(GL_VENDOR));
             total_string += temp_string;
             break;
         case _ati:
@@ -238,7 +238,7 @@ void PrintGPU(std::string &total_string, bool short_output) {
     }
     CHECK_GL_ERROR();
 
-    if (UseVulkan()) {  // (Overgrowth Online stage 5.2)
+    if (UseExplicitRenderer()) {  // (Overgrowth Online stage 5.2)
         total_string += "Renderer: Vulkan, " + VkBackend::DeviceDescription() + "\n";
         QueryVRAM(total_string);
         return;

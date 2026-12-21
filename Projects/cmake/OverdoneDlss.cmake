@@ -43,32 +43,3 @@ function(overdone_fetch_ngx result)
     endif()
     set(${result} "${sdk}" PARENT_SCOPE)
 endfunction()
-
-# Vulkan's in-process GLSL compiler is separate from the NVIDIA SDK. Use the
-# installed pair where available. Otherwise build it outside the engine tree.
-function(overdone_windows_shaders game)
-    if(EXISTS "$ENV{VULKAN_SDK}/Bin/glslang.dll" AND
-       EXISTS "$ENV{VULKAN_SDK}/Bin/glslang-default-resource-limits.dll")
-        return()
-    endif()
-    if(POLICY CMP0135)
-        cmake_policy(SET CMP0135 NEW)
-    endif()
-    include(ExternalProject)
-    set(out "${CMAKE_BINARY_DIR}/Dependencies/glslang-16.2.0")
-    ExternalProject_Add(overdone_glslang
-        URL https://codeload.github.com/KhronosGroup/glslang/tar.gz/f0bd0257c308b9a26562c1a30c4748a0219cc951
-        URL_HASH SHA256=bd58dca4dac67dcf7640292d7d63e0416274d40ee2200f7301878cec11ac6647
-        TLS_VERIFY ON
-        CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DGLSLANG_TESTS=OFF
-            -DENABLE_HLSL=OFF -DENABLE_OPT=OFF -DENABLE_GLSLANG_BINARIES=OFF -DGLSLANG_ENABLE_INSTALL=OFF
-            "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=${out}"
-        BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --config Release --parallel 4
-        INSTALL_COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            <SOURCE_DIR>/LICENSE.txt "${out}/glslang-copyright.txt")
-    add_dependencies(${game} overdone_glslang)
-    foreach(file IN ITEMS glslang.dll glslang-default-resource-limits.dll glslang-copyright.txt)
-        add_custom_command(TARGET ${game} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E
-            copy_if_different "${out}/${file}" "$<TARGET_FILE_DIR:${game}>/" VERBATIM)
-    endforeach()
-endfunction()
