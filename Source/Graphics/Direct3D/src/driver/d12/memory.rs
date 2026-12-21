@@ -7,7 +7,8 @@ pub(super) fn allocate(
     heap: D3D12_HEAP_TYPE,
     desc: &D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
-) -> Result<ID3D12Resource> {
+    clear: Option<&D3D12_CLEAR_VALUE>,
+) -> windows::core::Result<ID3D12Resource> {
     let props = D3D12_HEAP_PROPERTIES {
         Type: heap,
         CreationNodeMask: 1,
@@ -16,10 +17,16 @@ pub(super) fn allocate(
     };
     let mut result = None;
     unsafe {
-        device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut result)
-    }
-    .map_err(error)?;
-    result.ok_or_else(|| "empty D3D12 allocation".into())
+        device.CreateCommittedResource(
+            &props,
+            D3D12_HEAP_FLAG_NONE,
+            desc,
+            state,
+            clear.map(ptr::from_ref),
+            &mut result,
+        )
+    }?;
+    result.ok_or_else(|| windows::Win32::Foundation::E_UNEXPECTED.into())
 }
 pub(super) fn bytes(
     device: &ID3D12Device,
@@ -44,7 +51,7 @@ pub(super) fn bytes(
         D3D12_HEAP_TYPE_READBACK => D3D12_RESOURCE_STATE_COPY_DEST,
         _ => D3D12_RESOURCE_STATE_COMMON,
     };
-    allocate(device, heap, &desc, state)
+    allocate(device, heap, &desc, state, None).map_err(error)
 }
 pub(super) fn transition(
     list: &ID3D12GraphicsCommandList,

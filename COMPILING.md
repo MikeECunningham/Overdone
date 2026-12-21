@@ -97,7 +97,7 @@ $profilePath = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Wolfire/
 
 Replace `$gamePath` with the installation folder found through Steam. Visual Studio uses multiple configurations in one build directory: `--config Release` selects the optimized executable. Run it with the DLLs CMake places beside it.
 
-On Windows 10 or 11 x64, select **DirectX 11**, **DirectX 12**, **Vulkan** or **OpenGL** under **Settings → Screen → Renderer**, then restart. OpenGL is the default. For a one-off test, append `-c "renderer: d3d12"` or `-c "renderer: d3d11"` to the launch command. Ray tracing and upscaling require Vulkan.
+Windows 10 and 11 x64 start on **DirectX 12** and try **DirectX 11** if startup fails. To choose a renderer, use **Settings → Screen → Renderer** and restart. For a one-off test, append `-c "renderer: d3d12"` or `-c "renderer: d3d11"` to the launch command. Ray tracing and upscaling require Vulkan.
 
 CMake builds the Direct3D renderer with Cargo. Both DirectX and Vulkan use glslang. When `VULKAN_SDK` does not provide the DLLs, CMake builds glslang 16.2.0 and places the DLLs beside the game. To supply them yourself, configure with `-DOVERDONE_BUILD_SHADER_RUNTIME=OFF` and put `glslang.dll` and `glslang-default-resource-limits.dll` beside `OvergrowthOnline.exe`. The optional DLSS, FSR and NRD SDKs are separate from the default build.
 

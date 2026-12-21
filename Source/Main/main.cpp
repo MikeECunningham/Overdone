@@ -24,6 +24,7 @@
 #ifndef __PS4__
 #include <Testing/test_bridge.h>
 #include <Testing/sampler.h>
+#include <Graphics/Direct3D/direct3d.h>
 #include <Internal/config.h>
 #include <Internal/crashreport.h>
 #include <Internal/error.h>
@@ -476,6 +477,9 @@ int main(int argc, char* argv[]) {
             ret = RunWithCrashReport(argc, argv, &GameMain);
             LogSystem::DeregisterLogHandler(&ram_handler);
             LogSystem::DeregisterLogHandler(&consoleHandler);
+#ifdef _WIN32
+            Direct3D::dx_finish_recovery();
+#endif
         }
 
         return ret;

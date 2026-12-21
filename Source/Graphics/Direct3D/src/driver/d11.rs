@@ -122,11 +122,7 @@ impl D11 {
         Ok(this)
     }
     fn make_image(&self, d: Image, read: bool) -> Result<ID3D11Resource> {
-        let (w, h) = if d.format.block == 4 {
-            (d.width.next_multiple_of(4), d.height.next_multiple_of(4))
-        } else {
-            (d.width, d.height)
-        };
+        let [w, h, _] = d.copy_extent(0);
         let usage = if read {
             D3D11_USAGE_STAGING
         } else {
@@ -649,19 +645,11 @@ impl Device for D11 {
         self.unbind_images();
         let image = self.texture(r.id)?;
         let n = image.desc.subresource(r.mip, r.layer);
-        let mut area = bounds(r);
-        let block = image.desc.format.block;
-        if block > 1 {
-            let [w, h, _] = image.desc.extent(r.mip);
-            area.right = area.right.next_multiple_of(block).min(w.max(block));
-            area.bottom = area.bottom.next_multiple_of(block).min(h.max(block));
-        }
-        // A depth texture can only be updated as an entire subresource.
-        let region = if image.desc.format.depth() {
-            if [r.w, r.h, r.d] != image.desc.extent(r.mip) {
-                return Err("partial depth upload".into());
-            }
+        let area = bounds(r);
+        let region = if [r.w, r.h, r.d] == image.desc.copy_extent(r.mip) {
             None
+        } else if image.desc.format.depth() {
+            return Err("partial depth upload".into());
         } else {
             Some(&area as *const _)
         };
@@ -681,7 +669,7 @@ impl Device for D11 {
         let image = self.texture(r.id)?;
         let desc = image.desc;
         let n = desc.subresource(r.mip, r.layer);
-        let [w, h, d] = desc.extent(r.mip);
+        let [w, h, d] = desc.copy_extent(r.mip);
         let staging = self.make_image(
             Image {
                 levels: 1,

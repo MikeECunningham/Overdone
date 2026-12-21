@@ -7,7 +7,7 @@ use super::{
     formats::Format,
     fxc::Compiler,
     gl::*,
-    images::Images,
+    images::{Images, Transfer},
     screen::Screen,
     startup::{prepare, Startup},
     types::*,
@@ -60,7 +60,7 @@ impl Buffer {
 const FAN_BUFFER: u32 = u32::MAX - 1;
 
 /// Test the actual window, final shader, command queue and display while
-/// the engine can still recreate the window with OpenGL.
+/// the engine can still recreate the window on another backend.
 /// A black frame here isn't a game frame or a simulation tick.
 fn first_frame(
     device: &mut dyn Device,
@@ -82,7 +82,7 @@ fn first_frame(
         ..Default::default()
     };
     src.colors[0] = pixel;
-    device.clear(&src, Some([0., 0., 0., 1.]), false)?;
+    device.clear(&src, Some([0.; 4]), false)?;
     screen.blit(
         device,
         compiler,
@@ -95,13 +95,27 @@ fn first_frame(
     )?;
     startup.note("Submitting display check");
     device.present(false)?;
-    startup.note("Waiting for graphics queue");
-    device.wait()?;
+    // Menu assets use block-compressed mip tails. DX12 validates their
+    // copies when closing the command list. Exercise that path
+    // while it is still possible to recreate the window on another device.
+    // The readback also waits for the display submission above.
+    startup.note("Checking compressed texture transfers");
+    images.create(2, TEXTURE_2D);
+    images.allocate(device, 2, 2, COMPRESSED_RGBA_S3TC_DXT5_EXT, [4, 4, 1], 1)?;
+    let block = [0x5a; 16];
+    let mut output = [0; 16];
+    images.transfer(device, 2, 1, [0; 3], [2, 2, 1], Transfer::Write(&block))?;
+    images.transfer(device, 2, 1, [0; 3], [2, 2, 1], Transfer::Read(&mut output))?;
+    if block != output {
+        return Err("Compressed texture readback did not match the upload".into());
+    }
+    images.delete(device, 2);
     images.delete(device, 1);
     Ok(())
 }
 
 pub struct Scene {
+    pub version: u32,
     pub device: Box<dyn Device>,
     pub images: Images,
     pub samplers: HashMap<u32, Sampler>,
@@ -151,7 +165,7 @@ impl Scene {
                     // Unsupported adapters can be skipped. If the driver
                     // itself stops responding, don't start another worker.
                     let created = prepare(Duration::from_secs(12), move || D12::create(gpu), &pump)
-                        .inspect_err(|e| startup.note(format_args!("{e}. Returning to OpenGL")))?;
+                        .inspect_err(|e| startup.note(e))?;
                     created
                         .and_then(|pair| D12::new(adapter, pair, &mut startup))
                         .map(|v| Box::new(v) as Box<dyn Device>)
@@ -167,22 +181,17 @@ impl Scene {
                 }
             };
             let mut screen = Screen::default();
-            if version == 12 {
-                if let Err(e) =
-                    first_frame(&mut *device, &mut compiler, &mut screen, size, &mut startup)
-                {
-                    // A flip-model swap chain was already attached to this
-                    // HWND. Retrying on a second adapter can obscure the
-                    // actual failure with a DXGI error about that window.
-                    startup.note(format_args!(
-                        "Display check failed: {e}. Returning to OpenGL"
-                    ));
-                    return Err(format!("{name}: {e}"));
-                }
+            if let Err(e) =
+                first_frame(&mut *device, &mut compiler, &mut screen, size, &mut startup)
+            {
+                // Do not reuse a window with an existing flip-model swap chain.
+                startup.note(format_args!("Display check failed: {e}"));
+                return Err(format!("{name}: {e}"));
             }
             pump();
             startup.note("Device ready, loading game");
             return Ok(Self {
+                version,
                 device,
                 images: Images::default(),
                 samplers: HashMap::new(),
@@ -203,7 +212,7 @@ impl Scene {
                 startup,
             });
         }
-        startup.note("No working device. Returning to OpenGL");
+        startup.note("No working device");
         Err(errors.join(" / "))
     }
     pub fn buffer(&mut self, name: u32, len: usize, data: Option<&[u8]>) -> Result {
@@ -250,6 +259,9 @@ impl Scene {
     pub fn present(&mut self, name: u32) -> Result {
         if self.frames == 0 {
             self.startup.note("Presenting first game frame");
+        }
+        if let Some(reason) = self.device.failure() {
+            return Err(reason.to_owned());
         }
         let (mut src, desc) = self.images.get(name)?;
         let [w, h] = [desc.width, desc.height];

@@ -10,6 +10,7 @@
 #include <cstdint>
 
 namespace Direct3D {
+enum class PresentResult : uint32_t { Stop, Presented, Recreate };
 struct Attachment {
     uint32_t texture;
     int32_t mip, layer;
@@ -54,6 +55,8 @@ extern "C" {
 bool dx_start(uint32_t version, void* hwnd, uint32_t vsync, const char* cache, size_t len,
               void (*log)(const char* text, size_t length), void (*pump_events)());
 void dx_shutdown();
+bool dx_retrying();
+void dx_finish_recovery();
 uint32_t dx_vendor();
 size_t dx_name(char* output, size_t size);
 void dx_vsync(uint32_t);
@@ -97,7 +100,7 @@ void dx_uniform(uint32_t binding, uint32_t buffer, size_t start, size_t size);
 void dx_draw(const Target*, const State*, const Command*, const TextureUnit units[64]);
 void dx_clear(const Target*, uint32_t color, uint32_t depth, const float rgba[4], uint32_t clip, const int32_t rect[4]);
 void dx_blit(const Attachment* source, const int32_t from[4], const Attachment* destination, const int32_t to[4], uint32_t depth, uint32_t linear);
-bool dx_present(uint32_t image);
+PresentResult dx_present(uint32_t image, uint32_t depth);
 }
 }  // namespace Direct3D
 #endif

@@ -4,6 +4,7 @@
 //! Raw input buffers are borrowed for a single call. Only the explicit
 //! map operation returns a pointer that survives a call.
 #![allow(clippy::too_many_arguments)]
+pub use super::startup::{dx_finish_recovery, dx_retrying};
 pub use super::types::{
     Attachment, Attribute, Command, Input, State, Stream, Style, Target, TextureUnit, NUNIT,
 };
@@ -39,7 +40,11 @@ fn call<T: Default>(body: impl FnOnce(&mut Scene) -> Result<T>) -> T {
             .try_borrow_mut()
             .map_err(|_| "nested render operation".to_string())?;
         match state.as_mut() {
-            Some(scene) => body(scene),
+            Some(scene) => body(scene).inspect_err(|reason| {
+                // A rejected command list can prevent all later allocations.
+                // Capture the first error while its cause is still available.
+                scene.startup.error(reason);
+            }),
             None => Ok(T::default()),
         }
     }) {
@@ -564,31 +569,43 @@ pub extern "C" fn dx_blit(
 ) {
     call(|s| s.blit(*src, *from, *dst, *to, depth != 0, linear != 0))
 }
-/// False requests recovery once. A transient unavailable window image gets
-/// another chance, but a failed queue must not receive any more commands.
+/// A texture name alone is not proof that its backing allocation worked.
+/// Tell the window owner when to rebuild the pair on the next frame.
+#[repr(u32)]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub enum PresentResult {
+    #[default]
+    Stop,
+    Presented,
+    Recreate,
+}
+
 #[no_mangle]
-pub extern "C" fn dx_present(image: u32) -> bool {
+pub extern "C" fn dx_present(image: u32, depth: u32) -> PresentResult {
     const LIMIT: u8 = 3;
     call(|s| {
         if s.missed == LIMIT {
-            return Ok(true); // the engine is already shutting down
+            return Ok(PresentResult::Stop);
         }
-        if let Err(reason) = s.present(image) {
+        let result = if depth != 0 && s.device.failure().is_none() && s.images.get(depth).is_err() {
+            Err("Window depth texture has no storage".to_string())
+        } else {
+            s.present(image)
+        };
+        if let Err(reason) = result {
             s.startup
                 .note(format_args!("Presentation failed: {reason}"));
             s.missed += 1;
-            if s.device.failed() || s.missed == LIMIT {
+            if s.device.failure().is_some() || s.missed == LIMIT {
                 s.missed = LIMIT;
-                s.startup
-                    .note("Stopping renderer. Next launch will use OpenGL");
-                return Err(format!(
-                    "Cannot present a frame: {reason}. Restart to use OpenGL."
-                ));
+                let correction = super::startup::recover(s.version, s.frames);
+                s.startup.note(correction);
+                return Err(format!("Cannot present a frame: {reason}. {correction}"));
             }
             report(reason);
-        } else {
-            s.missed = 0;
+            return Ok(PresentResult::Recreate);
         }
-        Ok(true)
+        s.missed = 0;
+        Ok(PresentResult::Presented)
     })
 }

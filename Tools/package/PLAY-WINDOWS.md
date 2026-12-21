@@ -4,17 +4,16 @@
 2. Extract **the whole ZIP** to a separate folder. Keep the DLLs and Data folder beside Overdone.exe.
 3. Run **Overdone.exe**. The game looks up Steam and its libraries at startup.
 
-On Windows, choose **DirectX 11**, **DirectX 12**, **Vulkan** or **OpenGL**
-under **Settings → Screen → Renderer**, then restart. The first time you
-load a level with a new renderer, the game may take a little longer to
-prepare its shaders. Use Vulkan for ray tracing and upscaling.
+New installations try **DirectX 12** first, then **DirectX 11** if startup
+fails. If you get a blank window, close it and launch again. The game
+remembers your last renderer. To change it, choose
+**Settings → Screen → Renderer** and restart. Choose **Vulkan** for ray
+tracing and upscaling.
 
-If DirectX 12 gets stuck on a blank window, close the game and open it again.
-An interrupted startup should switch the next launch to OpenGL. To switch
-manually, open `Wolfire\OvergrowthOnline\Data\config.txt` under Documents
-and change the renderer line to `renderer: gl`. The last DirectX startup log
-is in `Wolfire\OvergrowthOnline\Data\Direct3D\startup.txt` under Documents.
-OpenGL leaves it intact.
+If you can't reach the menu, open `Wolfire\OvergrowthOnline\Data\config.txt`
+under Documents and set `renderer: d3d11` or `renderer: gl`. The Direct3D
+folder beside that file contains `startup.txt` and, after a fallback,
+`startup-dx12.txt`. Include both if you report a launch problem.
 
 If Windows reports a missing MSVCP140 or VCRUNTIME140 file, install the
 [Microsoft Visual C++ x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe).

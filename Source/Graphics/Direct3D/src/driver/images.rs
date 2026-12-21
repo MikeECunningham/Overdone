@@ -186,6 +186,10 @@ impl Images {
             return Err("transfer outside texture".into());
         }
         let volume = s.volume();
+        // The API validates texels above, but both DirectX copy APIs
+        // describe a BC transfer in whole blocks. This does not increase
+        // the byte count. Pitch and row count already include edge blocks.
+        let block = s.format.block;
         let mut r = Region {
             id: v.id,
             mip,
@@ -193,8 +197,8 @@ impl Images {
             x,
             y,
             z: if volume { z } else { 0 },
-            w,
-            h,
+            w: w.next_multiple_of(block),
+            h: h.next_multiple_of(block),
             d: if volume { d } else { 1 },
             pitch: s.format.pitch(w),
             rows: s.format.rows(h),

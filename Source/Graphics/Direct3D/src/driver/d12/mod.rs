@@ -148,7 +148,13 @@ impl D12 {
         let b = &mut self.batches[self.batch];
         let resume = self.queries.end(&b.list, self.serial + 1);
         unsafe {
-            b.list.Close().map_err(error)?;
+            b.list.Close().map_err(|e| {
+                format!(
+                    "Closing DX12 command list {}: {}",
+                    self.serial + 1,
+                    error(e)
+                )
+            })?;
             self.queue
                 .ExecuteCommandLists(&[Some(b.list.cast().map_err(error)?)]);
         }
@@ -192,8 +198,8 @@ impl Drop for D12 {
     }
 }
 impl Device for D12 {
-    fn failed(&self) -> bool {
-        self.failure.is_some()
+    fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
     }
     fn occlusion(&mut self, op: Query) -> Result<Option<u64>> {
         self.ready()?;
@@ -235,10 +241,11 @@ impl Device for D12 {
         } else {
             D3D12_RESOURCE_DIMENSION_TEXTURE2D
         };
+        let [w, h, _] = d.copy_extent(0);
         let desc = D3D12_RESOURCE_DESC {
             Dimension: dimension,
-            Width: u64::from(d.width.next_multiple_of(d.format.block)),
-            Height: d.height.next_multiple_of(d.format.block),
+            Width: u64::from(w),
+            Height: h,
             DepthOrArraySize: d.depth.max(d.layers) as u16,
             MipLevels: d.levels as u16,
             Format: format,
@@ -250,7 +257,35 @@ impl Device for D12 {
             ..Default::default()
         };
         let state = D3D12_RESOURCE_STATE_COMMON;
-        let raw = allocate(&self.device, D3D12_HEAP_TYPE_DEFAULT, &desc, state)?;
+        // Supply the typed view format even for typeless backing storage.
+        // Our usual clears are transparent black and reversed depth zero.
+        let clear = (flags != D3D12_RESOURCE_FLAG_NONE).then_some(D3D12_CLEAR_VALUE {
+            Format: d.format.color,
+            ..Default::default()
+        });
+        let create = |device: &ID3D12Device| {
+            allocate(
+                device,
+                D3D12_HEAP_TYPE_DEFAULT,
+                &desc,
+                state,
+                clear.as_ref(),
+            )
+        };
+        let raw = match create(&self.device) {
+            Err(e) if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
+                // Large menu uploads and old window targets may still be
+                // in flight. Only drain the queue under actual pressure.
+                self.wait()?;
+                for batch in &mut self.batches {
+                    batch.retired.clear();
+                    batch.uploads = Arena::default();
+                }
+                create(&self.device)
+            }
+            other => other,
+        }
+        .map_err(error)?;
         self.images.insert(
             id,
             Texture {
@@ -273,6 +308,9 @@ impl Device for D12 {
             .images
             .get_mut(&r.id)
             .ok_or("missing texture for upload")?;
+        if t.desc.format.depth() && [r.w, r.h, r.d] != t.desc.copy_extent(r.mip) {
+            return Err("partial depth upload".into());
+        }
         let stride = r.pitch.next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
         let stage = b.uploads.stage(
             &self.device,
@@ -302,7 +340,7 @@ impl Device for D12 {
             .get_mut(&r.id)
             .ok_or("missing texture for readback")?;
         let fmt = t.desc.format;
-        let [w, h, d] = t.desc.extent(r.mip);
+        let [w, h, d] = t.desc.copy_extent(r.mip);
         // Depth resources require a complete subresource copy.
         let full = Region {
             x: 0,

@@ -1313,7 +1313,12 @@ bool Present() {
 #ifdef _WIN32
     if (UseDirect3D()) {
         EnsureWindow();
-        return Direct3D::dx_present(window_color);
+        const auto result = Direct3D::dx_present(window_color, window_depth);
+        if (result == Direct3D::PresentResult::Recreate) {
+            // Keep the names until EnsureWindow retires both attachments.
+            window_size[0] = -1;
+        }
+        return result != Direct3D::PresentResult::Stop;
     }
 #endif
     EndRendering();

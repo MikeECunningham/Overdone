@@ -11,9 +11,55 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Once the game has built GPU state, swapping devices underneath it would
+// invalidate every resource handle. Retry a failed first frame in a fresh
+// client, after the old one releases its window, log and network sockets.
+#[cfg(windows)]
+const RETRY: &str = "OVERDONE_DX11_RECOVERY";
+#[cfg(windows)]
+static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn dx_retrying() -> bool {
+    std::env::var_os(RETRY).is_some()
+}
+
+#[cfg(windows)]
+pub(super) fn recover(version: u32, frames: u64) -> &'static str {
+    if version != 12 {
+        return "DirectX 11 failed. Next launch will use OpenGL.";
+    }
+    if frames == 0 && !dx_retrying() {
+        REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        "First frame failed. Restarting with DirectX 11."
+    } else {
+        "Next launch will use DirectX 11."
+    }
+}
+
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn dx_finish_recovery() {
+    if !REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed) || dx_retrying() {
+        return;
+    }
+    // No shell or path search. Keep the same Steam, data and profile
+    // arguments. The child guard also covers a command-line DX12 override.
+    let result = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .env(RETRY, "1")
+            .spawn()
+    });
+    if let Err(error) = result {
+        eprintln!("Could not restart with DirectX 11: {error}");
+    }
+}
+
 /// Only the adapter and the resulting device/queue may go to the worker.
 /// The HWND, swap chain and engine stay on the window thread. In particular
-/// a late return from a stuck driver cannot touch the recovery GL window.
+/// a late return from a stuck driver cannot touch the replacement window.
 pub(super) fn prepare<T: Send + 'static>(
     timeout: Duration,
     work: impl FnOnce() -> T + Send + 'static,
@@ -43,6 +89,7 @@ pub(super) fn prepare<T: Send + 'static>(
 pub(super) struct Startup {
     file: Option<File>,
     start: Instant,
+    errors: u8,
 }
 
 impl Startup {
@@ -50,9 +97,24 @@ impl Startup {
         let start = Instant::now();
         let file = dir.and_then(|dir| {
             fs::create_dir_all(dir).ok()?;
-            File::create(dir.join("startup.txt")).ok()
+            let path = dir.join("startup.txt");
+            if version == 11
+                && fs::read_to_string(&path).is_ok_and(|s| {
+                    s.lines()
+                        .next()
+                        .is_some_and(|line| line.contains("DirectX 12,"))
+                })
+            {
+                // A DX11 recovery should not erase the DX12 failure.
+                let _ = fs::rename(&path, dir.join("startup-dx12.txt"));
+            }
+            File::create(path).ok()
         });
-        let mut trace = Self { file, start };
+        let mut trace = Self {
+            file,
+            start,
+            errors: 0,
+        };
         trace.note(format_args!("DirectX {version}, vertical sync {vsync}"));
         trace
     }
@@ -75,6 +137,13 @@ impl Startup {
                 self.file = None;
             }
             _ => {}
+        }
+    }
+
+    pub fn error(&mut self, reason: &str) {
+        if self.file.is_some() && self.errors < 5 {
+            self.errors += 1;
+            self.note(format_args!("Graphics error: {reason}"));
         }
     }
 }
@@ -134,6 +203,33 @@ mod tests {
         assert!(text.ends_with("Startup complete\n"));
         assert_eq!(text.lines().count(), 5);
         fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_preserves_the_first_error_and_limits_repeats() {
+        let dir = std::env::temp_dir().join(format!("overdone-dx-fallback-{}", std::process::id()));
+        let previous = dir.join("startup-dx12.txt");
+        let path = dir.join("startup.txt");
+        {
+            let mut trace = Startup::begin(Some(&dir), 12, false);
+            trace.error("Queue submission rejected");
+            for _ in 0..100 {
+                trace.error("No storage");
+            }
+        }
+        for _ in 0..2 {
+            let mut trace = Startup::begin(Some(&dir), 11, false);
+            trace.presented(120);
+        }
+        let dx12 = fs::read_to_string(&previous).unwrap();
+        assert!(dx12.contains("Queue submission rejected"));
+        assert_eq!(dx12.matches("Graphics error:").count(), 5);
+        let dx11 = fs::read_to_string(&path).unwrap();
+        assert!(dx11.contains("DirectX 11,"));
+        assert!(dx11.ends_with("Startup complete\n"));
+        fs::remove_file(path).unwrap();
+        fs::remove_file(previous).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 

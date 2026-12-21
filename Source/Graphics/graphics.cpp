@@ -49,6 +49,7 @@
 #include <Graphics/models.h>
 #include <Graphics/flares.h>
 #include <Graphics/render_backend.h>
+#include <Graphics/Direct3D/direct3d.h>
 #include <Graphics/temporal.h>
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_draw.h>
@@ -962,12 +963,20 @@ void Graphics::TakeScreenshot() {
     delete[] pixels;
 }
 
-static void RestoreOpenGL() {
-    config.GetRef("renderer") = std::string("gl");
-    if (config.Save(GetConfigPath())) {
+static void SaveRendererFallback(RenderBackend next, bool still_starting = false) {
+    config.GetRef("renderer") = std::string(next == RenderBackend::kD3D11 ? "d3d11" : "gl");
+    if (config.Save(GetConfigPath()) && !still_starting) {
         // A saved fallback must not veto the next deliberate renderer change.
         deletefile(VulkanStartGuard().c_str());
     }
+}
+
+static RenderBackend FallbackRenderer(RenderBackend current) {
+    return current == RenderBackend::kD3D12 ? RenderBackend::kD3D11 : RenderBackend::kGL;
+}
+
+static void OnRendererFailure() {
+    SaveRendererFallback(FallbackRenderer(g_render_backend));
 }
 
 // End the scene drawing by drawing the backbuffer to the screen
@@ -988,7 +997,7 @@ void Graphics::SwapToScreen() {
         PROFILER_ZONE_STALL(g_profiler_ctx, "Present");
         present_attempted_ = true;
         if (!VkDraw::Present()) {
-            RestoreOpenGL();
+            OnRendererFailure();
             Input::Instance()->RequestQuit();
         }
         LogSlowFrame();
@@ -1501,12 +1510,17 @@ void Graphics::InitScreen() {
         if (renderer == "d3d11" || renderer == "dx11") requested = RenderBackend::kD3D11;
         if (renderer == "d3d12" || renderer == "dx12") requested = RenderBackend::kD3D12;
 #endif
-        bool want_explicit = requested != RenderBackend::kGL;
-        if (want_explicit && fileexists(VulkanStartGuard().c_str()) == 0) {
-            LOGE << "The previous renderer failed during startup. Using OpenGL." << std::endl;
-            RestoreOpenGL();
-            want_explicit = false;
+        bool interrupted = requested != RenderBackend::kGL && fileexists(VulkanStartGuard().c_str()) == 0;
+#ifdef _WIN32
+        interrupted = interrupted || (requested == RenderBackend::kD3D12 && Direct3D::dx_retrying());
+#endif
+        if (interrupted) {
+            requested = FallbackRenderer(requested);
+            const bool retry = requested == RenderBackend::kD3D11;
+            LOGW << "Graphics startup did not finish. Trying " << (retry ? "DirectX 11." : "OpenGL.") << std::endl;
+            SaveRendererFallback(requested, retry);
         }
+        const bool want_explicit = requested != RenderBackend::kGL;
         if (want_explicit) {
             present_attempted_ = false;
             createfile(VulkanStartGuard().c_str());
@@ -1623,24 +1637,30 @@ void Graphics::InitScreen() {
         }
 
         sdl_window_ = NULL;
-        if (UseExplicitRenderer()) {
+        while (UseExplicitRenderer()) {
             sdl_window_ = SDL_CreateWindow(
                 window_title,
                 SDL_WINDOWPOS_UNDEFINED_DISPLAY(target_monitor), SDL_WINDOWPOS_UNDEFINED_DISPLAY(target_monitor),
                 window_dims[0], window_dims[1],
                 window_flags | (UseVulkan() ? SDL_WINDOW_VULKAN : 0));
             // ("vk_validation": 1 the validation layer, 2 with synchronization checks; test runs)
-            if (sdl_window_ == NULL || !VkBackend::Init(sdl_window_, config_.vSync(), config["vk_validation"].toNumber<int>())) {
-                LOGE << RendererName() << " could not start" << (sdl_window_ ? "" : std::string(" (window: ") + SDL_GetError() + ")") << ": using OpenGL" << std::endl;
-                if (sdl_window_) {
-                    SDL_DestroyWindow(sdl_window_);
-                    sdl_window_ = NULL;
-                }
-                if (UseDirect3D()) {
-                    RestoreOpenGL();
-                }
-                g_render_backend = RenderBackend::kGL;
+            if (sdl_window_ && VkBackend::Init(sdl_window_, config_.vSync(), config["vk_validation"].toNumber<int>())) {
+                break;
             }
+            const bool retry = g_render_backend == RenderBackend::kD3D12;
+            LOGE << RendererName() << " could not start" << (sdl_window_ ? "" : std::string(" (window: ") + SDL_GetError() + ")")
+                 << (retry ? ". Trying DirectX 11." : ". Using OpenGL.") << std::endl;
+            // A flip-model swap chain can outlive its device. Retry on a
+            // fresh window, before the game creates any graphics resources.
+            if (sdl_window_) {
+                SDL_DestroyWindow(sdl_window_);
+                sdl_window_ = NULL;
+            }
+            const auto next = FallbackRenderer(g_render_backend);
+            if (UseDirect3D()) {
+                SaveRendererFallback(next, retry);
+            }
+            g_render_backend = next;
         }
         if (!UseExplicitRenderer()) {
             if (want_explicit) {
@@ -1652,8 +1672,7 @@ void Graphics::InitScreen() {
                 window_dims[0], window_dims[1],
                 window_flags | SDL_WINDOW_OPENGL);
         } else {
-            // (the GPU lost or out of reach later: the next start is OpenGL's, stage 5.8)
-            VkBackend::OnFatal(RestoreOpenGL);
+            VkBackend::OnFatal(OnRendererFailure);
         }
 
         if (!sdl_window_) {

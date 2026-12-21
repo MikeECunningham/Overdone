@@ -189,6 +189,22 @@ impl Image {
     pub fn extent(self, mip: u32) -> [u32; 3] {
         [self.width, self.height, self.depth].map(|n| (n >> mip).max(1))
     }
+    // A BC texture is allocated with a block-aligned base. Each native
+    // mip then occupies whole blocks again, even the 2x2 and 1x1 tail.
+    // Keep this separate from the dimensions exposed to the game.
+    pub fn copy_extent(self, mip: u32) -> [u32; 3] {
+        let block = self.format.block;
+        let padded = |n: u32| {
+            (n.next_multiple_of(block) >> mip)
+                .max(1)
+                .next_multiple_of(block)
+        };
+        [
+            padded(self.width),
+            padded(self.height),
+            (self.depth >> mip).max(1),
+        ]
+    }
     pub fn subresource(self, mip: u32, layer: u32) -> u32 {
         mip + layer * self.levels
     }
@@ -350,8 +366,8 @@ pub enum Query {
 }
 
 pub trait Device {
-    fn failed(&self) -> bool {
-        false
+    fn failure(&self) -> Option<&str> {
+        None
     }
     fn occlusion(&mut self, op: Query) -> Result<Option<u64>>;
     fn name(&self) -> &str;

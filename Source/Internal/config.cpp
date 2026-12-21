@@ -118,6 +118,16 @@ bool Config::Load(std::istream& stream, bool just_filling_blanks, bool shadow_va
         std::string key = trim(line.substr(0, delimIdx));
         std::string value = trim(line.substr(delimIdx + 1));
 
+        // Resolve a fresh install and Reset to Defaults to an actual menu
+        // entry. Existing saved renderer choices still win when filling gaps.
+        if (key == "renderer" && value == "default") {
+#ifdef _WIN32
+            value = "d3d12";
+#else
+            value = "gl";
+#endif
+        }
+
         ConfigVal val;
         val.data = value;
         val.order = count;

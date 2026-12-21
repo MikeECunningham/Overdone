@@ -8,10 +8,13 @@ use super::{
     screen::Screen,
     types::*,
 };
-use windows::{core::w, Win32::UI::WindowsAndMessaging::*};
+use windows::{
+    core::w,
+    Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
+};
 
-fn verify(version: u32) -> Result {
-    let window = unsafe {
+fn window() -> Result<HWND> {
+    unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("STATIC"),
@@ -27,7 +30,11 @@ fn verify(version: u32) -> Result {
             None,
         )
     }
-    .map_err(super::adapter::error)?;
+    .map_err(super::adapter::error)
+}
+
+fn verify(version: u32) -> Result {
+    let window = window()?;
     let mut scene = super::scene::Scene::new(version, window, false, None, || {})?;
     assert_eq!(
         scene.frames, 0,
@@ -39,6 +46,7 @@ fn verify(version: u32) -> Result {
     unsafe { DestroyWindow(window) }.map_err(super::adapter::error)
 }
 fn check(d: &mut dyn Device) -> Result {
+    compressed_mips(d)?;
     let mut compiler = Compiler::default();
     let mut images = Images::default();
     let mut screen = Screen::default();
@@ -229,4 +237,80 @@ fn direct3d11() -> Result {
 #[ignore = "needs a Direct3D 12 device and Windows desktop"]
 fn direct3d12() -> Result {
     verify(12)
+}
+
+#[test]
+#[ignore = "needs a Direct3D 12 device and Windows desktop"]
+fn replace_missing_attachments_before_retrying() -> Result {
+    use super::api::{self as dx, PresentResult};
+    let window = window()?;
+    // SAFETY: this thread owns the window through dx_shutdown.
+    assert!(unsafe { dx::start(12, window.0, false, None, None, || {}) });
+    let mut target = Target {
+        count: 1,
+        ..Default::default()
+    };
+    target.colors[0].texture = 1;
+    target.depth.texture = 2;
+    for frames in 0..2 {
+        dx::dx_texture(1, TEXTURE_2D);
+        dx::dx_texture(2, TEXTURE_2D);
+        assert_eq!(dx::dx_present(1, 0), PresentResult::Recreate);
+        dx::dx_storage(1, 1, RGBA8, 127, 95, 1, 1);
+        assert_eq!(dx::dx_present(1, 2), PresentResult::Recreate);
+        assert_eq!(dx::dx_frames(), frames);
+        dx::dx_storage(2, 1, DEPTH_COMPONENT32F, 127, 95, 1, 1);
+        dx::dx_clear(&target, 1, 1, &[0.; 4], 0, &[0, 0, 127, 95]);
+        assert_eq!(dx::dx_present(1, 2), PresentResult::Presented);
+        assert_eq!(dx::dx_frames(), frames + 1);
+        dx::dx_texture_delete(1);
+        dx::dx_texture_delete(2);
+    }
+    dx::dx_shutdown();
+    unsafe { DestroyWindow(window) }.map_err(super::adapter::error)
+}
+
+// A 2-D block-compressed mip chain reaches non-block-sized levels even
+// when both dimensions of the top level are multiples of four.
+fn compressed_mips(d: &mut dyn Device) -> Result {
+    let mut images = Images::default();
+    let name = 300;
+    for fmt in [COMPRESSED_RGB_S3TC_DXT1_EXT, COMPRESSED_RGBA_S3TC_DXT5_EXT] {
+        for [width, height] in [[64u32, 44], [64, 64], [17, 13]] {
+            let levels = width.ilog2() + 1;
+            images.create(name, TEXTURE_2D);
+            images.allocate(d, name, levels, fmt, [width, height, 1], 1)?;
+            let (_, image) = images.get(name)?;
+            for mip in 0..image.levels {
+                let [w, h, depth] = image.extent(mip);
+                let size = [w, h, depth];
+                let bytes = (image.format.pitch(w) * image.format.rows(h)) as usize;
+                let mut pixels: Vec<_> = (0..bytes)
+                    .map(|i| (i as u8).wrapping_add(mip as u8))
+                    .collect();
+                images.transfer(d, name, mip, [0; 3], size, Transfer::Write(&pixels))?;
+                let mut readback = vec![0; bytes];
+                images.transfer(d, name, mip, [0; 3], size, Transfer::Read(&mut readback))?;
+                assert_eq!(readback, pixels, "{w} x {h}, mip {mip}");
+                // Change just the last block, including a partially covered
+                // right or bottom edge. The other blocks must survive.
+                let x = (w - 1) & !3;
+                let y = (h - 1) & !3;
+                let last = bytes - image.format.bytes as usize;
+                pixels[last..].fill(0xa7);
+                images.transfer(
+                    d,
+                    name,
+                    mip,
+                    [x, y, 0],
+                    [w - x, h - y, 1],
+                    Transfer::Write(&pixels[last..]),
+                )?;
+                images.transfer(d, name, mip, [0; 3], size, Transfer::Read(&mut readback))?;
+                assert_eq!(readback, pixels, "edge of {w} x {h}, mip {mip}");
+            }
+            images.delete(d, name);
+        }
+    }
+    Ok(())
 }

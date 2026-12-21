@@ -60,7 +60,7 @@ rt_gi_debug:            0
 rt_rr:                  0
 rr_preset:              0
 anisotropy:             4
-renderer:               gl
+renderer:               default // DirectX 12 on Windows, OpenGL elsewhere
 motion_blur_amount:     0
 post_effects:           true
 shaders:                true
