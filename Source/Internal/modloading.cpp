@@ -29,6 +29,7 @@
 #include <Internal/config.h>
 #include <Internal/common.h>
 #include <Internal/modid.h>
+#include <Internal/mod_sources.h>
 #include <Internal/locale.h>
 #include <Online/online.h>
 #include <Online/session_saves.h>
@@ -51,6 +52,7 @@
 
 #include <sstream>
 #include <iostream>
+#include <iterator>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -520,7 +522,7 @@ ModInstance::ModInstance(const UGCID _ugc_id) : valid(kValidityUnloaded),
 }
 
 void ModInstance::PurgeActiveSettings() {
-    ModLoading::Instance().acp.RemoveModInstance(id, modsource);
+    ModLoading::Instance().acp.RemoveModInstance(id, ModSources::Preference(*this));
 }
 
 std::string ModInstance::Level::AssetPath() const {
@@ -1489,7 +1491,9 @@ void ModInstance::Reload() {
         }
     }
 
-    if (strmtch("com-wolfire-lugaru-campaign", id)) {
+    if (ModSources::Group(*this) != ModSources::kLocal) {
+        is_core = false;
+    } else if (strmtch("com-wolfire-lugaru-campaign", id)) {
         is_core = true;
     } else if (strmtch("com-wolfire-overgrowth-campaign", id)) {
         is_core = true;
@@ -1516,12 +1520,13 @@ void ModInstance::Reload() {
             LOGW << "FAILED ACTIVATING CORE MOD \"" << id << "\"" << std::endl;
         }
     } else if (CanActivate()) {
-        if (ModLoading::Instance().acp.HasModInstance(id, modsource)) {
-            ActiveModsParser::ModInstance mi = ModLoading::Instance().acp.GetModInstance(id, modsource);
+        const ModSource preference = ModSources::Preference(*this);
+        if (ModLoading::Instance().acp.HasModInstance(id, preference)) {
+            ActiveModsParser::ModInstance mi = ModLoading::Instance().acp.GetModInstance(id, preference);
             Activate(mi.activated);
         } else {  // Fall backon checking the config file and purging the value if found.
             std::stringstream active_index_ss;
-            if (modsource == ModSourceSteamworks) {
+            if (preference == ModSourceSteamworks) {
                 active_index_ss << "mod_activated[" << id << "_" << version << "_steam]";
             } else {
                 active_index_ss << "mod_activated[" << id << "_" << version << "]";
@@ -1539,7 +1544,7 @@ void ModInstance::Reload() {
             } else {
                 switch (modsource) {
                     case ModSourceLocalModFolder:
-                        Activate(enabled_by_default && IsBundledMod(path));
+                        Activate(enabled_by_default && ModSources::Group(*this) == ModSources::kLocal && IsBundledMod(path));
                         break;
                     case ModSourceSteamworks:
                         Activate(true);
@@ -1619,7 +1624,7 @@ bool ModInstance::Activate(bool value) {
         ret_value = false;
     }
 
-    ModLoading::Instance().acp.SetModInstanceActive(id, modsource, active, version);
+    ModLoading::Instance().acp.SetModInstanceActive(id, ModSources::Preference(*this), active, version);
 
     if (active != prev_active) {
         ModLoading::Instance().TriggerModActivationCallback(this);
@@ -1899,6 +1904,9 @@ void ModInstance::RequestUpdate(ModID source_sid, const char* update_message, Mo
 }
 
 const char* ModInstance::GetModsourceString() const {
+    const int group = ModSources::Group(*this);
+    if (group == ModSources::kWorkshop) return "Steam Workshop";
+    if (group >= ModSources::kFirstFolder) return "Custom folder";
     switch (modsource) {
         case ModSourceLocalModFolder:
             return "Local Mod";
@@ -2721,9 +2729,9 @@ void ModLoading::ReloadMod(const std::string& path) {
 void ModLoading::Reload() {
     DetectMods();
 
-    std::vector<ModInstance*>::iterator modit = mods.begin();
-    for (; modit != mods.end(); modit++) {
-        (*modit)->Reload();
+    // SetMods already refreshed disk mods (including Workshop folders).
+    for (auto* mod : mods) {
+        if (mod->modsource == ModSourceSteamworks) mod->Reload();
     }
 }
 
@@ -2731,79 +2739,8 @@ void ModLoading::InitMods() {
     DetectMods();
 }
 
-static std::string LocalManifestID(const std::string& directory) {
-    TiXmlDocument document(AssemblePath(directory, "mod.xml").c_str());
-    if (!document.LoadFile()) return {};
-    const auto* id = TiXmlHandle(&document).FirstChildElement().FirstChild("Id").Element();
-    return id && id->GetText() ? id->GetText() : "";
-}
-
 void ModLoading::DetectMods() {
-    std::vector<std::string> newMods;
-    std::vector<std::string> sourceMods;
-
-    for (int i = 0; i < vanilla_data_paths.num_paths; ++i) {
-        // Source checkouts keep optional, separately installable mods here.
-        const std::string source = AssemblePath(vanilla_data_paths.paths[i], "mod");
-        if (CheckFileAccess(source.c_str())) getSubdirectories(source.c_str(), sourceMods);
-        std::stringstream ss;
-        ss << vanilla_data_paths.paths[i];
-        // TODO: Use config var instead.
-        ss << "Data/Mods/";
-
-        std::string path;
-        path = caseCorrect(ss.str());
-        if (CheckFileAccess(path.c_str())) {
-            getSubdirectories(path.c_str(), newMods);
-        }
-    }
-
-    std::stringstream ss;
-    ss << write_path;
-    // TODO: Use config var instead.
-    ss << "Data/Mods/";
-
-    std::string path;
-    path = caseCorrect(ss.str());
-
-    LOGI << "Looking for mods in " << path << std::endl;
-    if (CheckFileAccess(path.c_str())) {
-        getSubdirectories(path.c_str(), newMods);
-    }
-
-    std::vector<std::string> verifiedMods;
-
-    for (auto& newMod : newMods) {
-        bool already_in_list = false;
-        bool has_mod_xml = false;
-
-        if (CheckFileAccess(std::string(newMod + "/mod.xml").c_str())) {
-            has_mod_xml = true;
-        }
-
-        if (has_mod_xml) {
-            for (auto& verifiedMod : verifiedMods) {
-                if (AreSame(std::string(newMod + "/mod.xml").c_str(), std::string(verifiedMod + "/mod.xml").c_str())) {
-                    already_in_list = true;
-                }
-            }
-            if (already_in_list == false) {
-                verifiedMods.push_back(newMod);
-            }
-        }
-    }
-
-    if (!sourceMods.empty()) {
-        // An installed copy may be renamed, modified or linked to the tree.
-        // It owns the menu row and the saved activation choice in all cases.
-        std::set<std::string> installed;
-        for (const auto& directory : verifiedMods) installed.insert(LocalManifestID(directory));
-        for (const auto& directory : sourceMods) {
-            const std::string id = LocalManifestID(directory);
-            if (!id.empty() && installed.insert(id).second) verifiedMods.push_back(directory);
-        }
-    }
-    SetMods(verifiedMods);
+    SetMods(ModSources::Discover());
 }
 
 #if ENABLE_STEAMWORKS
@@ -2834,58 +2771,14 @@ void ModLoading::SetMods(std::vector<std::string> modpaths) {
     std::vector<std::string> missingPaths;
     std::vector<std::string> stillPaths;
 
-    if (modpaths.size() == 0 || currentPaths.size() == 0) {
-        newPaths = modpaths;
-        missingPaths = currentPaths;
-        stillPaths = std::vector<std::string>();  // Empty as intersection is guaranteed to be zero
-    } else {
-        for (auto& modpath : modpaths) {
-            bool found = false;
-            for (auto& currentPath : currentPaths) {
-                if (modpath == currentPath) {
-                    found = true;
-                }
-            }
-            if (found == false) {
-                newPaths.push_back(modpath);
-            }
-        }
-        for (auto& currentPath : currentPaths) {
-            bool found = false;
-            for (auto& modpath : modpaths) {
-                if (modpath == currentPath) {
-                    found = true;
-                }
-            }
-            if (found == false) {
-                missingPaths.push_back(currentPath);
-            }
-        }
-        for (auto& currentPath : currentPaths) {
-            bool found = false;
-            for (auto& modpath : modpaths) {
-                if (modpath == currentPath) {
-                    found = true;
-                }
-            }
-            if (found) {
-                stillPaths.push_back(currentPath);
-            }
-        }
-    }
+    std::set_difference(modpaths.begin(), modpaths.end(), currentPaths.begin(), currentPaths.end(), std::back_inserter(newPaths));
+    std::set_difference(currentPaths.begin(), currentPaths.end(), modpaths.begin(), modpaths.end(), std::back_inserter(missingPaths));
+    std::set_intersection(currentPaths.begin(), currentPaths.end(), modpaths.begin(), modpaths.end(), std::back_inserter(stillPaths));
 
-    std::vector<std::string>::iterator pathit;
-    for (pathit = missingPaths.begin(); pathit != missingPaths.end(); pathit++) {
-        RemoveMod(*pathit);
-    }
-
-    for (pathit = newPaths.begin(); pathit != newPaths.end(); pathit++) {
-        AddMod(*pathit);
-    }
-
-    for (pathit = stillPaths.begin(); pathit != stillPaths.end(); pathit++) {
-        ReloadMod(*pathit);
-    }
+    // Unmount removed copies before activating a replacement from another source.
+    for (const auto& path : missingPaths) RemoveMod(path);
+    for (const auto& path : newPaths) AddMod(path);
+    for (const auto& path : stillPaths) ReloadMod(path);
 }
 
 void ModLoading::TriggerModActivationCallback(ModInstance* mod) {

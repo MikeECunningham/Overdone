@@ -94,7 +94,7 @@ tutorials:              true
 difficulty_set:         false
 volume_shadows:         false
 ssao:                   false
-auto_ledge_grab:        true
+auto_ledge_grab:        false
 particle_field:         true
 particle_field_simple:  false
 custom_level_shaders:   true
@@ -157,6 +157,7 @@ has_detected_settings:  false
 save_as_crunch:         false
 
 check_for_workshop_membership: true
+steam_workshop_mods: true
 
 enable_live_update: true
 level_load_stress: false

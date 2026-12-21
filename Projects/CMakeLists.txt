@@ -1016,6 +1016,8 @@ SET(OVERGROWTH_INTERNAL_SRCS
     ${SRCDIR}/Internal/filesystem.cpp
     ${SRCDIR}/Internal/modloading.cpp
     ${SRCDIR}/Internal/modloading.h
+    ${SRCDIR}/Internal/mod_sources.cpp
+    ${SRCDIR}/Internal/mod_sources.h
     ${SRCDIR}/Internal/modid.cpp
     ${SRCDIR}/Internal/modid.h
     ${SRCDIR}/Internal/detect_settings.cpp

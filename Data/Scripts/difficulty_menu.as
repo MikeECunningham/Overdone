@@ -54,12 +54,6 @@ array<bool> tutorials_preset_values = {
     false
 };
 
-array<bool> ledge_grab_preset_values = {
-    true,
-    true,
-    false
-};
-
 FontSetup description_font("Cella", 36 , HexColor("#CCCCCC"), true);
 FontSetup subtitle_font("Cella", 36 , HexColor("#CCCCCC"), true);
 
@@ -351,7 +345,7 @@ void Update() {
             settings_changed = true;
             current_difficulty = int(message.getInt(0));
 
-            ledge_grab = ledge_grab_preset_values[current_difficulty];
+            // Automatic grabbing is a local choice, including during first-time setup.
             tutorials = tutorials_preset_values[current_difficulty];
 
             ClearControllerItems();

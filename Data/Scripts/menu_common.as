@@ -3394,7 +3394,7 @@ class TextBox {
     }
 }
 
-void AddNoResults(IMDivider@ parent, bool fadein){
+void AddNoResults(IMDivider@ parent, bool fadein, string message = "Nothing found."){
     int fadein_time = 250;
     vec4 background_color = vec4(0.10f,0.10f,0.10f,0.90f);
     vec2 inspector_size = vec2(1400, 700);
@@ -3416,7 +3416,7 @@ void AddNoResults(IMDivider@ parent, bool fadein){
     inspector_container.addFloatingElement(main_background, "main_background", vec2(background_size_offset / 2.0f, 0.0f));
     main_background.setColor(background_color);
     
-    IMText no_results_text("Nothing found.", button_font_large);
+    IMText no_results_text(message, button_font_large);
     inspector_divider.append(no_results_text);
     
     IMImage no_results_image(no_results);

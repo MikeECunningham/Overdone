@@ -382,8 +382,8 @@ static const bool difficulty_tutorials_preset_values[] = {
     false};
 
 static const bool difficulty_ledge_grab_preset_values[] = {
-    true,
-    true,
+    false,
+    false,
     false};
 
 std::vector<std::string> Config::GetDifficultyPresets() {

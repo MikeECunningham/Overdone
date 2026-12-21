@@ -1,12 +1,16 @@
 #include "menu_common.as"
 #include "music_load.as"
 #include "mod_common.as"
+#include "multiplayer_menu_style.as"
+#include "modmenu/sources.as"
 
 MusicLoad ml("Data/Music/menu.xml");
 
 IMGUI@ imGUI;
 int inspected = 0;
 int num_mods = 0;
+const float mod_list_height = 680.0f;
+const float mod_header_height = 40.0f;
 int show_nr_mods = 8;
 int shift_amount = 1;
 bool inspect_fadein = true;
@@ -142,8 +146,10 @@ Pulse@ ConstructFavoritePulse(IMContainer@ _parent, bool _fav, ModID _mod_id) {
     return pulse;
 }
 
-void ResetModsList(){
-	current_mods = SortAlphabetically(FilterCore(GetModSids()));
+void RefreshModSources() {
+    ReloadMods();
+    search.IndexSources();
+    search.GetSearchResults(search.query);
 }
 
 bool HasFocus() {
@@ -157,59 +163,46 @@ void Initialize() {
 
     imGUI.setHeaderHeight(225);
     imGUI.setFooterHeight(225);
-	ReloadMods();
+	RefreshModSources();
 	imGUI.setFooterPanels(500.0f, 500.0f);
     // Actually setup the GUI -- must do this before we do anything
     imGUI.setup();
-	current_mods = SortAlphabetically(FilterCore(GetModSids()));
-	search.SetCollection(current_mods);
 	BuildUI();
 	SetDarkenedBackground();
-}
-
-array<ModID> SortAlphabetically(array<ModID> input_mods){
-	array<ModID> return_mods;
-	for(uint i = 32; i <= 126; i++){
-		for(uint p = 0; p < input_mods.size(); p++){
-            string modname = ModGetName(input_mods[p]);
-            if( modname.length() > 0 ) {
-                uint first_letter = modname[0];
-                if(first_letter >= 65 && first_letter <= 90){
-                    first_letter += 32;
-                }
-                if(i == first_letter){
-                    return_mods.insertLast(input_mods[p]);
-                }
-            }
-		}
-	}
-	return return_mods;
-}
-
-array<ModID> FilterCore(array<ModID> input_mods){
-	array<ModID> return_mods;
-    for(uint p = 0; p < input_mods.size(); p++){
-        if(ModIsCore(input_mods[p]) == false) {
-            return_mods.insertLast(input_mods[p]);
-        }
-    }
-	return return_mods;
 }
 
 void BuildUI(){
     gui_elements.resize(0);
 	waiting_anims.resize(0);
 	ClearControllerItems();
+    // Leave the menu's background in place while the source editor owns
+    // keyboard and controller focus. IMContainer visibility isn't recursive.
+    if(sources_open) {
+        imGUI.getMain().setElement(IMContainer(1, 1));
+        imGUI.getHeader().setElement(IMContainer(1, 1));
+        imGUI.getFooter(0).setElement(IMContainer(1, 1));
+        imGUI.getFooter(1).setElement(IMContainer(1, 1));
+        return;
+    }
 	IMDivider mainDiv( "mainDiv", DOHorizontal );
 	imGUI.getMain().setAlignment(CACenter, CATop);
 	imGUI.getMain().setElement(mainDiv);
 	CreateModMenu(mainDiv, search.current_index);
 	AddModsHeader();
-	//The diver where the downloads are shown.
-	IMDivider downloader_divider("downloader_divider", DOVertical);;
-	imGUI.getFooter(1).setElement(downloader_divider);
-	workshopwatcher.SetParent(downloader_divider);
+    IMDivider footer("mod_status", DOVertical);
+    imGUI.getFooter(1).setElement(footer);
+    if(IsWorkshopAvailable()) {
+        workshopwatcher.SetParent(footer);
+    } else {
+        int enabled = 0;
+        for(uint i = 0; i < search.entries.size(); ++i) {
+            if(ModIsActive(search.entries[i].id)) ++enabled;
+        }
+        IMText summary(enabled + " of " + search.entries.size() + " enabled", button_font_small);
+        footer.append(summary);
+    }
 	AddBackButton();
+	if(!search.active && search.query != "") search.pressed_return = true;
 	search.ShowSearchResults();
 }
 
@@ -225,10 +218,7 @@ bool CanShift(int direction){
 }
 
 void CreateModMenu(IMDivider@ parent, int start_at){
-	int mods_added = 0;
 	float holder_width = 2000;
-	float holder_height = 900;
-	float top_bar_height = 100;
 	float bottom_bar_height = 100;
 	
 	IMDivider vert_holder("vert_holder", DOVertical);
@@ -238,24 +228,16 @@ void CreateModMenu(IMDivider@ parent, int start_at){
 	top_bar.setAlignment(CALeft, CABottom);
 	
 	AddSearchbar(search_bar_holder, @search);
-	search_bar_holder.setSizeX(holder_width / 2.0f);
-	top_bar.append(search_bar_holder);
-	if(IsWorkshopAvailable()) {
-		IMContainer get_more_container(holder_width / 2.0f, top_bar_height);
-		IMDivider get_more_holder("get_more_holder", DOVertical);
-		get_more_container.setElement(get_more_holder);
-		get_more_holder.setAlignment(CARight, CACenter);
-		get_more_container.setAlignment(CARight, CACenter);
-	    AddGetMoreMods(get_more_holder);
-		get_more_holder.appendSpacer(50.0f);
-		get_more_holder.setSizeX(holder_width / 2.0f);
-		top_bar.append(get_more_container);
-    }else{
-		top_bar.appendSpacer(holder_width / 2.0f);
-	}
+    search_bar_holder.setSizeX(630);
+    top_bar.append(search_bar_holder);
+    AddSourceButton(top_bar, "All", 215, -1);
+    AddSourceButton(top_bar, "Local", 270, 0);
+    AddSourceButton(top_bar, "Steam Workshop", 460, 1);
+    AddSourceButton(top_bar, "Sources", 345, -2);
 	vert_holder.append(top_bar);
 	
 	IMDivider horiz_holder("horiz_holder", DOHorizontal);
+	horiz_holder.setAlignment(CALeft, CATop);
 	IMDivider mods_holder("mods_holder", DOVertical);
 	vert_holder.append(horiz_holder);
 	horiz_holder.append(mods_holder);
@@ -264,29 +246,35 @@ void CreateModMenu(IMDivider@ parent, int start_at){
 	mods_container.setElement(vert_holder);
 	
 	num_mods = current_mods.size();
-	for(uint i = start_at; mods_added < show_nr_mods && i < current_mods.size(); i++, mods_added++){
-		bool fadein = false;
-		if(last_shift_direction == -1){
-			if(i == uint(start_at)){
-				fadein = true;
-			}
-		}else if(last_shift_direction == 1){
-			if(mods_added == (show_nr_mods - 1)){
-				fadein = true;
-			}
-		}
-		IMContainer@ new_mod_item = AddModItem(mods_holder, current_mods[i], i, fadein);
-	}
+    int end = min(num_mods, start_at + show_nr_mods);
+    // Keep the inspector on a visible mod when scrolling across groups.
+    inspected = end > start_at ? max(start_at, min(inspected, end - 1)) : 0;
+    // Count only mods for paging and controller movement. Repeat a running
+    // group's header at the top of each page, even halfway down the list.
+    float space = mod_list_height - mod_header_height * search.HeaderCount(start_at, end);
+    float row_height = min(85.0f, space / max(1, end - start_at));
+    for(int i = start_at; i < end; ++i) {
+        if(i == start_at || search.groups[i] != search.groups[i-1]) {
+            AddSourceHeader(mods_holder, search.groups[i]);
+        }
+        bool fade = (last_shift_direction == -1 && i == start_at) ||
+                    (last_shift_direction == 1 && i == end - 1);
+        AddModItem(mods_holder, current_mods[i], i, fade, row_height);
+    }
 	last_shift_direction = 0;
 	parent.append(mods_container);
 	parent.appendSpacer(15.0f);
-	if(inspected > int(current_mods.size())){
-		inspected = 0;
-	}
 	top_bar.setSizeX(holder_width);
 	if(current_mods.size() < 1){
 		horiz_holder.appendSpacer(715);
-		AddNoResults(horiz_holder, inspect_fadein);
+        string message = "Nothing found.";
+        if(search.filter == 1 && search.query == "") {
+            message = GetConfigValueBool("steam_workshop_mods") ?
+                "No Workshop mods installed" : "Workshop is off in Sources";
+        } else if(search.filter >= 2 && search.query == "") {
+            message = "No mods in this folder";
+        }
+		AddNoResults(horiz_holder, inspect_fadein, message);
 		return;
 	}
 	AddScrollBar(horiz_holder, 50.0f, 700.0f, num_mods, show_nr_mods, search.current_index);
@@ -324,7 +312,7 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	vec2 buttons_size(500, 90);
 	float button_vert_offset = 10.0f;
 	float background_size_offset = 250.0f;
-	bool steamworks_mod = IsWorkshopMod(mod_id);
+	bool steamworks_mod = IsWorkshopAvailable() && IsWorkshopMod(mod_id);
 	
 	IMContainer inspector_container(inspector_size.x, inspector_size.y);
 	IMDivider inspector_divider("inspector_divider", DOVertical);
@@ -628,32 +616,12 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
     		container.addFloatingElement(background, "background", vec2(0, button_vert_offset / 2.0f));
     		buttons_divider.append(container);
         }
-	}	
-	horiz_holder.append(buttons_container);
-	
-	inspector_divider.appendSpacer(50.0f);
-	
-	/*//Version number
-	IMDivider version_divider("version_divider", DOVertical);
-	inspector_divider.append(version_divider);
-	version_divider.setZOrdering(4);
-	IMText version_text("Version: " + ModGetVersion(mod_id), button_font_extra_small);
-	if(fadein){
-		version_text.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
-	}
-	version_divider.append(version_text);
-	
-	//Tags
-	IMDivider tags_divider("tags_divider", DOVertical);
-	inspector_divider.append(tags_divider);
-	tags_divider.setZOrdering(4);
-	IMText tags_text("Tags: " + ModGetTags(mod_id), button_font_extra_small);
-	tags_text.setZOrdering(4);
-	if(fadein){
-		tags_text.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
-	}
-	tags_divider.append(tags_text);*/
-	
+    } else {
+        AddSourceDetails(buttons_divider, mod_id);
+    }
+    horiz_holder.append(buttons_container);
+    inspector_divider.appendSpacer(50.0f);
+
 	//Description
 	float description_width = inspector_size.x;
 	float description_height = 250;
@@ -739,12 +707,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	
 	uint max_title_length = 35;
 	//Title
-	string mod_title = ModGetName(mod_id);
-	if(mod_title.length() > max_title_length){
-		mod_title.resize(max_title_length);
-		mod_title += "...";
-	}
-	vec2 title_size(max(300, mod_title.length() * 24), 75);
+    string mod_title = ShortModLabel(ModGetName(mod_id), max_title_length);
+    vec2 title_size(max(300, GetCodepointCount(mod_title) * 24), 75);
 	IMDivider title_divider("title_divider", DOVertical);
 	IMContainer title_container(title_size.x, title_size.y);
 	description_container.addFloatingElement(title_container, "title_container", vec2(0, -40.0f));
@@ -769,12 +733,8 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	
 	uint max_author_length = 20;
 	//Author
-	string author_title = ModGetAuthor(mod_id);
-	if(author_title.length() > max_author_length){
-		author_title.resize(max_author_length);
-		author_title += "...";
-	}
-	vec2 author_size(max(300, author_title.length() * 25), 75);
+    string author_title = ShortModLabel(ModGetAuthor(mod_id), max_author_length);
+    vec2 author_size(max(300, GetCodepointCount(author_title) * 25), 75);
 	IMDivider author_divider("author_divider", DOVertical);
 	IMContainer author_container(author_size.x, author_size.y);
 	description_container.addFloatingElement(author_container, "author_container", vec2(description_container.getSizeX() - 850, -40.0f));
@@ -798,11 +758,10 @@ void AddModInspector(IMDivider@ parent, ModID mod_id, bool fadein, int index){
 	author_divider.append(author_text);
 }
 
-IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein){
+IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein, float row_height){
 	float mod_item_width = 650;
-	float mod_item_height = 75;
-	float main_background_offset = 10.0f;
-	float vertical_offset = 10.0f;
+	float vertical_offset = 6.0f;
+	float mod_item_height = row_height - vertical_offset;
 	int fadein_time = 250;
 	float left_trailing_space = 20.0f;
 	vec4 background_color = vec4(0.15f,0.15f,0.15f,1.0f);
@@ -835,10 +794,10 @@ IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein
 	float diamond_size = 200.0f;
 	vec4 diamond_color(0.1f,0.1f,0.1f,1.0f);
 	vec4 title_background_color(0.2f,0.2f,0.2f,1.0f);
-	float checkbox_size = 50.0f;
+	float checkbox_size = min(50.0f, mod_item_height - 4.0f);
 	float extra = 25.0f;
 	vec2 description_size(950, 250);
-	float checkmark_size = 50.0f;
+	float checkmark_size = checkbox_size;
 	vec4 error_color(1.0f,0.0f,0.0f,1.0f);
 	vec4 ok_color(0.0f,1.0f,0.0f,1.0f);
 	vec4 warn_color(1.0f,1.0f,0.0f,1.0f);
@@ -921,7 +880,7 @@ IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein
 		IMMessage press_up("shift_menu", -1);
 		@new_controller_item.message_up = press_up;
 		@new_controller_item.element = mod_item_container;
-	}else if(int(index) == (search.current_index + (show_nr_mods - 1)) && index != search.collection.size() - 1){
+	}else if(int(index) == (search.current_index + (show_nr_mods - 1)) && index != current_mods.size() - 1){
 		IMMessage press_down("shift_menu", 1);
 		@new_controller_item.message_down = press_down;
 		@new_controller_item.element = mod_item_container;
@@ -938,11 +897,8 @@ IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein
 	/*title_container.showBorder();*/
 	title_container.sendMouseOverToChildren(true);
 	title_container.setAlignment(CALeft, CACenter);
-	string title = ModGetName(mod_id);
-	if(title.length() > max_title_length){
-		title = title.substr(0, max_title_length - 3) + "...";
-	}
-	IMText title_text(title, button_font_small);
+    string title = ShortModLabel(ModGetName(mod_id), max_title_length);
+    IMText title_text(title, button_font_small);
 	title_text.addMouseOverBehavior( text_color_mouse_over, "" );
 	if(fadein){
 		title_text.addUpdateBehavior(IMFadeIn( fadein_time, inSineTween ), "");
@@ -950,17 +906,6 @@ IMContainer@ AddModItem(IMDivider@ parent, ModID mod_id, uint index, bool fadein
 	title_text.setZOrdering(4);
 	title_container.setElement(title_text);
     
-    if (ModGetSupportsOnline(mod_id)) {
-        // Add floating background
-        IMImage online_marker("Textures/ui/menus/main/icon-steam.png");  // (icon-online.png is not in the 1.4 data)
-        float image_size = title_container.getSizeY() * 0.8f;
-
-        online_marker.setSize(vec2(image_size, image_size));
-        online_marker.setZOrdering(2);
-        online_marker.setColor(vec4(1,1,1,0.45f));
-        title_container.addFloatingElement(online_marker, "online_marker", vec2(title_container.getSizeX() - image_size * 2, title_container.getSizeY() * 0.2f / 2.0f), 0);
-    }
-
 	mod_item_divider.append(title_container);
 	title_container.addLeftMouseClickBehavior(IMFixedMessageOnClick(inspect), "");
 	parent.append(mod_item_container);
@@ -978,6 +923,7 @@ void AddModsHeader(){
 	header_container.setElement(header_divider);
 	AddTitleHeader("Mods", header_divider);
 	AddAdvanced(header_divider);
+	if(IsWorkshopAvailable()) AddGetMoreMods(header_divider);
 	imGUI.getHeader().setElement(header_container);
 }
 
@@ -1064,11 +1010,28 @@ void Dispose() {
 }
 
 bool CanGoBack() {
+    if(sources_open) {
+        CloseModSources();
+        return false;
+    }
     return true;
 }
 
 void Update() {
-	workshopwatcher.Update();
+    if(refresh_sources) {
+        refresh_sources = false;
+        SaveModConfig();
+        SaveConfig();
+        RefreshModSources();
+        BuildUI();
+    }
+    if(sources_open) {
+        if(GetInputPressed(controller_player, "menu_cancel") && !ImGui_IsAnyItemActive()) {
+            CloseModSources();
+        }
+        return;
+    }
+	if(IsWorkshopAvailable()) workshopwatcher.Update();
 	UpdateWaitingAnims();
 	UpdateKeyboardMouse();
     // process any messages produced from the update
@@ -1083,6 +1046,19 @@ void Update() {
         {
             this_ui.SendCallback( "Data/Levels/" + message.getString(0) );
         }
+        else if(message.name == "mod_source") {
+            int group = message.getInt(0);
+            search.Deactivate();
+            if(group == -2) {
+                sources_open = true;
+                source_focus = true;
+                source_error = "";
+                source_notice = "";
+                BuildUI();
+                return;
+            }
+            SelectSource(group);
+        }
 		else if( message.name == "shift_menu" ){
 			if(!CanShift(message.getInt(0)))return;
 			search.current_index = search.current_index + (shift_amount * message.getInt(0));
@@ -1092,7 +1068,8 @@ void Update() {
 			int index = message.getInt(0);
 
             Log(info, "I" + index );
-            if(index < int(current_mods.size())) {
+            if(index >= 0 && index < int(current_mods.size())) {
+                inspected = index;
                 ModID current_mod = current_mods[index];
                 if(ModCanActivate(current_mod)){
                     if(ModIsActive(current_mod)){
@@ -1103,6 +1080,7 @@ void Update() {
                 }else{
                     imGUI.reportError("Could not activate mod " + message.getString(0));
                 }
+                SaveModConfig();
                 SaveConfig();
                 imGUI.receiveMessage( IMMessage("refresh_menu_by_id") );
             } else {
@@ -1157,7 +1135,9 @@ void Update() {
 			OpenWorkshop();
 		} 
         else if( message.name == "deactivate_all_mods" ) {
-            DeactivateAllMods(); 
+            DeactivateAllMods();
+            SaveModConfig();
+            imGUI.receiveMessage(IMMessage("refresh_menu_by_id"));
         }
 		else if( message.name == "activate_search" ){
 			if(!search.active) {
@@ -1171,8 +1151,8 @@ void Update() {
 			}
 		}
 		else if( message.name == "clear_search_results" ){
-			ResetModsList();
 			search.ResetSearch();
+			search.GetSearchResults("");
 			//SetCurrentControllerItem(0);
 			imGUI.receiveMessage( IMMessage("refresh_menu_by_id") );
 		}
@@ -1380,6 +1360,7 @@ void ModActivationReload(){
 
 void DrawGUI() {
     imGUI.render();
+    if(sources_open) DrawModSources();
 }
 
 void Draw() {
@@ -1388,32 +1369,78 @@ void Draw() {
 void Init(string str) {
 }
 
-class ModSearch : Search{
-	array<ModID>@ collection;
-	ModSearch(){
-		
-	}
-	void SetCollection(array<ModID>@ _collection){
-		@collection = @_collection;
-	}
-	void GetSearchResults(string query){
-		inspected = 0;
-		array<ModID> results;
-		array<ModID>@ all_mods = GetModSids();
-		//If the searchfield is empty just return all mods.
-        if(query == ""){
-        	results = all_mods;
-        }else{
-        	for(uint i = 0; i < all_mods.size(); i++){
-        		if(ToLowerCase(ModGetName(all_mods[i])).findFirst(query) != -1){
-        			results.insertLast(all_mods[i]);
-        			continue;
-        		}else if(ToLowerCase(ModGetDescription(all_mods[i])).findFirst(query) != -1){
-        			results.insertLast(all_mods[i]);
-        			continue;
-        		}
-        	}
+class ModListEntry {
+    ModID id;
+    int group;
+    string name;
+
+    ModListEntry(ModID mod) {
+        id = mod;
+        group = ModGetSourceGroup(mod);
+        name = ToLowerCase(ModGetName(mod));
+    }
+
+    int opCmp(const ModListEntry &in other) const {
+        if(group != other.group) return group - other.group;
+        if(name == other.name) return 0;
+        return name < other.name ? -1 : 1;
+    }
+}
+
+class ModSearch : Search {
+    int filter = -1;
+    array<ModListEntry@> entries;
+    array<int> groups;
+    array<int> counts;
+    array<int> matches;
+
+    int HeaderCount(int start, int end) const {
+        int headers = 0;
+        for(int i = start; i < end; ++i) {
+            if(i == start || groups[i] != groups[i-1]) ++headers;
         }
-		collection = SortAlphabetically(FilterCore(results));
-	}
+        return headers;
+    }
+
+    void IndexSources() {
+        entries.resize(0);
+        counts = array<int>(ModSourceCount(), 0);
+        if(filter >= int(counts.size())) filter = -1;
+        array<ModID>@ mods = GetModSids();
+        for(uint i = 0; i < mods.size(); ++i) {
+            if(ModIsCore(mods[i])) continue;
+            ModListEntry@ entry = ModListEntry(mods[i]);
+            entries.insertLast(entry);
+            ++counts[entry.group];
+        }
+        entries.sortAsc();
+    }
+
+    void GetSearchResults(string text) {
+        current_index = 0;
+        inspected = 0;
+        inspect_fadein = true;
+        current_mods.resize(0);
+        groups.resize(0);
+        matches = array<int>(counts.size(), 0);
+        string needle = ToLowerCase(text);
+        for(uint i = 0; i < entries.size(); ++i) {
+            ModListEntry@ entry = entries[i];
+            if(filter != -1 && entry.group != filter) continue;
+            if(needle != "" && entry.name.findFirst(needle) == -1 &&
+               ToLowerCase(ModGetDescription(entry.id)).findFirst(needle) == -1) continue;
+            current_mods.insertLast(entry.id);
+            groups.insertLast(entry.group);
+            ++matches[entry.group];
+        }
+        // Use one page size for the whole result so the scroll thumb and
+        // controller boundaries stay put, even with many one-mod folders.
+        show_nr_mods = max(1, min(8, int(groups.size())));
+        for(int start = 0; start + show_nr_mods <= int(groups.size()); ++start) {
+            while(show_nr_mods > 1 && 65.0f * show_nr_mods +
+                  mod_header_height * HeaderCount(start, start + show_nr_mods) > mod_list_height) {
+                --show_nr_mods;
+            }
+        }
+    }
 }

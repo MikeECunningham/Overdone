@@ -73,6 +73,16 @@ Replace `$gamePath` with your own installation folder. Keep the executable in `B
 
 For local DLSS on a Windows RTX system, see the [optional setup and NVIDIA terms](COMPILING.md#local-windows-dlss-builds). The Visual Studio configure switch is `-DOVERDONE_FETCH_DLSS=ON`.
 
+## Ledge grabs
+
+Hold **Grab** to catch a ledge. For automatic grabs, turn on **Settings → Game → Automatic Ledge Grab** on your own computer.
+
+## Mods and Steam Workshop
+
+Open **Mods** to browse local mods and installed Overgrowth Workshop mods. Subscribe in Steam and wait for the download to finish, then choose **Mods → Sources → Rescan**. Check the mods you want to use. New Workshop and custom folder mods start disabled.
+
+In **Sources**, paste the full path to a mod folder or a folder of mods and choose **Add folder**. Each folder gets its own group. **Remove** leaves the files on disk. If several copies share an ID, the game uses the first one it finds, starting with local mods, then Workshop, then your added folders.
+
 ## Optional Overhaul mod
 
 Open **Main menu → Mods → Overhaul** to enable the optional scripts by [crxhvrd](https://github.com/crxhvrd/overgrowth-online). Fresh profiles start with these scripts off. The original Large Battles maps and navigation meshes are separate local content. The menu falls back to installed maps if none are present. A separate user installation in `Data/Mods` takes priority. For online play, everyone should use the same version and agree on whether to enable it. The host controls NPC behavior through **F9 → Overhaul AI**. [AI tuning guide](Docs/Markdown/Overhaul%20AI.md)

@@ -21,6 +21,7 @@
 //
 //-----------------------------------------------------------------------------
 #include <Internal/modloading.h>
+#include <Internal/mod_sources.h>
 
 #include <tut/tut.hpp>
 
@@ -137,5 +138,25 @@ void modloading::test<1>() {
     }
 
     ensure("Ensure validity 64 bit", sizeof(ModInstance::kValidityValid) == 16);
+}
+
+template <>
+template <>
+void modloading::test<2>() {
+    using ModSources::LibraryPath;
+#ifdef _WIN32
+    const std::string path = R"(D:\\Games\\Steam Library)";
+    const std::string expected = "D:/Games/Steam Library";
+#else
+    const std::string path = "/media/Steam Library";
+    const std::string expected = path;
+#endif
+    ensure_equals(LibraryPath("\t\"path\" \t \"" + path + "/\"\r"), expected);
+    ensure_equals(LibraryPath("\"1\"\t\"" + path + "\""), expected);
+    ensure("app entries are not directories", LibraryPath("\"25000\" \"10485760\"").empty());
+    ensure("missing value", LibraryPath("\"0\"").empty());
+    ensure("ignore other fields", LibraryPath("\"label\" \"" + path + "\"").empty());
+    ensure("ignore broken quotes", LibraryPath("\"path\" \"" + path).empty());
+    ensure("ignore network shares", LibraryPath(R"("path"  "\\\\server\\share")").empty());
 }
 }  // namespace tut

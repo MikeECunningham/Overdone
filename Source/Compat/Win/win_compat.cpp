@@ -140,6 +140,22 @@ static string SteamLibrary(const string& library) {
     return InstalledGame(library + "/steamapps/common/Overgrowth");
 }
 
+vector<string> SteamClientRoots() {
+    vector<string> roots;
+    wchar_t path[kPathSize] = {};
+    DWORD bytes = sizeof(path);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath",
+                     RRF_RT_REG_SZ, NULL, path, &bytes) == ERROR_SUCCESS) {
+        roots.push_back(UTF8fromUTF16(path));
+    }
+    for (const wchar_t* var : {L"ProgramFiles(x86)", L"ProgramFiles"}) {
+        if (const wchar_t* dir = _wgetenv(var)) {
+            roots.push_back(UTF8fromUTF16(dir) + "/Steam");
+        }
+    }
+    return roots;
+}
+
 std::string FindInstalledOvergrowth() {
     if (const wchar_t* override_path = _wgetenv(L"OVERGROWTH_GAME_DATA")) {
         const string game = InstalledGame(UTF8fromUTF16(override_path));
@@ -147,24 +163,12 @@ std::string FindInstalledOvergrowth() {
             return game;
         }
     }
-    vector<wstring> roots;
-    wchar_t path[kPathSize] = {};
-    DWORD bytes = sizeof(path);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath",
-                     RRF_RT_REG_SZ, NULL, path, &bytes) == ERROR_SUCCESS) {
-        roots.emplace_back(path);
-    }
-    for (const wchar_t* var : {L"ProgramFiles(x86)", L"ProgramFiles"}) {
-        if (const wchar_t* dir = _wgetenv(var)) {
-            roots.push_back(wstring(dir) + L"/Steam");
-        }
-    }
-    for (const wstring& root : roots) {
-        string game = SteamLibrary(UTF8fromUTF16(root));
+    for (const string& root : SteamClientRoots()) {
+        string game = SteamLibrary(root);
         if (!game.empty()) {
             return game;
         }
-        std::ifstream vdf((root + L"/steamapps/libraryfolders.vdf").c_str());
+        std::ifstream vdf(UTF16fromUTF8(root + "/steamapps/libraryfolders.vdf").c_str());
         string line;
         while (std::getline(vdf, line)) {
             const size_t key = line.find("\"path\"");

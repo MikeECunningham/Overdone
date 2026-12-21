@@ -10,6 +10,40 @@ from .gui_navigation_suite import GUI
 from .scenarios import script_errors
 
 
+def ledge_grab_defaults(ctx):
+    """The difficulty cards must respect both a fresh profile and an explicit opt-in."""
+    from .campaign_scaling_suite import RENDER_KEYS
+    from .mode_settings_suite import _code, _probe
+
+    inst = ctx.instance("ledge_grab_defaults", width=1280, height=720,
+                        keys={**RENDER_KEYS, "difficulty_preset_value": "0"})
+    inst.bridge.call("menu", script="difficulty_menu.as")
+    assert _probe(inst, 'GetConfigValueBool("auto_ledge_grab")') == "false"
+
+    def select_presets(expected):
+        for preset in range(3):
+            _code(inst, f'imGUI.receiveMessage(IMMessage("run_file", {preset}));')
+            inst.bridge.wait(lambda: _probe(inst, "current_difficulty") == str(preset),
+                             5, what=f"select difficulty {preset}")
+            assert _probe(inst, "ledge_grab") == expected
+
+    select_presets("false")
+    _code(inst, 'IMMessage m("option_changed"); m.addString("Automatic Ledge Grab");'
+                'm.addString(""); imGUI.receiveMessage(m);')
+    inst.bridge.wait(lambda: _probe(inst, "ledge_grab") == "true", 5, what="enable automatic grabs")
+    select_presets("true")
+    _code(inst, 'imGUI.receiveMessage(IMMessage("Continue"));')
+    inst.bridge.wait(lambda: _probe(inst, 'GetConfigValueBool("auto_ledge_grab")') == "true",
+                     10, what="save automatic grabs")
+    assert not script_errors(inst), script_errors(inst)
+    inst.stop()
+    inst.start(reuse_profile=True)
+    inst.bridge.call("menu", script="difficulty_menu.as")
+    assert _probe(inst, "ledge_grab") == "true"
+    assert not script_errors(inst), script_errors(inst)
+    return {"passed": True, "metrics": {"manual_by_default": True, "saved_opt_in": True}, "notes": []}
+
+
 def difficulty_ui(ctx):
     g = GUI(ctx, 'campaign_difficulty_ui')
     metrics = {}

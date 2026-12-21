@@ -1,11 +1,111 @@
 """Exercise bundled gameplay mods through the Mod menu's actual activation API."""
-from pathlib import Path
+import json
+import os
 import shutil
+from pathlib import Path
+from unittest.mock import patch
 
 from .campaign_scaling_suite import RENDER_KEYS
 from .mode_settings_suite import _code, _probe, ARENA, ARENA_MAP
 from .newcampaign_local_suite import _ready
 from .scenarios import script_errors
+
+
+def mod_sources(ctx):
+    """The same menu and source controls run in both standalone clients."""
+    inst = ctx.instance("mod_sources", width=960, height=540, keys=RENDER_KEYS)
+    folder = Path(inst.dir) / "extra mods"
+    fixture = Path(__file__).resolve().parents[2] / "test/mods/session-rules"
+    first = folder / "first"
+    shutil.copytree(fixture, first)
+    other = Path(inst.dir) / "second"
+    shutil.copytree(fixture, other)
+
+    def open_menu():
+        inst.bridge.call("menu", script="modmenu/main.as")
+
+    def wait_sources(count):
+        inst.bridge.wait(lambda: _probe(inst, 'ModSourceCount()') == str(count),
+                         10, what=f"{count} sources after scan")
+
+    def view(group, count):
+        _code(inst, f'SelectSource({group});')
+        assert _probe(inst, "current_mods.size()") == str(count)
+
+    open_menu()
+    assert _probe(inst, 'GetConfigValueBool("steam_workshop_mods")') == "true"
+    assert _probe(inst, 'ModSourceCount()') == "2"
+    for i, path in enumerate((folder, other), 3):
+        _code(inst, f'source_path = {json.dumps(path.as_posix(), ensure_ascii=False)}; ChangeSource(-1);')
+        wait_sources(i)
+    view(3, 0)  # The same ID only appears in the earlier group.
+    view(2, 1)
+    item = 'current_mods[0]'
+    assert _probe(inst, f'ModGetSourceGroup({item})') == "2"
+    assert Path(_probe(inst, f'ModGetPath({item})')).resolve() == first.resolve()
+    assert _probe(inst, f'ModIsActive({item})') == "false"
+    _code(inst, 'imGUI.receiveMessage(IMMessage("toggle_mod", 0));')
+    inst.bridge.wait(lambda: _probe(inst, f'ModIsActive({item})') == "true",
+                     10, what="custom mod activation")
+    inst.stop()
+    # A private Steam library exercises the same rescan as a subscription.
+    # Never add to or rename anything in the tester's actual Steam library.
+    data = Path(inst.dir) / "test data"
+    apps = data / "Steam/steamapps"
+    library = Path(inst.dir) / "extra library"
+    workshop = library / "steamapps/workshop/content/25000"
+    apps.mkdir(parents=True)
+    (apps / "libraryfolders.vdf").write_text(
+        f'"path" "{library.as_posix()}"\n', encoding="utf-8")
+    with patch.dict(os.environ, XDG_DATA_HOME=str(data)):
+        inst.start(reuse_profile=True)
+    open_menu()
+    wait_sources(4)
+    view(2, 1)
+    assert _probe(inst, f'ModIsActive({item})') == "true"
+    _code(inst, 'ChangeSource(2);')
+    wait_sources(3)
+    view(2, 1)
+    assert Path(_probe(inst, f'ModGetPath({item})')).resolve() == other.resolve()
+    _code(inst, 'ChangeSource(2);')
+    wait_sources(2)
+    assert (first / "mod.xml").exists() and (other / "mod.xml").exists()
+    if os.name == "posix":
+        # Only Linux uses XDG_DATA_HOME to locate the Steam client.
+        # The local copy was enabled. A Workshop copy with that ID needs
+        # a separate opt-in, and incomplete download folders stay hidden.
+        shutil.copytree(fixture, workshop / "200")
+        shutil.copytree(fixture, workshop / "downloading")
+        pending = workshop / "downloading/mod.xml"
+        pending.write_text(pending.read_text(encoding="utf-8")
+                           .replace("<Id>session-rules</Id>", "<Id>pending-rules</Id>")
+                           .replace("Session rules test", "Unfinished rules test")
+                           .replace("session-rules.duration", "pending-rules.duration"),
+                           encoding="utf-8")
+        _code(inst, 'refresh_sources = true;')
+        found = f'ModSourcePath(1).findFirst({json.dumps(workshop.as_posix(), ensure_ascii=False)}) >= 0'
+        inst.bridge.wait(lambda: _probe(inst, found) == 'true',
+                         10, what="new Workshop library")
+        _code(inst, 'SelectSource(1); search.GetSearchResults("Session rules test");')
+        assert _probe(inst, "current_mods.size()") == "1"
+        assert _probe(inst, f'IsWorkshopMod({item})') == "true"
+        assert _probe(inst, f'ModIsActive({item})') == "false"
+        _code(inst, 'imGUI.receiveMessage(IMMessage("toggle_mod", 0));')
+        inst.bridge.wait(lambda: _probe(inst, f'ModIsActive({item})') == "true",
+                         10, what="Workshop mod activation")
+        _code(inst, 'search.GetSearchResults("Unfinished rules test");')
+        assert _probe(inst, "current_mods.size()") == "0"
+        _code(inst, 'SetConfigValueBool("steam_workshop_mods", false); refresh_sources = true;')
+        inst.bridge.wait(lambda: _probe(inst, 'search.counts[1]') == "0",
+                         10, what="disable Workshop discovery")
+        _code(inst, 'SetConfigValueBool("steam_workshop_mods", true); refresh_sources = true;')
+        inst.bridge.wait(lambda: _probe(inst, 'search.counts[1]') != "0",
+                         10, what="restore Workshop discovery")
+        _code(inst, 'SelectSource(1); search.GetSearchResults("Session rules test");')
+        assert _probe(inst, "current_mods.size()") == "1"
+        assert _probe(inst, f'ModIsActive({item})') == "true"
+    assert not script_errors(inst), script_errors(inst)
+    return {"passed": True, "metrics": {"folder_precedence": True, "saved_preferences": True}, "notes": []}
 
 
 def gameplay_mods(ctx):

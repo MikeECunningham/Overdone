@@ -75,6 +75,7 @@
 #include <Internal/filesystem.h>
 #include <Internal/profiler.h>
 #include <Internal/modloading.h>
+#include <Internal/mod_sources.h>
 #include <Internal/message.h>
 #include <Internal/varstring.h>
 
@@ -7567,10 +7568,15 @@ static bool ASModCanActivate(ModID& sid) {
 static int ASModGetSource(ModID& sid) {
     ModInstance* mod = ModLoading::Instance().GetMod(sid);
     if (mod) {
-        return mod->modsource;
+        return ModSources::Preference(*mod);
     } else {
         return 0;
     }
+}
+
+static int ASModGetSourceGroup(ModID& sid) {
+    const auto* mod = ModLoading::Instance().GetMod(sid);
+    return mod ? ModSources::Group(*mod) : -1;
 }
 
 static std::string ASModGetID(ModID& sid) {
@@ -8122,7 +8128,7 @@ static bool ASIsWorkshopSubscribed(ModID& sid) {
 static bool ASIsWorkshopMod(ModID& sid) {
     ModInstance* mod = ModLoading::Instance().GetMod(sid);
     if (mod) {
-        return mod->modsource == ModSourceSteamworks;
+        return ModSources::Group(*mod) == ModSources::kWorkshop;
     } else {
         return true;
     }
@@ -8317,6 +8323,10 @@ void AttachModding(ASContext* context) {
     context->RegisterGlobalFunction("bool ModIsCore(ModID& id)", asFUNCTION(ASModIsCore), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModCanActivate(ModID& id)", asFUNCTION(ASModCanActivate), asCALL_CDECL);
     context->RegisterGlobalFunction("int ModGetSource(ModID& id)", asFUNCTION(ASModGetSource), asCALL_CDECL);
+    context->RegisterGlobalFunction("int ModGetSourceGroup(ModID& id)", asFUNCTION(ASModGetSourceGroup), asCALL_CDECL);
+    context->RegisterGlobalFunction("int ModSourceCount()", asFUNCTION(ModSources::Count), asCALL_CDECL);
+    context->RegisterGlobalFunction("string ModSourcePath(int)", asFUNCTION(ModSources::Path), asCALL_CDECL);
+    context->RegisterGlobalFunction("string ChangeModSource(int, const string &in)", asFUNCTION(ModSources::Change), asCALL_CDECL);
     context->RegisterGlobalFunction("string ModGetID(ModID& id)", asFUNCTION(ASModGetID), asCALL_CDECL);
     context->RegisterGlobalFunction("string ModGetName(ModID& id)", asFUNCTION(ASModGetName), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ModGetSupportsOnline(ModID& id)", asFUNCTION(ASModGetSupportsOnline), asCALL_CDECL);

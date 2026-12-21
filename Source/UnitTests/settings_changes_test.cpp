@@ -66,6 +66,9 @@ void settingschanges::test<4>() {
     }
     ensure("ledge assist stays client-local", !SettingsChanges::CampaignMatchSetting("auto_ledge_grab"));
     ensure("the local leader owns ledge assist", SettingsChanges::SharedClientSetting("auto_ledge_grab"));
+    ensure("Workshop discovery stays client-local", !SettingsChanges::CampaignMatchSetting("steam_workshop_mods"));
+    ensure("the local leader owns Workshop discovery", SettingsChanges::SharedClientSetting("steam_workshop_mods"));
+    ensure("Workshop discovery does not rebuild graphics", !SettingsChanges::NeedsGraphicsReload("steam_workshop_mods"));
     ensure("audio stays client-local", !SettingsChanges::CampaignMatchSetting("master_volume"));
     ensure("graphics stay client-local", !SettingsChanges::CampaignMatchSetting("renderer"));
     ensure("bindings stay personal", !SettingsChanges::CampaignMatchSetting("gamepad_5[jump]"));

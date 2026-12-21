@@ -24,6 +24,7 @@
 #include "modmenu.h"
 
 #include <Internal/modloading.h>
+#include <Internal/mod_sources.h>
 #include <Internal/common.h>
 #include <Internal/modid.h>
 #include <Internal/config.h>
@@ -74,58 +75,31 @@ static void SetDrawUpdateToSteamworks(ModID _update_to_sid) {
 #endif
 }
 
-static std::vector<std::pair<const char*, std::vector<ModInstance*> > > GetCategorizedMods() {
-    std::vector<std::pair<const char*, std::vector<ModInstance*> > > categorized_mods;
-
-    categorized_mods.push_back(std::pair<const char*, std::vector<ModInstance*> >("Local Mods", std::vector<ModInstance*>()));
-    categorized_mods.push_back(std::pair<const char*, std::vector<ModInstance*> >("Subscribed Steam Workshop Mods", std::vector<ModInstance*>()));
-    categorized_mods.push_back(std::pair<const char*, std::vector<ModInstance*> >("Unsubscribed Steam Workshop Mods", std::vector<ModInstance*>()));
-    categorized_mods.push_back(std::pair<const char*, std::vector<ModInstance*> >("My Steam Workshop Mods", std::vector<ModInstance*>()));
-    categorized_mods.push_back(std::pair<const char*, std::vector<ModInstance*> >("My Favorites", std::vector<ModInstance*>()));
-    categorized_mods.push_back(std::pair<const char*, std::vector<ModInstance*> >("Core Packages", std::vector<ModInstance*>()));
-
-    const std::vector<ModInstance*> mods = ModLoading::Instance().GetAllMods();
-
-    for (auto mod : mods) {
-        if (mod->IsCore()) {
-            categorized_mods[5].second.push_back(mod);
-        } else if (mod->modsource == ModSourceLocalModFolder) {
-            categorized_mods[0].second.push_back(mod);
-        } else if (mod->modsource == ModSourceSteamworks) {
-            if (mod->IsOwnedByCurrentUser()) {
-                categorized_mods[3].second.push_back(mod);
-            } else {
-                if (mod->IsFavorite()) {
-                    categorized_mods[4].second.push_back(mod);
-                } else {
-                    if (mod->IsSubscribed()) {
-                        categorized_mods[1].second.push_back(mod);
-                    } else {
-                        categorized_mods[2].second.push_back(mod);
-                    }
-                }
-            }
-        }
-    }
-    return categorized_mods;
-}
-
-typedef std::vector<std::pair<const char*, std::vector<ModInstance*> > > CategorizedModsList;
-static CategorizedModsList categorized_mods_cache_;
-static int categorized_mods_iterations_until_next_check = 0;
-const int kIterationsPerModListCheck = 30;
-
-static CategorizedModsList& GetCachedCategorizedMods() {
-    --categorized_mods_iterations_until_next_check;
-    if (categorized_mods_iterations_until_next_check <= 0) {
-        categorized_mods_iterations_until_next_check = (int)(kIterationsPerModListCheck + ((float)rand() * (kIterationsPerModListCheck - 1)) / RAND_MAX);
-        categorized_mods_cache_ = GetCategorizedMods();
-    }
-    return categorized_mods_cache_;
-}
-
 typedef ska::flat_hash_map<ModInstance*, bool> ModCanActivateCheckCacheMap;
 static ModCanActivateCheckCacheMap mod_can_activate_check_cache_map_;
+
+using CategorizedModsList = std::vector<std::pair<std::string, std::vector<ModInstance*>>>;
+
+static CategorizedModsList GetCategorizedMods() {
+    // A rescan can destroy instances and reuse their addresses. Never keep
+    // pointers into the previous list or reuse its validation results.
+    static unsigned revision = 0;
+    if (revision != ModSources::Revision()) {
+        revision = ModSources::Revision();
+        mod_can_activate_check_cache_map_.clear();
+    }
+    const int core = ModSources::Count();
+    CategorizedModsList groups(core + 1);
+    for (int i = 0; i < core; ++i) {
+        groups[i].first = ModSources::Label(i) + "##source_" + std::to_string(i);
+    }
+    groups[core].first = "Core Packages";
+    for (auto* mod : ModLoading::Instance().GetMods()) {
+        const int group = mod->IsCore() ? core : ModSources::Group(*mod);
+        groups[group].second.push_back(mod);
+    }
+    return groups;
+}
 
 static bool CanActivateModInstance(ModInstance* mod) {
     bool can_activate;
@@ -143,12 +117,12 @@ static bool CanActivateModInstance(ModInstance* mod) {
 }
 
 static void DrawSimpleModMenu() {
-    CategorizedModsList& categmods = GetCachedCategorizedMods();
+    auto categmods = GetCategorizedMods();
     CategorizedModsList::iterator modcatit = categmods.begin();
 
     for (; modcatit != categmods.end(); modcatit++) {
-        const std::vector<ModInstance*> mods = modcatit->second;
-        if (mods.size() > 0 && ImGui::TreeNodeEx(modcatit->first, ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto& mods = modcatit->second;
+        if (mods.size() > 0 && ImGui::TreeNodeEx(modcatit->first.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
             for (auto mod : mods) {
                 bool active = mod->IsActive();
                 ModID sid = mod->GetSid();
@@ -252,12 +226,12 @@ static void DrawAdvancedModMenu(Engine* engine) {
     }
 #endif
 
-    CategorizedModsList& categmods = GetCachedCategorizedMods();
+    auto categmods = GetCategorizedMods();
     CategorizedModsList::iterator modcatit = categmods.begin();
 
     for (; modcatit != categmods.end(); modcatit++) {
-        const std::vector<ModInstance*> mods = modcatit->second;
-        if (mods.size() > 0 && ImGui::TreeNodeEx(modcatit->first, ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto& mods = modcatit->second;
+        if (mods.size() > 0 && ImGui::TreeNodeEx(modcatit->first.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
             for (auto mod : mods) {
                 bool active = mod->IsActive();
                 ModID sid = mod->GetSid();
@@ -589,7 +563,7 @@ static void DrawAdvancedModMenu(Engine* engine) {
 
 #if ENABLE_STEAMWORKS
         if (ugc) {
-            if (modi->modsource == ModSourceLocalModFolder && modi->IsCore() == false) {
+            if (ModSources::Group(*modi) == ModSources::kLocal && !modi->IsCore()) {
                 if (ImGui::Button("Upload To Steamworks...")) {
                     show_upload_to_steamworks = true;
                     SetDrawUploadToSteamworks(mod_menu_selected_sid);
@@ -1284,11 +1258,8 @@ void DrawModMenu(Engine* engine) {
 
 void CleanupModMenu() {
     mod_can_activate_check_cache_map_.clear();
-    categorized_mods_cache_.clear();
-    categorized_mods_iterations_until_next_check = 0;
 }
 
 static void ModActivationChanged(const ModInstance* mod) {
-    // TODO: Can mods get added or removed during runtime?
     mod_can_activate_check_cache_map_.clear();
 }

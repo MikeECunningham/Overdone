@@ -5709,17 +5709,7 @@ void Engine::LoadConfigFile() {
 
     Shaders::Instance()->shader_dir_path = "Data/GLSL/";
     script_dir_path = "Data/Scripts/";
-    std::string mod_path = config["mod_path0"].str();
-    if (!mod_path.empty()) {
-        if (CheckFileAccess(mod_path.c_str())) {
-            AddPath(mod_path.c_str(), kModPaths);
-        } else {
-            const int kBufSize = 512;
-            char err[kBufSize];
-            FormatString(err, kBufSize, "Could not open path: %s\n", mod_path.c_str());
-            DisplayError("Error", err);
-        }
-    }
+    // ModLoading scans mod_pathN. Only activated mods belong in kModPaths.
 }
 
 void Engine::PreloadAssets(const Path& level_path) {

@@ -26,6 +26,14 @@ The mod loading system should fullfill the following features for mods
 
 ## Overview
 
+**Mods → Sources** controls which folders the standalone game searches. Local mods come from the game and profile `Data/Mods` directories and the checkout's `mod` directory. Steam Workshop discovery is on by default. It reads installed items from `steamapps/workshop/content/25000/<item>/mod.xml` in the selected game library and other Steam libraries. Steam handles downloads and subscriptions.
+
+Set `steam_workshop_mods` to `false` in the profile's `Data/config.txt` to skip Workshop items. Additional directories use numbered settings such as `mod_path0` and `mod_path1`. Each can contain a single `mod.xml` or a set of immediate child mod directories. The loader visits numbered settings in numeric order and allows gaps. The first copy of each manifest ID wins.
+
+Menu scripts can query `ModSourceCount()`, `ModSourcePath(group)` and `ModGetSourceGroup(id)`. Group 0 covers local mods, group 1 covers Workshop, and subsequent groups represent user folders. Workshop paths are separated by newlines. Group numbers are valid only until the next rescan. Use the manifest ID for persistent or networked state.
+
+`ChangeModSource(-1, absolutePath)` adds a folder. `ChangeModSource(group, "")` removes a user folder. Both return an empty string on success or a message explaining what went wrong. Save settings and call `ReloadMods()` before rebuilding the list of mod IDs.
+
 ## Session mods
 
 Overgrowth Online installs **Difficulty Scaling**, **Friendly Progression** and

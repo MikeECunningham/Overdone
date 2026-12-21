@@ -1275,7 +1275,13 @@ def _difficulty_ui(ctx):
     return difficulty_ui(ctx)
 
 
+def _ledge_grab_defaults(ctx):
+    from .difficulty_ui_suite import ledge_grab_defaults
+    return ledge_grab_defaults(ctx)
+
+
 SCENARIOS["difficulty_ui"] = _difficulty_ui
+SCENARIOS["ledge_grab_defaults"] = _ledge_grab_defaults
 
 
 def _difficulty_rates(ctx):
@@ -1676,6 +1682,12 @@ def _overhaul_discovery(ctx):
     return overhaul_discovery(ctx)
 
 
+def _mod_sources(ctx):
+    from .gameplay_mods_suite import mod_sources
+    return mod_sources(ctx)
+
+
+SCENARIOS["mod_sources"] = _mod_sources
 SCENARIOS["gameplay_mods"] = _gameplay_mods
 SCENARIOS["overhaul_discovery"] = _overhaul_discovery
 

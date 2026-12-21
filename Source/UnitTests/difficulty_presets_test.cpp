@@ -31,10 +31,12 @@ template<> template<> void difficulty_test::test<2>() {
     Config settings;
     settings.SetDifficultyPreset("Nightmare");
     settings.SetDifficultyPreset("Casual");
+    ensure("Casual defaults to manual ledge grab", !settings["auto_ledge_grab"].toBool());
     ensure_equals(settings["game_difficulty"].toNumber<float>(), 0.0f);
     ensure_equals(settings["global_time_scale_mult"].toNumber<float>(), 0.8f);
     ensure_equals(settings.GetDifficultyPreset(), std::string("Casual"));
     settings.SetDifficultyPreset("Hardcore");
+    ensure("Hardcore defaults to manual ledge grab", !settings["auto_ledge_grab"].toBool());
     ensure_equals(settings["game_difficulty"].toNumber<float>(), 0.5f);
     ensure_equals(settings.GetDifficultyPreset(), std::string("Hardcore"));
     settings.GetRef("auto_ledge_grab") = true;

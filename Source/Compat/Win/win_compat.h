@@ -59,3 +59,4 @@ static const char* win_compat_err_str[] = {
 
 void SetWorkingDir(const char* path);
 std::string FindInstalledOvergrowth();
+std::vector<std::string> SteamClientRoots();
