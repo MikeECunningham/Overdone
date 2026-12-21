@@ -319,6 +319,17 @@ void CalculateDecals(inout vec4 colormap, inout vec3 ws_normal, inout float spec
         }
     }
 }
+// Older fragment shaders composite the surface without a separate
+// diffuse decal channel. Keep those callers on the same decal pass.
+void CalculateDecals(inout vec4 colormap, inout vec3 ws_normal, inout float spec_amount,
+                     inout float roughness, inout float preserve_wetness, inout float ambient_mult,
+                     inout float env_ambient_mult, in vec3 world_vert, float time, uint decal_val,
+                     inout vec3 flame_final_color, inout float flame_final_contrib) {
+    vec3 diffuse_color = vec3(0.0);
+    CalculateDecals(colormap, ws_normal, spec_amount, roughness, preserve_wetness,
+                    ambient_mult, env_ambient_mult, diffuse_color, world_vert,
+                    time, decal_val, flame_final_color, flame_final_contrib);
+}
 #endif //!DEPTH_ONLY
 
 #endif //NO_DECALS

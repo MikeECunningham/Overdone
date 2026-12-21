@@ -363,7 +363,10 @@ void ProcessProfileSettings(IMMessage@ msg) {
         profile_name_box.on_enter_message = "profile_save_name";
         profile_notice = "";
     } else if(action == "profile_activate_name") {
-        if(MenuOwnsKeyboard()) { profile_name_box.Activate(); capture_input = true; }
+        if(MenuOwnsKeyboard()) {
+            profile_name_box.Activate();
+            imGUI.receiveMessage(IMMessage("capture_input"));
+        }
         return;
     } else if(action == "profile_letter" || action == "profile_erase") {
         profile_name_box.Deactivate();
@@ -373,7 +376,7 @@ void ProcessProfileSettings(IMMessage@ msg) {
         profile_name_box.UpdateText();
         return;
     } else if(action == "profile_save_name") {
-        capture_input = false;
+        imGUI.receiveMessage(IMMessage("release_input"));
         string name = profile_name_box.GetText();
         if(!ProfileNameValid(name)) { profile_notice = profile_name_hint; SwitchSettingsScreen(current_screen); return; }
         bool ok = profile_editor_mode == "create" ? ProfileEdit("create", name, "", "") : ProfileEdit("rename", settings_profile, "", name);
@@ -381,7 +384,10 @@ void ProcessProfileSettings(IMMessage@ msg) {
         else profile_notice = "Choose an unused profile name.";
         profile_name_box.Deactivate();
     } else if(action == "profile_cancel") {
-        profile_editor_mode = ""; profile_name_box.Deactivate(); capture_input = false; profile_notice = "";
+        profile_editor_mode = "";
+        profile_name_box.Deactivate();
+        imGUI.receiveMessage(IMMessage("release_input"));
+        profile_notice = "";
     } else if(action == "profile_confirm_delete") {
         if(ProfileEdit("delete", settings_profile, "", "")) settings_profile = "";
         else profile_notice = "Could not remove this profile.";
@@ -406,6 +412,6 @@ void ProcessProfileSettings(IMMessage@ msg) {
     SwitchSettingsScreen(current_screen);
     if(action == "profile_editor" && profile_editor_mode != "delete" && MenuOwnsKeyboard() && !controller_active) {
         profile_name_box.Activate();
-        capture_input = true;
+        imGUI.receiveMessage(IMMessage("capture_input"));
     }
 }

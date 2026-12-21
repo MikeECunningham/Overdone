@@ -24,6 +24,7 @@
 
 #include "aircontrols_params.as"
 #include "aschar.as"
+#include "actor_checks.as"
 #include "situationawareness.as"
 // TODO: Switch to per-frame debug draw, and move path debug from enemycontroldebug.as to here?
 #include "enemycontroldebug.as"

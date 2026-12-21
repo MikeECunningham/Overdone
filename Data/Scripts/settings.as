@@ -265,7 +265,7 @@ void SetActiveCategory(string name){
 void SwitchSettingsScreen(string screen_name){
     CaptureNumericTextDrafts();
     if(screen_name != "Profiles") {
-        if(profile_editor_mode != "") capture_input = false;
+        if(profile_editor_mode != "") imGUI.receiveMessage(IMMessage("release_input"));
         profile_name_box.Deactivate();
         profile_editor_mode = "";
         profile_notice = "";

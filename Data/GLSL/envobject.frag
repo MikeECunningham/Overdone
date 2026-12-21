@@ -1360,7 +1360,7 @@ void main() {
             disp_alpha *= dist/fade_dist;
         }
 
-        #if defined(RAIN)
+        #if defined(RAIN) && !defined(ASH) && !defined(SANDSTORM)
             vec3 up = vec3(0,1,0);
             vec3 dir = (world_vert.xyz - cam_pos) / dist;
             vec3 right = cross(dir, up);

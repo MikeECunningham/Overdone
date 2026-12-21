@@ -24,6 +24,7 @@
 
 #include "interpdirection.as"
 #include "aschar_aux.as"
+#include "actor_checks.as"
 #include "aircontrols.as"
 #include "aircontrols_params.as"
 
@@ -40,8 +41,6 @@ JumpInfo jump_info;
 LedgeInfo ledge_info;
 
 bool omniscient = false;
-bool lobby_pvp_ai = false;
-int pvp_choke_target = -1;
 bool left_handed = true;
 bool dialogue_control = false;
 // Native co-op cutscenes hold extra humans without changing their health,
@@ -262,7 +261,6 @@ float ArmorImpactFactor() {
 
 float campaign_vitality_mult = 1.0f;
 float campaign_damage_mult = 1.0f;
-float campaign_perception_mult = 1.0f;
 float campaign_armor_mult = 1.0f;
 int campaign_armor_regions = 0;  // generated physical gear coverage, replicated by host
 int campaign_authored_armor_regions = -1;  // refreshed from worn gear
@@ -8002,12 +8000,6 @@ float GetCloseAttackRange() {
     return (_close_attack_range + range_extender * 0.5f) * this_mo.rigged_object().GetCharScale();
 }
 
-bool CanRearChoke(MovementObject@ victim) {
-    int kind = victim.GetIntVar("species");
-    return kind != _dog && kind != _wolf &&
-           (victim.GetBoolVar("asleep") || dot(victim.GetFacing(), this_mo.position - victim.position) < 0.0f);
-}
-
 // Executed only when the  character is in _movement_state. Called by UpdateGroundControls()
 void UpdateGroundAttackControls(const Timestep &in ts) {
     if(IsLayerAttacking()) {
@@ -10565,12 +10557,6 @@ void UpdateItemFistGrip() {
     } else {
         this_mo.rigged_object().SetMorphTargetWeight("fist_r", 1.0f, 0.0f);
     }
-}
-
-// Overgrowth Online: an item that still exists. A deleted item's id can be
-// reused by another object, so ObjectExists alone isn't enough for ReadItemID
-bool ItemExists(int id) {
-    return id != -1 && ObjectExists(id) && ReadObjectFromID(id).GetType() == _item_object;
 }
 
 void NotifyItemDetach(int item_id) {

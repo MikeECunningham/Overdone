@@ -817,7 +817,9 @@ void main() {
 
         tex_coord = tex_coord_attrib;
 
-        #ifdef RAIN
+        // A level can enable rain globally while an individual particle
+        // field emits ash or sand. Match the branch that set rain_stretch.
+        #if defined(RAIN) && !defined(ASH) && !defined(SANDSTORM)
             vec3 transformed_vertex = size*(inverse(view_matrix) * vec4(vertex_attrib, 0.0)).xyz * vec3(1,rain_stretch,1) + pos;
         #else
             vec3 transformed_vertex = size*(inverse(view_matrix) * vec4(vertex_attrib, 0.0)).xyz + pos;
