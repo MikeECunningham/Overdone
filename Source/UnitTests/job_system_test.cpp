@@ -9,7 +9,9 @@
 #include <tut/tut.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <future>
 #include <set>
 #include <thread>
 #include <vector>
@@ -83,14 +85,20 @@ void jobs::test<3>() {
     Jobs::Init(4);
     std::set<std::thread::id> threads;
     std::atomic<int> in_job(0), nested(0);
-    std::atomic<int64_t> spin(0);
+    std::promise<void> second_chunk;
+    auto started = second_chunk.get_future();
     std::vector<std::thread::id> who(4000);
     Jobs::ParallelFor(4000, 1, [&](int begin, int end) {
         for (int i = begin; i < end; ++i) {
             who[i] = std::this_thread::get_id();
             in_job += Jobs::InJob() ? 1 : 0;
-            for (int k = 0; k < 2000; ++k) {  // (some work, so the workers get chunks)
-                spin += k;
+            // The owner could finish every chunk before the OS scheduled
+            // a worker. Give another thread a chance to take chunk 1 and
+            // keep the timeout bounded if the pool really is broken.
+            if (i == 0) {
+                started.wait_for(std::chrono::seconds(5));
+            } else if (i == 1) {
+                second_chunk.set_value();
             }
         }
         Jobs::ParallelFor(3, 1, [&](int b, int e) { nested += e - b; });
