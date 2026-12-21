@@ -156,4 +156,4 @@ On Windows, use `Build/Release/OvergrowthOnline.exe --run-unit-tests --no-dialog
 
 ## macOS
 
-The fork's newer renderer and networking have not been ported and verified on macOS. The inherited macOS CI/build files do not establish support for this version.
+The fork's newer renderer and networking have not been ported and verified on macOS. The [CI jobs](RELEASE.md#continuous-integration) cover Linux and Windows x64.

@@ -1,55 +1,35 @@
-name: Analyze
+name: Source checks
 
 on:
   push:
-    branches:
-      - main
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  sonarqube:
-    runs-on: ubuntu-latest
-    container: 'registry.fedoraproject.org/fedora:latest'
-    env:
-      SONAR_SCANNER_VERSION: 5.0.1.3006
-      SONAR_SERVER_URL: "https://sonarcloud.io"
-      BUILD_WRAPPER_OUT_DIR: build_wrapper_output_directory # Directory where build-wrapper output will be placed
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - name: Set up DNF download cache
-        id: dnf-cache
-        uses: actions/cache@v3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          path: /var/cache/dnf
-          key: ${{ runner.os }}-dnfcache
-      - name: Install pre-requisites
-        run: dnf --assumeyes --setopt=install_weak_deps=False install
-              gcc-c++ cmake make /usr/bin/git java-17-openjdk-headless curl unzip
-              'pkgconfig(gl)' 'pkgconfig(glu)'
-              'pkgconfig(sdl2)' 'pkgconfig(SDL2_net)'
-              'pkgconfig(gtk+-2.0)' 'pkgconfig(ogg)' 'pkgconfig(vorbis)'
-              freeimage-devel 'pkgconfig(openal)' 'pkgconfig(libjpeg)'
-              'pkgconfig(theora)' 'pkgconfig(bzip2)' 'pkgconfig(freetype2)'
-      - name: Download and set up sonar-scanner
-        env:
-          SONAR_SCANNER_DOWNLOAD_URL: https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-${{ env.SONAR_SCANNER_VERSION }}-linux.zip
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Audit package contents
+        run: python3 Tools/package/check_content.py
+      - name: Test the multiplayer launcher
+        run: python3 -m unittest discover -s Tools -p 'test_*.py'
+      - name: Test texture worker synchronization under ASan and UBSan
+        run: python3 Tools/test_crunch_threading.py
+      - name: Analyze networking and mod loading
         run: |
-          mkdir -p $HOME/.sonar
-          curl -sSLo $HOME/.sonar/sonar-scanner.zip ${{ env.SONAR_SCANNER_DOWNLOAD_URL }}
-          unzip -o $HOME/.sonar/sonar-scanner.zip -d $HOME/.sonar/
-      - name: Download and set up build-wrapper
-        env:
-          BUILD_WRAPPER_DOWNLOAD_URL: ${{ env.SONAR_SERVER_URL }}/static/cpp/build-wrapper-linux-x86.zip
-        run: |
-          curl -sSLo $HOME/.sonar/build-wrapper-linux-x86.zip ${{ env.BUILD_WRAPPER_DOWNLOAD_URL }}
-          unzip -o $HOME/.sonar/build-wrapper-linux-x86.zip -d $HOME/.sonar/
-      - uses: actions/checkout@v2
-      - name: compile with build-wrapper
-        run: |
-          export PATH="$PATH:$HOME/.sonar/sonar-scanner-${{ env.SONAR_SCANNER_VERSION }}-linux/bin:$HOME/.sonar/build-wrapper-linux-x86"
-          build-wrapper-linux-x86-64 --out-dir ${{ env.BUILD_WRAPPER_OUT_DIR }} make
-      - name: Run sonar-scanner
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: |
-          export PATH="$PATH:$HOME/.sonar/sonar-scanner-${{ env.SONAR_SCANNER_VERSION }}-linux/bin:$HOME/.sonar/build-wrapper-linux-x86"
-          sonar-scanner --define sonar.host.url="${{ env.SONAR_SERVER_URL }}" --define sonar.cfamily.build-wrapper-output="${{ env.BUILD_WRAPPER_OUT_DIR }}"
+          sudo apt-get update
+          sudo apt-get install --yes cppcheck
+          cppcheck --quiet --std=c++14 --error-exitcode=1 -j 2 Source/Network Source/Online Source/Internal/mod*.cpp

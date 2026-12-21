@@ -195,13 +195,22 @@ into a fresh directory. Check `ldd OvergrowthOnline.bin.x86_64` there and use
 the [play guide](Tools/package/PLAY.md) to test the launcher against an installed
 game. Confirm both OpenGL and Vulkan can load a level.
 
-### Existing automation needs adaptation
+### Continuous integration
 
-The checked-in GitHub workflows are inherited compile/check workflows, not a
-working release publisher for this fork. They use old runner/dependency
-assumptions; the Steam workflow also has a `DBUILD_SERVER` typo. They need an
-updated platform matrix, dependency setup, checks, artifact uploads and a
-tag-triggered release job before relying on green CI as a release gate.
+Branch pushes and pull requests build the standalone x64 client and run the
+engine tests on Ubuntu 24.04, Fedora, Steam Linux Runtime 4 and Windows Server
+2022. The Windows job also exercises Direct3D using WARP. The Steam runtime
+job tests the Linux SDK environment with standalone networking. It requires
+no Steamworks credentials or game data.
+
+The source checks cover package contents, the launcher, texture worker
+synchronization and static analysis of networking and mod loading. Formatting
+uses clang-format 18 on changed C and C++ lines under `Source`. To preview the
+same check for a branch locally, run
+`git-clang-format-18 --diff --binary clang-format-18 --style file --extensions c,cc,cpp,cxx,h,hpp origin/main HEAD -- Source`.
+
+Run the asset-dependent gameplay and clean-machine checks above before
+publishing. Tags and release uploads remain separate from these workflows.
 
 `Tools/package/make_package.py` is a Windows-specific packaging prototype. It
 contains machine-specific paths and requires shader-cache preparation.

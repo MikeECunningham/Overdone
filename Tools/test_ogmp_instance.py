@@ -15,7 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ogmp import instance as engine
 
 SERVER = r'''#!/usr/bin/env python3
-import argparse,json,os,socket,sys
+import argparse,base64,json,os,socket,sys
+# The launcher waits for a complete PNG, including the IEND chunk.
+png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==')
 p=argparse.ArgumentParser();p.add_argument('--test-bridge',type=int);args,extra=p.parse_known_args()
 with socket.socket()as listener:
  listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);listener.bind(('127.0.0.1',args.test_bridge));listener.listen()
@@ -24,7 +26,7 @@ with socket.socket()as listener:
   for line in incoming:
    request=json.loads(line);cmd=request['cmd']
    if cmd=='screenshot':
-    with open(request['path'],'wb')as image:image.write(b'fixture screenshot')
+    with open(request['path'],'wb')as image:image.write(png)
    response={'id':request['id'],'ok':True,'pid':os.getpid(),'argv':sys.argv,'preload':os.environ.get('LD_PRELOAD','')}
    connection.sendall((json.dumps(response)+'\n').encode())
    if cmd=='quit':break

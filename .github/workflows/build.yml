@@ -1,71 +1,69 @@
-name: Build
+name: Build and test
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
-
+    name: Linux x64 (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
-      matrix:
-        docker:
-          - 'registry.fedoraproject.org/fedora:latest'
-          - 'quay.io/centoshyperscale/centos:stream8'
       fail-fast: false
-
-    container: ${{ matrix.docker }}
-
+      matrix:
+        include:
+          - target: Ubuntu 24.04
+            image: ubuntu:24.04
+          - target: Fedora
+            image: registry.fedoraproject.org/fedora:latest
+          - target: Steam Linux Runtime 4
+            image: registry.gitlab.steamos.cloud/steamrt/steamrt4/sdk:latest
     steps:
-      - name: Set up DNF download cache
-        id: dnf-cache
-        uses: actions/cache@v3
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          path: /var/cache/dnf
-          key: ${{ runner.os }}-dnfcache
-      - name: Install pre-requisites
-        run: dnf --assumeyes --setopt=install_weak_deps=False install
-              gcc-c++ cmake make /usr/bin/git
-              'pkgconfig(gl)' 'pkgconfig(glu)'
-              'pkgconfig(sdl2)' 'pkgconfig(SDL2_net)'
-              'pkgconfig(gtk+-2.0)' 'pkgconfig(ogg)' 'pkgconfig(vorbis)'
-              'pkgconfig(openal)' 'pkgconfig(libjpeg)'
-              'pkgconfig(bzip2)' 'pkgconfig(freetype2)'
-      - uses: actions/checkout@v2
-        with:
-          fetch-depth: 0  # Shallow clones speed things up
-      - name: cmake configure
-        run: cmake -S ./Projects -B ./Build
-      - name: compile with cmake
-        run: cmake --build ./Build --verbose -j4
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compile standalone multiplayer and run engine tests
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/overdone" --workdir /overdone \
+            "$IMAGE" bash .github/ci/linux.sh
 
   windows:
-    strategy:
-      matrix:
-        version:
-          # - 'windows-2016' DEPRECATED unfortunately
-          - 'windows-2019'
-          - 'windows-2022'
-      fail-fast: false
-
-    runs-on: ${{ matrix.version }}
-
+    name: Windows x64 (MSVC)
+    runs-on: windows-2022
+    timeout-minutes: 95
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          fetch-depth: 0  # Shallow clones speed things up
-      - name: cmake configure
-        run: cmake -S ./Projects -B ./Build
-      - name: compile with cmake
-        run: cmake --build ./Build
-
-  macos:
-    runs-on: macos-12
-
-    steps:
-      - uses: actions/checkout@v2
-        with:
-          fetch-depth: 0  # Shallow clones speed things up
-      - name: cmake configure
-        run: cmake -S ./Projects -DCMAKE_OSX_DEPLOYMENT_TARGET="13.1" -B ./Build
-      - name: compile with cmake
-        run: cmake --build ./Build
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Configure standalone multiplayer with Direct3D
+        run: |
+          rustup default stable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake -S Projects -B Build -G "Visual Studio 17 2022" -A x64 `
+            -DBUILD_OGDA=OFF -DENABLE_STEAMWORKS=OFF -DENABLE_GAMENETWORKINGSOCKETS=ON `
+            -DAUX_DATA:PATH= -DOPEN_CONSOLE=OFF -DDEPLOY=ON -DOVERDONE_FETCH_DLSS=OFF `
+            -DDLSS_SDK:PATH= -DNRD_SDK:PATH= -DFIDELITYFX_SDK:PATH= -DOVERDONE_BUILD_SHADER_RUNTIME=ON
+      - name: Build Release
+        run: cmake --build Build --config Release --target Overgrowth --parallel 3
+      - name: Run engine tests
+        run: |
+          $tests = Start-Process .\Build\Release\OvergrowthOnline.exe -ArgumentList "--run-unit-tests","--no-dialogues" -PassThru -Wait -NoNewWindow
+          if ($tests.ExitCode -ne 0) { throw "Engine tests failed ($($tests.ExitCode))" }
+      - name: Run Direct3D tests with software rendering
+        env:
+          OVERDONE_D3D_WARP: '1'
+        run: cargo test --locked --release --manifest-path Source/Graphics/Direct3D/Cargo.toml --target-dir Build/Direct3D --target x86_64-pc-windows-msvc -- --include-ignored --test-threads=1
