@@ -2309,6 +2309,7 @@ void Engine::Update() {
                 if (!paused) {
                     PROFILER_ZONE(g_profiler_ctx, "Scenegraph update");
                     scenegraph_->Update(game_timer.timestep, game_timer.game_time);
+                    ++performance_ticks_;
                 } else {
                     ActiveCameras::Get()->getCameraObject()->Update(game_timer.timestep);
                 }
@@ -5018,9 +5019,10 @@ void Engine::Draw() {
                 }
                 if (first || now - stats.start >= std::chrono::seconds(1)) {
                     if (!first) {
-                        const double ms = std::chrono::duration<double, std::milli>(now - stats.start).count() / stats.frames;
+                        const double seconds = std::chrono::duration<double>(now - stats.start).count();
+                        const double ms = 1000.0 * seconds / stats.frames;
                         const auto fps = [](double interval) { return interval > 0 ? static_cast<int>(1000.0 / interval + 0.5) : 0; };
-                        FormatString(fps_label_str, kFPSLabelMaxLen, "FPS: [%d, %d] avg: %d", fps(stats.slowest), fps(stats.fastest), fps(ms));
+                        FormatString(fps_label_str, kFPSLabelMaxLen, "FPS: [%d, %d] avg: %d   TPS: %.0f", fps(stats.slowest), fps(stats.fastest), fps(ms), performance_ticks_ / seconds);
                         FormatString(frame_time_label_str, kFPSLabelMaxLen, "Frame time: [%.3f, %.3f] ms avg: %.3f ms", stats.fastest, stats.slowest, ms);
                     }
                     // The transports report rolling byte rates per connection, across
@@ -5039,11 +5041,12 @@ void Engine::Draw() {
                     }
                     char network[128];
                     FormatString(network, sizeof(network), "Net avg: %.1f kbit/s (in %.1f, out %.1f)", incoming + outgoing, incoming, outgoing);
-                    gui.AddDebugText("_framerate", first ? "FPS: sampling" : fps_label_str, 1.5f);
+                    gui.AddDebugText("_framerate", first ? "FPS: sampling   TPS: sampling" : fps_label_str, 1.5f);
                     gui.AddDebugText("_frametime", first ? "Frame time: sampling" : frame_time_label_str, 1.5f);
                     gui.AddDebugText("_network", network, 1.5f);
                     stats = StatsWindow{};
                     stats.start = stats.last = now;
+                    performance_ticks_ = 0;
                 }
             } else if (stats.start != StatsClock::time_point()) {
                 stats = StatsWindow{};

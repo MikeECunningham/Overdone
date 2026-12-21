@@ -6,7 +6,8 @@
 #![forbid(unsafe_code)]
 use spirv_cross2::{
     compile::hlsl::{CompilerOptions, HlslShaderModel},
-    spirv::Decoration,
+    reflect::BuiltinResource,
+    spirv::{BuiltIn, Decoration},
     targets::Hlsl,
     Compiler, Module,
 };
@@ -27,6 +28,9 @@ pub fn translate(words: &[u32], vertex: bool) -> Result<Source, String> {
         .all_resources()
         .map_err(err)?;
     let mut out = Source::default();
+    if vertex {
+        invariant_position(&mut compiler, &resources.builtin_outputs).map_err(err)?;
+    }
     for (list, units, block) in [
         (resources.uniform_buffers, &mut out.blocks, true),
         (resources.sampled_images, &mut out.images, false),
@@ -65,6 +69,34 @@ pub fn translate(words: &[u32], vertex: bool) -> Result<Source, String> {
     let artifact = compiler.compile(&opts).map_err(err)?;
     out.hlsl = clean_outputs(artifact.as_ref());
     Ok(out)
+}
+
+// Skinning feeds both a depth prepass and a separately compiled color pass.
+// A rounding difference can make a triangle fail its own depth test. Have
+// SPIRV-Cross mark just SV_Position as precise, leaving other math alone.
+fn invariant_position(
+    compiler: &mut Compiler<Hlsl>,
+    outputs: &[BuiltinResource<'_>],
+) -> Result<(), spirv_cross2::SpirvCrossError> {
+    // SPIRV-Cross lists the members of each gl_PerVertex block consecutively
+    // in declaration order. Position can also be a standalone output.
+    for group in outputs.chunk_by(|a, b| a.resource.id == b.resource.id) {
+        let Some(index) = group.iter().position(|o| o.builtin == BuiltIn::Position) else {
+            continue;
+        };
+        let var = &group[index].resource;
+        let block = var.base_type_id;
+        if compiler.decoration(block, Decoration::Block)?.is_some() {
+            return compiler.set_member_decoration_by_handle(
+                block,
+                index as u32,
+                Decoration::Invariant,
+                Some(()),
+            );
+        }
+        return compiler.set_decoration(var.id, Decoration::Invariant, Some(()));
+    }
+    Ok(())
 }
 
 fn err(error: spirv_cross2::SpirvCrossError) -> String {

@@ -624,7 +624,7 @@ void AddGameScreen(){
     AddCheckBox("Scaling HUD", displays.left, "show_difficulty_readout", 0.0f);
     AddCheckBox("Stats HUD", displays.right, "show_stats_readout", 0.0f);
     settings_content.append(displays.main);
-    AddCheckBox("Performance HUD (FPS, frame time, network)", settings_content, "fps_label");
+    AddCheckBox("Performance HUD (FPS, TPS, frame time, network)", settings_content, "fps_label");
     if(!PersonalSettingsOnly()) {
         AddCheckBox("Automatic Ledge Grab", settings_content, "auto_ledge_grab");
         array<string> locale_values = GetLocaleShortcodes();

@@ -961,7 +961,7 @@ void DrawSettingsImGui(SceneGraph* scenegraph, ImGuiSettingsType type) {
         }
 
         checkbox_val = config["fps_label"].toNumber<bool>();
-        if (ImGui::Checkbox("Performance HUD (FPS and network)", &checkbox_val)) {
+        if (ImGui::Checkbox("Performance HUD (FPS, TPS, frame time, network)", &checkbox_val)) {
             config.GetRef("fps_label") = checkbox_val;
         }
 

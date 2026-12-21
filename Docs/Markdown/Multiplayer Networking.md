@@ -26,8 +26,9 @@ game does not run a deterministic simulation on every machine.
 
 ## Traffic policy
 
-**Settings → Game → Performance HUD** shows FPS, frame time and a network
-average updated once a second. The total in kbit/s combines the transport’s
+**Settings → Game → Performance HUD** shows FPS, TPS, frame time and a network
+average updated once a second. TPS counts simulation steps per real second.
+It falls to zero when the simulation is paused. The total in kbit/s combines the transport’s
 rolling inbound and outbound rates across all connections on this computer.
 Split-screen players share a connection. Offline games show zero traffic.
 

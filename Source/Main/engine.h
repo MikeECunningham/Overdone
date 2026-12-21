@@ -290,6 +290,7 @@ class Engine : public ModLoadingCallback {
     int level_updated_;
     SceneGraph* scenegraph_;
     static const int kFPSLabelMaxLen = 64;
+    unsigned performance_ticks_ = 0;
     char fps_label_str[kFPSLabelMaxLen];
     char frame_time_label_str[kFPSLabelMaxLen];
 

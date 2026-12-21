@@ -17,6 +17,9 @@ incremental = false
 [dependencies]
 spirv-cross2 = { version = "=0.7.2", default-features = false, features = ["hlsl"] }
 
+[dev-dependencies]
+rspirv = "0.13"
+
 [target.'cfg(windows)'.dependencies]
 blake3 = "1.8.2"
 windows = { version = "0.62.2", features = [
