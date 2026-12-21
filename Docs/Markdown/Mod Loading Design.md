@@ -34,6 +34,44 @@ Menu scripts can query `ModSourceCount()`, `ModSourcePath(group)` and `ModGetSou
 
 `ChangeModSource(-1, absolutePath)` adds a folder. `ChangeModSource(group, "")` removes a user folder. Both return an empty string on success or a message explaining what went wrong. Save settings and call `ReloadMods()` before rebuilding the list of mod IDs.
 
+## Checking a mod collection
+
+Run the read-only inventory from the Overdone checkout. Point `--game` at the
+game installation and pass the directories that contain your mods. You can
+also supply individual mod folders.
+
+```sh
+steam="$HOME/.local/share/Steam/steamapps"
+python3 Tools/mod_audit.py --game "$steam/common/Overgrowth" --maps \
+  "$steam/workshop/content/25000"
+```
+
+Use `--json` for the files behind each finding. The inventory reads manifests,
+AngelScript and asset references without launching the game or changing the
+active mods. It follows literal paths through prefabs and object definitions,
+including converted images. If several packs contain a file, it lists the
+candidates and stops following that branch. A pack may include unused assets
+or construct a path in code. Check the actual map before adding a dependency.
+
+If loading stops on a missing file, the game can also name inactive installed
+packs that provide it. Verify the intended pack and version before enabling it.
+When publishing a map, declare required packs with `ModDependency`. Use a
+level hook for additive behavior when possible. Two replacements of the same
+script or shader do not merge, even if their manifests can both be loaded.
+
+An online declaration, a successful level load and a working save are separate
+checks. Test a host and guest with the same active packages. Test a missing
+dependency on the guest. Save with the objective partway complete, quit, then
+load and check the objective, inventory and next transition. A normal Overdone
+save restores the engine's session and world state. It cannot infer the meaning
+of private script globals. Use the session data hooks below to store the
+smallest amount of extra state needed to resume a run.
+
+For collections also used by Lichenthrope, the report lists extra string
+fields requested by `*.replay.json` files next to level XML. It reads only
+the declarations. The Lichenthrope recorder handles those fields. Overdone
+uses the session API below for persistent mod state.
+
 ## Session mods
 
 Overgrowth Online installs **Difficulty Scaling**, **Friendly Progression** and
