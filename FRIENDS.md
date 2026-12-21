@@ -71,6 +71,8 @@ $profilePath = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Wolfire/
 
 Replace `$gamePath` with your own installation folder. Keep the executable in `Build/Release` with its adjacent DLLs. Keep `--write-dir` to give the fork its own profile instead of the stock game's settings. This is a source-build recipe; a Windows download must also be compiled and tested on Windows before it is published.
 
+For local DLSS on a Windows RTX system, see the [optional setup and NVIDIA terms](COMPILING.md#local-windows-dlss-builds). The Visual Studio configure switch is `-DOVERDONE_FETCH_DLSS=ON`.
+
 ## Optional Overhaul mod
 
 Open **Main menu → Mods → Overhaul** to enable the optional scripts by [crxhvrd](https://github.com/crxhvrd/overgrowth-online). Fresh profiles start with these scripts off. The original Large Battles maps and navigation meshes are separate local content. The menu falls back to installed maps if none are present. A separate user installation in `Data/Mods` takes priority. For online play, everyone should use the same version and agree on whether to enable it. The host controls NPC behavior through **F9 → Overhaul AI**. [AI tuning guide](Docs/Markdown/Overhaul%20AI.md)

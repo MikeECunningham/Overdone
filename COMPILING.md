@@ -99,6 +99,19 @@ Replace `$gamePath` with the installation folder found through Steam. Visual Stu
 
 For Vulkan, install the matching Vulkan SDK and expose `VULKAN_SDK`, or put `glslang.dll` and `glslang-default-resource-limits.dll` beside `OvergrowthOnline.exe`. The optional DLSS, FSR and NRD SDKs are separate from the default build.
 
+### Local Windows DLSS builds
+
+For a compatible NVIDIA RTX GPU, read [NVIDIA’s DLSS SDK terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt). If you agree, add `-DOVERDONE_FETCH_DLSS=ON` to the Visual Studio x64 configure command above. To enable it in an already configured build, run
+
+```powershell
+cmake -S Projects -B Build -DOVERDONE_FETCH_DLSS=ON
+cmake --build Build --config Release --parallel 6
+```
+
+CMake fetches the pinned 310.9.16 SDK from NVIDIA into `%LOCALAPPDATA%\Overdone\SDK`, shared with Lichenthrope. Supply `-DDLSS_SDK="C:/path/to/DLSS"` to use an installed copy. With automatic setup enabled, CMake also builds the glslang DLLs from Khronos sources if `VULKAN_SDK` does not provide them. Use the Vulkan renderer and select DLSS under **Settings → Screen**.
+
+The enabled build places the runtime DLLs and license beside the executable for local testing. Keep this build separate from public packages. [NVIDIA’s terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) set additional conditions for distribution. A fresh checkout builds without downloading the SDK unless you opt in.
+
 The Windows recipe follows the checked-in CMake project. Changes made and tested on Linux still need Windows compilation and runtime checks before publishing a Windows package.
 
 ## Build configurations and distribution
