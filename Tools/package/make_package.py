@@ -91,6 +91,7 @@ for lib, src in [("SDL2", "SDL2-2.0.20/COPYING.txt"), ("SDL2_net", "SDL2_net-2.0
 for lib in ["implot", "tclap", "zstd", "tween", "FastQuadricMeshSimplification", "Triangle", "glslang"]:
     shutil.copy2(f"{HERE}/licenses/{lib}.txt", f"{online}/licenses/{lib}.txt")
 shutil.copy2(HERE + "/THIRD_PARTY.txt", online + "/licenses/THIRD_PARTY.txt")
+shutil.copy2(ROOT + "/Source/MapGen/NOTICE.txt", online + "/licenses/GeneratedMaps.txt")
 # The upscalers' runtimes (a build with DLSS_SDK / FIDELITYFX_SDK: CMake put them beside the
 # exe, the DLLs went out with the rest above) and their licences
 for dll, lic, notice in [("nvngx_dlss.dll", "nvngx_dlss_LICENSE.txt", "NVIDIA-DLSS"),

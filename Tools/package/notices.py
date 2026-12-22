@@ -21,6 +21,7 @@ LIBRARIES = {
 
 
 def common_notices(notices):
+    shutil.copy2(ROOT / "Source/MapGen/NOTICE.txt", notices / "GeneratedMaps.txt")
     shutil.copy2(ROOT / "Projects/bullet3-2.89/LICENSE.txt", notices / "Bullet.txt")
     for name, path in LIBRARIES.items():
         shutil.copy2(ROOT / "Libraries" / path, notices / (name + ".txt"))
