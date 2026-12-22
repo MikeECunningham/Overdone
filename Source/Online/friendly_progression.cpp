@@ -920,9 +920,9 @@ std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, 
     if (bots.next) {
         const int training = bots.next - 1;
         static const char* const prices[] = {"ai_hardcore", "ai_expert", "ai_insane", "ai_nightmare"};
-        offer("ai", training_names[training], "Train " + Seat(bots.recipient)->playername +
-              (training == 3 ? " to earn XP and train its own stats." :
-               training == 2 ? " in Overhaul combat tactics." : "."), Rule(prices[training]), training + 2, bots.recipient,
+        offer("ai", training_names[training], "Train " + Seat(bots.recipient)->playername + (training == 3 ? " to earn XP and train its own stats." : training == 2 ? " in Overhaul combat tactics."
+                                                                                                                                                                    : "."),
+              Rule(prices[training]), training + 2, bots.recipient,
               bots.total - bots.missing, bots.total);
     }
     if ((shared || !target.is_bot) && !choices.empty() && Net()->HasSpaceForLobbySlot()) {
@@ -1870,7 +1870,8 @@ Json::Value View(ID actor, ID target) {
         Json::Value card;
         if (offer.armor_material) card["armor_material"] = offer.armor_material;
         card["id"] = offer.id; card["label"] = offer.label; card["description"] = offer.description;
-        card["rarity"] = std::min(4, offer.rarity); card["cost"] = offer.cost;
+        card["rarity"] = std::min(4, offer.rarity);
+        card["cost"] = offer.cost;
         if (offer.tier_total) {
             card["tier_owned"] = offer.tier_owned;
             card["tier_total"] = offer.tier_total;
@@ -2155,7 +2156,9 @@ Json::Value Snapshot(bool include_purchase_notice) {
         row["weapon"] = sale.second;
         j["sold_map_weapons"].append(row);
     }
-    j["v"] = 5; j["shop"] = run.shop_generation; j["attempt"] = run.attempt;
+    j["v"] = 5;
+    j["shop"] = run.shop_generation;
+    j["attempt"] = run.attempt;
     j["profile_run"] = run.profile_run_id;
     j["profile_event"] = run.profile_event;
     j["profile_completion"] = run.profile_completion;
@@ -2381,15 +2384,15 @@ bool Restore(const Json::Value& j, bool validate_only) {
             }
         }
         int old_main, old_offhand;
-        if (!ReadWallet(r["w"],a.wallet) || !ReadCombatRanks(r,b) || !ReadInt(r["speed"],0,kMaxRank,b.speed) ||
-            !ReadInt(r.get("throw_distance",0),0,kMaxRank,b.throw_distance) ||
-            !ReadInt(r.get("throw_speed",0),0,kMaxRank,b.throw_speed) ||
-            !ReadInt(r.get("fall_resistance",0),0,kMaxRank,b.fall_resistance) ||
-            !ReadInt(r.get("stealth_passive",0),0,kMaxRank,b.stealth_passive) ||
-            !ReadInt(r.get("stealth_active",0),0,kMaxRank,b.stealth_active) ||
-            !ReadInt(r.get("luck",0),0,kMaxRank,b.luck) ||
-            !ReadInt(r.get("dagger_variant",0),0,WeaponCategories::kLegacyCount-1,old_offhand) ||
-            !ReadInt(r["big"],0,WeaponCategories::kLegacyCount-1,old_main) || !ReadInt(r["ai"],0,j["v"].asInt() < 5 ? 3 : kScalingRank,b.ai)) return false;
+        if (!ReadWallet(r["w"], a.wallet) || !ReadCombatRanks(r, b) || !ReadInt(r["speed"], 0, kMaxRank, b.speed) ||
+            !ReadInt(r.get("throw_distance", 0), 0, kMaxRank, b.throw_distance) ||
+            !ReadInt(r.get("throw_speed", 0), 0, kMaxRank, b.throw_speed) ||
+            !ReadInt(r.get("fall_resistance", 0), 0, kMaxRank, b.fall_resistance) ||
+            !ReadInt(r.get("stealth_passive", 0), 0, kMaxRank, b.stealth_passive) ||
+            !ReadInt(r.get("stealth_active", 0), 0, kMaxRank, b.stealth_active) ||
+            !ReadInt(r.get("luck", 0), 0, kMaxRank, b.luck) ||
+            !ReadInt(r.get("dagger_variant", 0), 0, WeaponCategories::kLegacyCount - 1, old_offhand) ||
+            !ReadInt(r["big"], 0, WeaponCategories::kLegacyCount - 1, old_main) || !ReadInt(r["ai"], 0, j["v"].asInt() < 5 ? 3 : kScalingRank, b.ai)) return false;
         if (j["v"].asInt() < 5 && b.ai == 3) b.ai = kScalingRank;
         for (unsigned i = 0; i < b.armor.size(); ++i) {
             int value;

@@ -135,14 +135,10 @@ void CaptureNaturalPlayerTeam(SceneGraph* graph, const std::string& level, Objec
         natural_player_team = object->GetScriptParams()->GetStringVal("Teams");
 }
 
-const auto migration_match_settings = InsaneControls::WithControls({
-    "oo_arena_bots", "oo_arena_random", "oo_public_game", "game_difficulty",
-    "global_time_scale_mult", "tutorials", "campaign_mp_scaling", "difficulty_scaling", "campaign_ai_scaling", "campaign_ai_scaling_rate", "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized"
-});
-const auto campaign_match_settings = InsaneControls::WithControls({
-    "game_difficulty", "global_time_scale_mult", "tutorials",
-    "campaign_mp_scaling", "difficulty_scaling", "campaign_ai_scaling", "campaign_ai_scaling_rate", "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized", "oo_arena_random"
-});
+const auto migration_match_settings = InsaneControls::WithControls({"oo_arena_bots", "oo_arena_random", "oo_public_game", "game_difficulty",
+                                                                    "global_time_scale_mult", "tutorials", "campaign_mp_scaling", "difficulty_scaling", "campaign_ai_scaling", "campaign_ai_scaling_rate", "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized"});
+const auto campaign_match_settings = InsaneControls::WithControls({"game_difficulty", "global_time_scale_mult", "tutorials",
+                                                                   "campaign_mp_scaling", "difficulty_scaling", "campaign_ai_scaling", "campaign_ai_scaling_rate", "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized", "oo_arena_random"});
 
 bool MatchSettingAvailable(const std::string& key) {
     return !SettingsChanges::ScalingMatchSetting(key) || ModLoading::Instance().HasSessionFeature("scaling");

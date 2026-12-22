@@ -20,13 +20,15 @@ constexpr const char* scales[] = {
     "aio_feints"};
 
 inline bool IsScale(const std::string& key) {
-    for (const char* k : scales) if (key == k) return true;
+    for (const char* k : scales)
+        if (key == k) return true;
     return false;
 }
 inline bool Contains(const std::string& key) {
     if (key == "insane_ai") return true;
     if (key.compare(0, 4, "aio_") != 0) return false;
-    for (const char* k : flags) if (key == k) return true;
+    for (const char* k : flags)
+        if (key == k) return true;
     return IsScale(key);
 }
 inline std::vector<const char*> WithControls(std::initializer_list<const char*> standard) {

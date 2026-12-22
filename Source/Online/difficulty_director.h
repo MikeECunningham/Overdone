@@ -6,8 +6,17 @@
 namespace DifficultyDirector {
 // Seven rank nibbles followed by three independent single-purchase drills.
 // Leave the sign bit free for script and JSON round trips.
-enum Option { Endurance, Power, Training, Protection, Armament, ThrowDistance, ThrowSpeed,
-              Judgment, Pressure, Interception, OptionCount };
+enum Option { Endurance,
+              Power,
+              Training,
+              Protection,
+              Armament,
+              ThrowDistance,
+              ThrowSpeed,
+              Judgment,
+              Pressure,
+              Interception,
+              OptionCount };
 constexpr int limits[] = {12, 8, 6, 9, 3, 6, 6, 1, 1, 1};
 constexpr int Shift(Option option) { return option < Judgment ? 4 * option : 28 + option - Judgment; }
 inline int Rank(int plan, Option option) { return (plan >> Shift(option)) & (option < Judgment ? 15 : 1); }

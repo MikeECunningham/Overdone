@@ -75,7 +75,9 @@ template<> template<> void difficulty_test::test<3>() {
     ensure("choosing Expert retains stat scaling", settings["campaign_mp_scaling"].toBool());
 }
 
-template<> template<> void difficulty_test::test<4>() {
+template <>
+template <>
+void difficulty_test::test<4>() {
     set_test_name("AI drills are independent capped purchases, saved alongside ordinary upgrades");
     using namespace DifficultyDirector;
     CampaignDifficulty::Sample sample;
