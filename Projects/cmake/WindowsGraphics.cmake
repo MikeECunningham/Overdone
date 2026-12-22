@@ -29,7 +29,7 @@ function(overdone_direct3d game)
         COMMAND "${CMAKE_COMMAND}" -E env ${debug_flags}
             "${OVERDONE_CARGO}" build --lib --release --locked --manifest-path "${crate}/Cargo.toml"
             --target ${triple} --target-dir "${out}"
-        DEPENDS ${sources} "${crate}/Cargo.toml" "${crate}/Cargo.lock"
+        DEPENDS ${sources} ${MAPGEN_RS} "${crate}/Cargo.toml" "${crate}/Cargo.lock"
         WORKING_DIRECTORY "${crate}"
         COMMENT "Building the Direct3D 11 and 12 renderers"
         COMMAND_EXPAND_LISTS

@@ -2118,3 +2118,39 @@ def _insane_network(ctx):
 
 
 SCENARIOS["insane_network"] = _insane_network
+
+
+def _generated_arena(ctx):
+    from .generated_suite import generated_arena
+    return generated_arena(ctx)
+
+
+def _generated_landscape(ctx):
+    from .generated_suite import generated_landscape
+    return generated_landscape(ctx)
+
+
+def _generated_network(ctx):
+    from .generated_suite import generated_network
+    return generated_network(ctx)
+
+
+SCENARIOS["generated_arena"] = _generated_arena
+SCENARIOS["generated_landscape"] = _generated_landscape
+SCENARIOS["generated_network"] = _generated_network
+
+
+def _generated_arena_network(ctx):
+    from .generated_suite import generated_arena_network
+    return generated_arena_network(ctx)
+
+
+SCENARIOS["generated_arena_network"] = _generated_arena_network
+
+
+def _generated_save(ctx):
+    from .generated_suite import generated_save
+    return generated_save(ctx)
+
+
+SCENARIOS["generated_save"] = _generated_save

@@ -1,4 +1,5 @@
 // Session roster and pre-game lobby control. Apache-2.0.
+#include <MapGen/generated.h>
 #include <XML/lobby_layouts.h>
 #include <Online/character_races.h>
 #include <Online/match_score.h>
@@ -1912,7 +1913,8 @@ static void QueueSelectedLevel(const std::string& camp, const std::string& selec
 
 bool Online::StartSinglePlayer(const std::string& level) {
     if (!SinglePlayerSetup() || !CanAdoptLocalSession() || lobby_mode_.empty() || IsCompetitive()) return false;
-    const std::string selected = level.empty() ? lobby_map_ : level;
+    std::string selected = level.empty() ? lobby_map_ : level;
+    if (!Generated::Resolve(selected)) return false;
     if (selected.empty() || selected.front() == '@' || selected.find("..") != std::string::npos ||
         !FileExists(selected, kAnyPath)) return false;
 
@@ -1934,7 +1936,15 @@ bool Online::StartLobbyGame(const std::string& level, const std::string& campaig
         Json::Value request; request["action"] = "start"; request["actor"] = actor;
         SubmitLobbyRequest(Encode(request)); return true;
     }
-    const std::string selected = level.empty() ? lobby_map_ : level;
+    std::string selected = level.empty() ? lobby_map_ : level;
+    if (selected.find("@generate:") == 0) {
+        std::set<int> teams;
+        const auto roster = GetPlayerStates();
+        for (const auto& player : roster) teams.insert(player.team);
+        if (!Generated::Resolve(selected, static_cast<int>(roster.size()), static_cast<int>(teams.size()))) return false;
+    } else if (Generated::IsLevel(selected) && !Generated::Resolve(selected)) {
+        return false;
+    }
     const std::string camp = campaign.empty() ? lobby_campaign_ : campaign;
     if (selected.empty() || selected.front() == '@' || selected.find("..") != std::string::npos) return false;
     const bool building = level.empty() ? lobby_build_ : build;

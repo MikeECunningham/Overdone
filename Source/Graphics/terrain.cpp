@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include "terrain.h"
 
+#include <MapGen/generated.h>
 #include <Graphics/textures.h>
 #include <Graphics/camera.h>
 #include <Graphics/graphics.h>
@@ -146,6 +147,7 @@ void Terrain::GLInit(Sky *sky) {
             if (test_file) {
                 fclose(test_file);
             } else {
+                const bool generated = Generated::IsTerrain(heightmap_.path());
                 float res_scale = 512.0f / heightmap_.width();
                 int size = heightmap_.width();
                 std::vector<unsigned char> color(size * size * 4);
@@ -182,10 +184,11 @@ void Terrain::GLInit(Sky *sky) {
 
                         normal = normalize(normals[0] + normals[1] + normals[2] + normals[3]);
 
-                        color[j * size * 4 + i * 4 + 0] = (unsigned char)((normal[2] + 1.0f) * 0.5f * 255.0f);
-                        color[j * size * 4 + i * 4 + 1] = (unsigned char)((normal[1] + 1.0f) * 0.5f * 255.0f);
-                        color[j * size * 4 + i * 4 + 2] = (unsigned char)((normal[0] + 1.0f) * 0.5f * 255.0f);
-                        color[j * size * 4 + i * 4 + 3] = 255;
+                        auto *pixel = color.data() + ((generated ? size - 1 - j : j) * size + i) * 4;
+                        pixel[0] = (unsigned char)((normal[2] + 1.0f) * 0.5f * 255.0f);
+                        pixel[1] = (unsigned char)((normal[1] + 1.0f) * 0.5f * 255.0f);
+                        pixel[2] = (unsigned char)((normal[0] + 1.0f) * 0.5f * 255.0f);
+                        pixel[3] = 255;
                     }
                 }
                 ImageExport::SavePNG(normal_map_path.c_str(), &color[0], size, size);
@@ -273,6 +276,7 @@ void Terrain::CalculateHighResFaces(Model &terrain_high_detail_model) {
 }
 
 bool Terrain::LoadCachedSimplifiedTerrain() {
+    if (Generated::IsTerrain(heightmap_.path())) return false;
     bool success = false;
     bool rewrite_cache = false;
 
@@ -400,55 +404,31 @@ void Terrain::CalculateSimplifiedTerrain() {
         model_id = Models::Instance()->AddModel();
     }
     Model &terrain_simplified_model = Models::Instance()->GetModel(model_id);
-    CalculateHighResVertices(terrain_simplified_model);
-    CalculateHighResFaces(terrain_simplified_model);
-    /*{
-        terrain_simplified_model.tex_coords.resize(terrain_simplified_model.vertices.size()/3*2);
-        float size = (float)m_heightmap.width();
-        for(int i=0, len=terrain_simplified_model.vertices.size()/3; i<len; i++){
-            terrain_simplified_model.tex_coords[i*2+0] = terrain_simplified_model.vertices[i*3+0]/size+0.5f;
-            terrain_simplified_model.tex_coords[i*2+1] = terrain_simplified_model.vertices[i*3+2]/size+0.5f;
-        }
-        std::fstream file;
-        file.open(GetWritePath("terrain_high.obj").c_str(), std::fstream::out);
-        for(unsigned i=0; i<terrain_simplified_model.vertices.size(); i+=3){
-            file << "v " << terrain_simplified_model.vertices[i+0] << " "
-                         << terrain_simplified_model.vertices[i+1] << " "
-                         << terrain_simplified_model.vertices[i+2] << "\n";
-        }
-        for(unsigned i=0; i<terrain_simplified_model.tex_coords.size(); i+=2){
-            file << "vt " << terrain_simplified_model.tex_coords[i+0] << " "
-                          << terrain_simplified_model.tex_coords[i+1] << "\n";
-        }
-        for(unsigned i=0; i<terrain_simplified_model.faces.size(); i+=3){
-            file << "f " << terrain_simplified_model.faces[i+0]+1 << "/"
-                         << terrain_simplified_model.faces[i+0]+1 << " "
-                         << terrain_simplified_model.faces[i+1]+1 << "/"
-                         << terrain_simplified_model.faces[i+1]+1 << " "
-                         << terrain_simplified_model.faces[i+2]+1 << "/"
-                         << terrain_simplified_model.faces[i+2]+1 << "\n";
-        }
-        file.close();
-    }*/
+    const bool ready = Generated::IsTerrain(heightmap_.path()) && Generated::Ground(heightmap_.path(), terrain_simplified_model);
+    if (!ready) {
+        CalculateHighResVertices(terrain_simplified_model);
+        CalculateHighResFaces(terrain_simplified_model);
 #ifndef _DEPLOY
-    AddLoadingText("Simplifying terrain. If it gets stuck, start without debugger (ctrl-F5 in MSVC).");
+        AddLoadingText("Simplifying terrain. If it gets stuck, start without debugger (ctrl-F5 in MSVC).");
 #else
-    AddLoadingText("Simplifying terrain. This may take a while, please be patient!");
+        AddLoadingText("Simplifying terrain. This may take a while, please be patient!");
 #endif
-    SimplifyModel("Data/Temp/terrain", terrain_simplified_model, 70000);
-    char abs_path[kPathSize];
-    if (FindFilePath("Data/Temp/terrainlow.obj", abs_path, kPathSize, kWriteDir) == -1) {
-        FatalError("Error", "Could not find: Data/Temp/terrainlow.obj");
+        SimplifyModel("Data/Temp/terrain", terrain_simplified_model, 70000);
+        char abs_path[kPathSize];
+        if (FindFilePath("Data/Temp/terrainlow.obj", abs_path, kPathSize, kWriteDir) == -1) {
+            FatalError("Error", "Could not find: Data/Temp/terrainlow.obj");
+        }
+        LOGI << "Loading terrain hard coded model: " << abs_path << std::endl;
+        terrain_simplified_model.LoadObj(abs_path, 0, "", kAbsPath);
+        RemoveDoubledTriangles(&terrain_simplified_model);
+    } else {
+        LOGI << "Generated ground: " << terrain_simplified_model.faces.size() / 3 << " triangles" << std::endl;
     }
-    LOGI << "Loading terrain hard coded model: " << abs_path << std::endl;
-    terrain_simplified_model.LoadObj(abs_path, 0, "", kAbsPath);
-    RemoveDoubledTriangles(&terrain_simplified_model);
     TextureTerrainModel(terrain_simplified_model, (float)heightmap_.width());
 
-    int index = 1;
-    for (int i = 0, len = terrain_simplified_model.vertices.size() / 3; i < len; i++) {
-        terrain_simplified_model.vertices[index] -= kHeightMapHeight;
-        index += 3;
+    if (!ready) {
+        for (size_t index = 1; index < terrain_simplified_model.vertices.size(); index += 3)
+            terrain_simplified_model.vertices[index] -= kHeightMapHeight;
     }
 
     AddLoadingText("Calculating terrain normals...");
@@ -461,6 +441,10 @@ void Terrain::CalculateSimplifiedTerrain() {
 
     terrain_simplified_model.CalcTexelDensity();
     terrain_simplified_model.CalcAverageTriangleEdge();
+    if (ready) {
+        terrain_simplified_model.vbo_enabled = true;
+        return;
+    }
 
     char uv2_rel_path[kPathSize];
     FormatString(uv2_rel_path, kPathSize, "%s.obj_UV2", heightmap_.path().c_str());

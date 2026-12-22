@@ -454,10 +454,10 @@ void ReceiveMessage(string msg) {
             // Go back to the arena menu
             LoadLevel("back");
         }
-        else {
-            // Proceed to a new battle in this arena
+        else if(!AdvanceGeneratedArena()) {
+            // Authored maps keep the next battle in the same arena.
             curr_difficulty = GetRandomDifficultyNearPlayerSkill();
-            SetUpLevel(curr_difficulty);    
+            SetUpLevel(curr_difficulty);
         }
     } else if(token == "set_all_hostile") {
         token_iter.FindNextToken(msg);

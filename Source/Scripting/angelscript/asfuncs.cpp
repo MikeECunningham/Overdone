@@ -90,6 +90,7 @@
 #include <Main/scenegraph.h>
 #include <Game/level.h>
 #include <Main/engine.h>
+#include <MapGen/generated.h>
 
 #include <GUI/dimgui/settings_screen.h>
 #include <GUI/progression_ui.h>
@@ -5901,6 +5902,15 @@ static std::string ASGetCurrLevelRelPath() {
     }
 }
 
+static bool ASAdvanceGeneratedArena() {
+    const std::string current = ASGetCurrLevelRelPath();
+    if (!Generated::IsLevel(current) || current.find("Data/Levels/_gen/v1_a") != 0 || Online::Instance()->IsClient()) return false;
+    std::string next = "@generate:next:" + current;
+    if (!Generated::Resolve(next)) return false;
+    Engine::Instance()->ScriptableUICallback(next);
+    return true;
+}
+
 static std::string ASGetLevelName(const std::string& path) {
     if (FileExists(path, kAnyPath)) {
         LevelInfoAssetRef levelinfo = Engine::Instance()->GetAssetManager()->LoadSync<LevelInfoAsset>(path);
@@ -6012,6 +6022,8 @@ void AttachEngine(ASContext* context) {
                                     asFUNCTION(ASGetCurrLevel), asCALL_CDECL);
     context->RegisterGlobalFunction("string GetCurrLevelRelPath()",
                                     asFUNCTION(ASGetCurrLevelRelPath), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool AdvanceGeneratedArena()",
+                                    asFUNCTION(ASAdvanceGeneratedArena), asCALL_CDECL);
     context->RegisterGlobalFunction("string GetLevelName(const string& path)",
                                     asFUNCTION(ASGetLevelName), asCALL_CDECL);
     context->RegisterGlobalFunction("string GetCurrLevelName()",

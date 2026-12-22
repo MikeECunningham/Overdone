@@ -298,6 +298,15 @@ void main(void)
     for(int i=0; i<3; ++i){
         color[i] = pow(color[i], 2.2);
     }
+    #if defined(NATURAL)
+    {
+        // Overgrowth Online: a film's curve (Narkowicz's fit of ACES): deep darks, bright clouds and sun roll off
+        // instead of clipping
+        vec3 x = max(vec3(0.0), textureLod(tex0, tex, 0.0).xyz) + vec3(0.0030, 0.0032, 0.0030);  // (the deepest shade still shows what stands in it)
+        x *= 0.88;
+        color.xyz = clamp((x * (2.51 * x + 0.10)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);  // (0.03 in his: the woods' shade went black)
+    }
+    #endif
 
     color.xyz *= tint;
 

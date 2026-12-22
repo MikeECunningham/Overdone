@@ -36,7 +36,7 @@ submodules. The executable and profile folders still use the name
 Install the [Linux build dependencies](COMPILING.md#linux). On Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential cmake git pkg-config python3 mesa-common-dev libsdl2-dev libsdl2-net-dev libgtk2.0-dev libogg-dev libvorbis-dev libopenal-dev libjpeg-dev libpng-dev zlib1g-dev libbz2-dev libfreetype-dev libssl-dev libprotobuf-dev protobuf-compiler
+sudo apt install build-essential cmake git rustc pkg-config python3 mesa-common-dev libsdl2-dev libsdl2-net-dev libgtk2.0-dev libogg-dev libvorbis-dev libopenal-dev libjpeg-dev libpng-dev zlib1g-dev libbz2-dev libfreetype-dev libssl-dev libprotobuf-dev protobuf-compiler
 ```
 
 From the checkout's root, substitute the folder found in Steam's **Properties > Installed Files > Browse**:

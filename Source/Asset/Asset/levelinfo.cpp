@@ -38,7 +38,8 @@ int LevelInfoAsset::Load(const std::string& _path, uint32_t load_flags) {
     if (p.isValid()) {
         std::string level_info_cache_path_string = GenerateParallelPath("Data/Levels", "Data/LevelInfo", "_linfo.xml", p);
 
-        Path level_info_cache_path = FindFilePath(level_info_cache_path_string);
+        // A freshly generated map has no cached metadata on its first load.
+        Path level_info_cache_path = FindFilePath(level_info_cache_path_string, kAnyPath, false);
 
         if (level_info_cache_path.isValid()) {
             FileHashAssetRef level_hash = Engine::Instance()->GetAssetManager()->LoadSync<FileHashAsset>(path);

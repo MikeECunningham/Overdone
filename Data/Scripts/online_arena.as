@@ -582,9 +582,9 @@ void HostUpdate() {
         }
     } else if(phase == kMatchOver && t > 4.0f) {
         if(ProgressionBeginShop(false)) SetPhase(kShoppingNextMatch);
-        else NewMatch();
+        else BeginNextMatch();
     } else if(phase == kShoppingNextMatch) {
-        NewMatch();
+        BeginNextMatch();
     } else if(phase == kLegacyRollingNextRound) {
         StartRound();
     }
@@ -595,6 +595,15 @@ void HostUpdate() {
         level.SendMessage("ohl arena text " + shown_text);
         SendScore();
     }
+}
+
+// A field belongs to the whole match. Keep its markers until the last
+// round and shop have both finished. Never reroll a restored round.
+bool arena_travelling = false;
+void BeginNextMatch() {
+    if(arena_travelling) return;
+    arena_travelling = AdvanceGeneratedArena();
+    if(!arena_travelling) NewMatch();
 }
 
 void NewMatch() {

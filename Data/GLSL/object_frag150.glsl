@@ -72,6 +72,10 @@ const uint INDEX_MASK = ((1u << (COUNT_BITS)) - 1u);
     // shadows, ray traced: envobject.frag sets it from the mask; 1 otherwise)
     float rt_light_ratio = 1.0;
 
+    #if defined(PBR)
+        #include "pbr.glsl"
+    #endif
+
     void CalculateLightContrib(inout vec3 diffuse_color, inout vec3 spec_color, vec3 ws_vertex, vec3 world_vert, vec3 ws_normal, float roughness, uint light_val, float ambient_mult) {
         // number of lights in current cluster
         uint light_count = (light_val >> COUNT_BITS) & COUNT_MASK;
@@ -137,7 +141,9 @@ const uint INDEX_MASK = ((1u << (COUNT_BITS)) - 1u);
             temp_ambient_mult *= rt_light_ratio;
             diffuse_color += falloff * d * l.color * temp_ambient_mult;
 
-            #if !defined(SWAMP2)
+            #if defined(PBR) && !defined(WATER) && !defined(WATERFALL)
+                spec_color += falloff * PbrSpecular(ws_normal, normalize(-ws_vertex), n) * l.color * temp_ambient_mult;
+            #elif !defined(SWAMP2)
                 roughness = max(roughness, 0.05);
                 vec3 H = normalize(normalize(ws_vertex*-1.0) + n);
                 float spec_pow = 2/pow(roughness, 4.0) - 2.0;

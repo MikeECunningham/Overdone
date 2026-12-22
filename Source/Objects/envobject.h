@@ -102,6 +102,23 @@ class EnvObject : public Object {
     float sphere_radius_;
     vec3 sphere_center_;
 
+    // Overgrowth Online 0.52. Leave both tree meshes in the draw list
+    // during the transition. The shader chooses one per pixel.
+    static constexpr float kHideSmall = 230.0f;
+    static constexpr float kLodBand = 0.22f;
+    bool InDrawRange(const vec3 &eye, bool generated) const {
+        const float band = generated ? kLodBand : 0.0f;
+        const float start = ofr->draw_near * (1.0f - band);
+        float end = ofr->draw_far;
+        if (start <= 0.0f && end <= 0.0f) {
+            if (!generated) return true;
+            end = sphere_radius_ * kHideSmall;
+        }
+        end *= 1.0f + band;
+        const float d = distance_squared(sphere_center_, eye);
+        return (start <= 0.0f || d >= start * start) && (end <= 0.0f || d < end * end);
+    }
+
     TextureAssetRef ambient_cube_ref_[6];
 
     bool no_navmesh;

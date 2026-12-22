@@ -1,5 +1,6 @@
 Fast Quadric Mesh Simplification (https://github.com/sp4cerat/Fast-Quadric-Mesh-Simplification),
-Source/Utility/fqms_simplify.hpp
+Source/Utility/fqms_simplify.hpp and Source/MapGen/generator/simplify.rs
+Includes adaptations by Chris Rorden (2016) and a Rust translation for Lichenthrope.
 
 MIT License
 

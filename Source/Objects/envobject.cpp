@@ -69,6 +69,7 @@
 #include <Asset/Asset/averagecolorasset.h>
 
 #include <Main/scenegraph.h>
+#include <MapGen/generated.h>
 #include <Main/engine.h>
 
 #include <Sound/sound.h>
@@ -569,6 +570,10 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
     PROFILER_ENTER(g_profiler_ctx, "Attribs");
     if (!model->vbo_loaded) {
         model->createVBO();
+    }
+    if (Generated::IsLevel(scenegraph_->level_path_.GetOriginalPath())) {
+        const float far_from_size = ofr->draw_near <= 0.0f && ofr->draw_far <= 0.0f ? model->bounding_sphere_radius * kHideSmall : 0.0f;
+        shaders->SetUniformVec4("lod_range", vec4(ofr->draw_near, ofr->draw_far, kLodBand, far_from_size));
     }
 
     int vertex_version_major, vertex_version_minor, fragment_version_major, fragment_version_minor;
@@ -1454,12 +1459,19 @@ void EnvObject::LoadModel() {
     bool physics_recalc = false;
     if (!csg_modified_) {
         int old_model_id = model_id_;
-        if (NeedsWindingFlip(GetScale())) {
-            model_id_ = Models::Instance()->loadFlippedModel(ofr->model_name.c_str(), flags);
-            winding_flip = true;
+        winding_flip = NeedsWindingFlip(GetScale());
+        // A detail layer can load the same file uncentred first. Keep the
+        // generator's prop coordinates independent of that load order.
+        const auto& name = ofr->model_name;
+        // Load() runs before LinkObject() has attached us to the scene.
+        auto* scene = scenegraph_ ? scenegraph_ : Engine::Instance()->GetSceneGraph();
+        const bool separate = scene && Generated::IsLevel(scene->level_path_.GetOriginalPath()) &&
+                              name.compare(0, sizeof("Data/Models/_gen/") - 1, "Data/Models/_gen/") != 0;
+        if (separate) {
+            model_id_ = Models::Instance()->loadModel(name, flags | (winding_flip ? _MDL_FLIP_FACES : 0),
+                                                      name + (winding_flip ? "_centred_flipped" : "_centred"));
         } else {
-            model_id_ = Models::Instance()->loadModel(ofr->model_name.c_str(), flags);
-            winding_flip = false;
+            model_id_ = winding_flip ? Models::Instance()->loadFlippedModel(name, flags) : Models::Instance()->loadModel(name, flags);
         }
         if (old_model_id != -1 && old_model_id != model_id_) {
             physics_recalc = true;

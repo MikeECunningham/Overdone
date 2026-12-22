@@ -468,6 +468,12 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
         std::swap(shader_str[0], shader_str[1]);
     }
 
+    if (ofr->path_.find("Data/Objects/_gen/wood/flower_") == 0) {
+        const char* tag = ofr->path_.find("_yellow.xml") != std::string::npos ? "YELLOW" : ofr->path_.find("_white.xml") != std::string::npos ? "WHITE"
+                                                                                                                                              : "PINK";
+        FormatString(shader_str[1], kShaderStrSize, "%s #FLOWER_%s", shader_str[0], tag);
+        std::swap(shader_str[0], shader_str[1]);
+    }
     if (!Graphics::Instance()->config_.detail_object_decals()) {
         FormatString(shader_str[1], kShaderStrSize, "%s %s", shader_str[0], "#NO_DECALS");
         std::swap(shader_str[0], shader_str[1]);

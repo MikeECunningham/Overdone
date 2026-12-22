@@ -1,6 +1,6 @@
 # Custom games
 
-Choose **Play** from the main menu, then select **Game**. Choose **Map** and **Mode** in either order. Each opens a row of choices. Pick a card to see its variants below. The plug icon marks a built-in layout or ruleset. Host saves follow the built-ins. Scroll each row independently with the mouse wheel or drag its scrollbar. On a controller, move left and right to scroll with the selection. **Random map** draws from the filtered maps at launch.
+Choose **Play** from the main menu, then select **Game**. Choose **Map** and **Mode** in either order. Each opens a row of choices. Pick a card to see its variants below. A rabbit marks a built-in choice. Crossed tools mark layouts supplied by mods. Host saves follow the built-ins. Scroll each row independently with the mouse wheel or drag its scrollbar. On a controller, move left and right to scroll with the selection. **Random map** draws from the filtered maps at launch.
 
 Highlight a card or setting with the mouse or controller to see its description in the help box at the bottom. Edits under **Options** apply immediately. Choose **Save variant** to name your rules and add an optional description (up to 512 bytes in UTF-8). Return to **Mode** to use them on another map. Saving with an existing custom name asks before replacing the variant. Built-in names are reserved, including changes in capitalization. To delete one, first select it, then open **Options**. The roster, map and hosting permissions stay with the session.
 
@@ -37,6 +37,16 @@ Built-in PvP rules share confirmed sightings with teammates and only allow unsee
 Under **Team roles and rosters**, set flag roles or override which Infection teams can convert and be converted. In asymmetric Infection, zombies convert humans. Defection enables recruitment on both sides and protects each team's last member. Flu d'etat removes kill scoring and that protection, so conversion can win outright. Tug of Gore adds assists and team respawns on kills to the protected two-team format.
 
 The team-changing rule governs manual changes. When betrayal booting is enabled, three betrayals by one remote player disconnect their peer, including other players sharing that connection.
+
+## Generated maps
+
+Choose a generator under **Map**. The host draws the map when the game starts, so you can change the roster before committing to a field.
+
+* **Generated arena** gives each Arena match a new clearing. All rounds of a match use the same field. A farmhouse, old tree, ruins, dry pond or fallen tree gives the fight a centre.
+* **Abandoned field** makes a compact map for Survival, PvP, Freeplay or Build. Try **PVP Weapons** to add pickups.
+* **Generated landscape** makes a longer route through a valley, lake basin, rolling woods, mountain, canyon, ridge, joined bowls, fen or coast. Choose a specific form in the variant row or use **Any landscape** for a shuffled rotation. There are no story missions on these maps.
+
+The recipe in the level name contains a seed, layout and content check. Each computer builds the terrain, trees and props locally using the installed game. The host sends a map choice instead of a large level download. If a map fails its content check, make sure everyone has the same build and Overgrowth data. Restoring a save rebuilds its specific map even after the local cache has expired. Keep custom builds in your regular saved levels, outside the generated cache.
 
 ## Building maps
 
@@ -97,4 +107,4 @@ The engine evaluates traits in this order.
 
 In Infection, team conversion overrides apply after faction defaults and before last-survivor traits. The host sets roles with `PvPSetRoles(actor_id, "zombie,alpha")` and can grant a timed override with `PvPPowerup(actor_id, "haste")`. The director refreshes role assignments, so use the mode's existing role layers for new trait choices. Read a built-in rule with `PvPRule("respawn")` for seconds or `PvPTrait(actor_id, "speed")` for a percentage. Recognition and memory durations use milliseconds.
 
-The test bridge scenarios `lobby_rulesets`, `variant_library`, `map_archetypes`, `layout_variants`, `pvp_team_sight`, `pvp_traits`, `pvp_races`, `objectives`, `objective_peers` and `objective_variants` exercise these features.
+The test bridge scenarios `generated_arena`, `generated_arena_network`, `generated_landscape`, `generated_network`, `generated_save`, `lobby_rulesets`, `variant_library`, `map_archetypes`, `layout_variants`, `pvp_team_sight`, `pvp_traits`, `pvp_races`, `objectives`, `objective_peers` and `objective_variants` exercise these features.

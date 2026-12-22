@@ -21,6 +21,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <MapGen/generated.h>
 #include <Online/match_score.h>
 #include <Online/player_sight.h>
 #include <Online/pvp_rules.h>
@@ -2531,6 +2532,8 @@ static const size_t kLevelFileMaxBytes = 64u << 20;  // (as written; the biggest
 static const size_t kLevelChunkBytes = 256u << 10;
 
 void Online::SendLevelFile(NetConnectionID conn, const std::string& level) {
+    // The level name is the entire generated map recipe, including its checksum.
+    if (Generated::IsLevel(level)) return;
     if (!IsHosting() || level.empty()) {
         return;
     }
@@ -2591,6 +2594,7 @@ void Online::SendLevelFile(NetConnectionID conn, const std::string& level) {
 }
 
 void Online::ReceiveLevelChunk(const std::string& name, int part, int parts, const std::string& bytes) {
+    if (Generated::IsLevel(name)) return;
     if (parts <= 0 || parts > (int)(kLevelFileMaxBytes / kLevelChunkBytes) || part < 0 || part >= parts || bytes.size() > kLevelChunkBytes) {
         return;
     }
@@ -2660,7 +2664,7 @@ std::vector<std::string> Online::SavedLevels() {
         getDeepManifest(dir.c_str(), "", files);
     }
     for (const std::string& f : files) {
-        if (f.size() > 4 && f.compare(f.size() - 4, 4, ".xml") == 0 && f.compare(0, 8, "_online/") != 0) {
+        if (f.size() > 4 && f.compare(f.size() - 4, 4, ".xml") == 0 && f.compare(0, 8, "_online/") != 0 && f.compare(0, 5, "_gen/") != 0) {
             levels.push_back("Data/Levels/" + f);
         }
     }

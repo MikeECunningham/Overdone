@@ -195,6 +195,11 @@ int ObjectFile::Load(const std::string& rel_path, uint32_t load_flags) {
         }
     }
 
+    draw_near = draw_far = 0.0f;
+    if (auto* range = hDoc.FirstChildElement("Object").FirstChildElement("DrawRange").Element()) {
+        range->QueryFloatAttribute("near", &draw_near);
+        range->QueryFloatAttribute("far", &draw_far);
+    }
     color_tint = vec3(1.0f);
 
     TiXmlElement* ct = hDoc.FirstChildElement("Object").FirstChildElement("ColorTint").Element();

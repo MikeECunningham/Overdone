@@ -414,6 +414,10 @@ void LobbyPreview(LobbyModeChoice@ mode, vec2 size) {
 }
 
 string LobbyLayoutDescription(LobbyMapChoice@ map) {
+    if(map.path == "@generate:arena") return "Fight in a new fenced clearing with forest, cover and arena starting positions.";
+    if(map.path == "@generate:field" && map.layout == 0) return "A new clearing centred on a farmhouse, old tree, ruin, dry pond or fallen giant.";
+    if(map.path.findFirst("@generate:land") == 0)
+        return "Generate a square kilometre of terrain with trails and clearings at Start. Saves keep the same landscape.";
     if(map.builtin == "Original") return "The original map with its existing objects and pickups.";
     if(map.builtin == "Bare") return "Start a new build from the terrain alone.";
     if(map.builtin == "PVP") return "Play without level exits or loose weapons.";
@@ -508,6 +512,7 @@ void LobbyBrowse(int selected, vec2 area) {
             active = group.variants.find(current_map) >= 0;
             unlocked = mode.maps[group.variants[0]].unlocked;
             hint = title + "  /  " + group.variants.length() + (group.variants.length() == 1 ? " layout" : " layouts");
+            if(group.path.findFirst("@generate:") == 0) hint = LobbyLayoutDescription(mode.maps[group.variants[0]]);
             if(!unlocked) {
                 title = "Locked  /  " + title;
                 hint = "Advance through the campaign to unlock this chapter.";

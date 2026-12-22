@@ -20,6 +20,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <MapGen/generated.h>
 #include <Online/match_score.h>
 #include <Online/player_sight.h>
 #include <Online/waypoint_hud.h>
@@ -5985,7 +5986,9 @@ void Engine::LoadLevel(Path queued_level) {
 
             {
                 PROFILER_ZONE(g_profiler_ctx, "Send 'added_object' messages");
+                const bool generated = Generated::IsLevel(level_path.GetOriginalPathStr());
                 for (auto obj : scenegraph_->objects_) {
+                    if (generated && obj->GetType() == _env_object) continue;
                     static const int kBufSize = 256;
                     char msg[kBufSize];
                     FormatString(msg, kBufSize, "added_object %d", obj->GetID());

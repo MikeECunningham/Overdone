@@ -8,18 +8,18 @@ For a shorter player-oriented walkthrough, see [FRIENDS.md](FRIENDS.md). For pac
 
 ## Linux
 
-Use a C++14 compiler, CMake 3.14 or newer, Git, Make and Python 3. Recent CMake 4 versions are supported. The default renderer needs a current driver with OpenGL 4.6 support; Vulkan 1.3 is optional.
+Use a C++14 compiler, CMake 3.14 or newer, Git, Make, Python 3 and Rust 1.75 or newer. CMake uses `rustc` to build the map generator shared with Lichenthrope. It needs only the Rust standard library. Recent CMake 4 versions are supported. The default renderer needs a current driver with OpenGL 4.6 support; Vulkan 1.3 is optional.
 
 On Debian/Ubuntu:
 
 ```sh
-sudo apt install build-essential cmake git pkg-config python3 mesa-common-dev libsdl2-dev libsdl2-net-dev libgtk2.0-dev libogg-dev libvorbis-dev libopenal-dev libjpeg-dev libpng-dev zlib1g-dev libbz2-dev libfreetype-dev libssl-dev libprotobuf-dev protobuf-compiler
+sudo apt install build-essential cmake git rustc pkg-config python3 mesa-common-dev libsdl2-dev libsdl2-net-dev libgtk2.0-dev libogg-dev libvorbis-dev libopenal-dev libjpeg-dev libpng-dev zlib1g-dev libbz2-dev libfreetype-dev libssl-dev libprotobuf-dev protobuf-compiler
 ```
 
 On Fedora:
 
 ```sh
-sudo dnf install gcc-c++ cmake git make python3 'pkgconfig(gl)' 'pkgconfig(glu)' 'pkgconfig(sdl2)' 'pkgconfig(SDL2_net)' 'pkgconfig(gtk+-2.0)' 'pkgconfig(ogg)' 'pkgconfig(vorbis)' 'pkgconfig(openal)' 'pkgconfig(libjpeg)' 'pkgconfig(libpng)' 'pkgconfig(zlib)' 'pkgconfig(bzip2)' 'pkgconfig(freetype2)' openssl-devel protobuf-devel protobuf-compiler
+sudo dnf install gcc-c++ cmake git make rust python3 'pkgconfig(gl)' 'pkgconfig(glu)' 'pkgconfig(sdl2)' 'pkgconfig(SDL2_net)' 'pkgconfig(gtk+-2.0)' 'pkgconfig(ogg)' 'pkgconfig(vorbis)' 'pkgconfig(openal)' 'pkgconfig(libjpeg)' 'pkgconfig(libpng)' 'pkgconfig(zlib)' 'pkgconfig(bzip2)' 'pkgconfig(freetype2)' openssl-devel protobuf-devel protobuf-compiler
 ```
 
 From the checkout's root, substitute the installation folder found through Steam's **Properties > Installed Files > Browse**:

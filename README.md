@@ -37,9 +37,14 @@ Use the same build and gameplay mods on every computer.
 - **Arena** — Bring your own teams or let the arena draw the matchups and fill empty places with house fighters.
 - **Survival** — Each team faces its own waves of enemies. Waves can overlap, so finish fights quickly. Everyone regroups between sets of waves, called *batteries*.
 
+**[Generated maps](Docs/Markdown/Custom%20Games.md#generated-maps)** give you
+a fresh clearing for each Arena match. In Survival, PvP and Freeplay, try
+a compact field or take the fight into forests, canyons and mountain passes.
+
 **[Insane](Docs/Markdown/Overhaul%20AI.md)** gives Expert fighters individual
 styles. They can bait counters, flank in groups and read your jumps. You can
-also set the difficulty of each bot in the lobby.
+also set the difficulty of each bot in the lobby. Leave the older optional
+Overhaul mod disabled to use the built-in AI.
 
 All three support two optional mods. [Difficulty Scaling](Docs/Markdown/Mode%20Challenge.md)
 adjusts enemy numbers, equipment and skill to suit your party.

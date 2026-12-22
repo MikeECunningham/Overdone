@@ -67,6 +67,7 @@
 #include <Sound/threaded_sound_wrapper.h>
 
 #include <Main/scenegraph.h>
+#include <MapGen/generated.h>
 #include <Math/vec4.h>
 #include <Editors/map_editor.h>
 #include <Game/level.h>
@@ -575,7 +576,9 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
         const NavStorage cache = terrain ? NavStorage::Terrain : NavStorage::Play;
         const bool generate = li.nav_mesh_parameters_.generate && !config["no_auto_nav_mesh"].toBool()
                               && !(terrain && session->LobbyBuild());
-        if ((!terrain && s.LoadNavMesh()) || (generate && s.LoadNavMesh(cache))) {
+        // Generated recipes never ship an authored mesh.
+        const bool authored = !terrain && !Generated::IsLevel(s.level_path_.GetOriginalPath()) && s.LoadNavMesh();
+        if (authored || (generate && s.LoadNavMesh(cache))) {
             AddLoadingText("Nav mesh loaded!");
         } else if (generate) {
             AddLoadingText("Generating new nav mesh...");

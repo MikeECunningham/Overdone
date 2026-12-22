@@ -1238,6 +1238,24 @@ IF(BUILD_OVERGROWTH)
     target_add_grouped_source(Overgrowth Asset/AssetLoader)
     target_add_grouped_source(Overgrowth Editors)
     target_add_grouped_source(Overgrowth Game)
+    target_add_grouped_source(Overgrowth MapGen)
+    # The same std-only generator is used by Lichenthrope. Windows includes
+    # it in the renderer archive so the executable links just one Rust runtime.
+    file(GLOB_RECURSE MAPGEN_RS CONFIGURE_DEPENDS "${SRCDIR}/MapGen/*.rs")
+    if(NOT WIN32)
+        find_program(OVERDONE_RUSTC rustc HINTS "$ENV{HOME}/.cargo/bin")
+        if(NOT OVERDONE_RUSTC)
+            message(FATAL_ERROR "Install Rust 1.75 or newer to build the map generator")
+        endif()
+        set(mapgen_lib "${CMAKE_CURRENT_BINARY_DIR}/liboverdone_mapgen.a")
+        add_custom_command(OUTPUT "${mapgen_lib}"
+            COMMAND "${CMAKE_COMMAND}" -E env --unset=MAKEFLAGS "${OVERDONE_RUSTC}" --edition 2021 --crate-type staticlib --crate-name overdone_mapgen
+                -C opt-level=3 -C codegen-units=1 -C lto=fat "${SRCDIR}/MapGen/ffi.rs" -o "${mapgen_lib}"
+            DEPENDS ${MAPGEN_RS} VERBATIM COMMENT "Building the procedural map generator")
+        add_custom_target(overdone_mapgen DEPENDS "${mapgen_lib}")
+        add_dependencies(Overgrowth overdone_mapgen)
+        target_link_libraries(Overgrowth "${mapgen_lib}" ${CMAKE_DL_LIBS})
+    endif()
     target_add_grouped_source(Overgrowth Graphics)
     # Overgrowth Online (GL 4.6 stage 5): the Vulkan backend. Vulkan is loaded at run
     # time (volk), never linked, so a PC without it still starts on GL

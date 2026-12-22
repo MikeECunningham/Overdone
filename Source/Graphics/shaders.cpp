@@ -1091,14 +1091,8 @@ void Shaders::createProgram(int which_program) {
 
     program.commonShaderUniforms.resize(MAX_COMMON_UNIFORMS);
 
-    for (unsigned i = 0; i < 32; ++i) {
-        if (program.tex_uniform[i] > 1000) {
-            std::ostringstream oss;
-            oss << "Program \"" << program.name << "\" tex uniform " << i << " is set to " << program.tex_uniform[i] << " which is outside"
-                << " the normal range";
-            LOGE << oss.str().c_str() << std::endl;
-        }
-    }
+    // tex_uniform holds driver-assigned locations, not texture unit
+    // numbers. Large instanced scenery shaders regularly exceed 1000.
 
     // Overgrowth Online (stage 5.0): every uniform block gets its binding point here,
     // by name (draws only bind the data: Graphics::BindUniformRing/BindUniformData)

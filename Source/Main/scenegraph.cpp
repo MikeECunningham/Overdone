@@ -37,6 +37,7 @@
 #include <Graphics/geometry.h>
 
 #include <Objects/envobject.h>
+#include <MapGen/generated.h>
 #include <Objects/cameraobject.h>
 #include <Objects/terrainobject.h>
 #include <Objects/decalobject.h>
@@ -314,7 +315,7 @@ void SceneGraph::LinkObject(Object* new_object) {
             visible_static_meshes_.push_back((EnvObject*)new_object);
             ShadowCacheObjectLightBounds env_object_light_bounds = {0};
             visible_static_meshes_shadow_cache_bounds_.push_back(env_object_light_bounds);
-            visible_static_mesh_indices_.push_back(visible_static_mesh_indices_.size());
+            visible_static_mesh_indices_.push_back(static_cast<uint32_t>(visible_static_meshes_.size() - 1));
             visible_objects_need_sort = true;
         }
     }
@@ -435,7 +436,7 @@ void SceneGraph::LineCheckAll(const vec3& start, const vec3& end, std::vector<Co
 
 static std::vector<EnvObject*>* g_static_mesh_draw_sort_entries = NULL;
 
-static bool StaticMeshDrawSortIndices(uint16_t a_index, uint16_t b_index) {
+static bool StaticMeshDrawSortIndices(uint32_t a_index, uint32_t b_index) {
     const EnvObject* a = (*g_static_mesh_draw_sort_entries)[a_index];
     const EnvObject* b = (*g_static_mesh_draw_sort_entries)[b_index];
     if (a->transparent != b->transparent) {
@@ -658,10 +659,11 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     static_meshes_to_draw.reserve(visible_static_meshes_.size());
     PROFILER_ENTER(g_profiler_ctx, "List visible objects / frustum cull");
     if (!nav_mesh_renderer_.IsCollisionMeshVisible()) {
-        for (unsigned short index : visible_static_mesh_indices_) {
+        const bool generated = Generated::IsLevel(level_path_.GetOriginalPath()) && config["custom_level_shaders"].toBool();
+        for (uint32_t index : visible_static_mesh_indices_) {
             EnvObject* eo = visible_static_meshes_[index];
             if (!eo->transparent && eo->enabled_) {
-                if (camera->checkSphereInFrustum(eo->sphere_center_, eo->sphere_radius_)) {
+                if (camera->checkSphereInFrustum(eo->sphere_center_, eo->sphere_radius_) && eo->InDrawRange(camera->GetPos(), generated)) {
                     static_meshes_to_draw.push_back(eo);
                 }
             }
@@ -807,8 +809,8 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
         bool draw_transparent = false;
         if (!nav_mesh_renderer_.IsCollisionMeshVisible()) {
             // Iterating backwards because transparent objects are last in the list
-            for (std::vector<uint16_t>::reverse_iterator it = visible_static_mesh_indices_.rbegin(); it != visible_static_mesh_indices_.rend(); ++it) {
-                uint16_t index = *it;
+            for (auto it = visible_static_mesh_indices_.rbegin(); it != visible_static_mesh_indices_.rend(); ++it) {
+                const uint32_t index = *it;
                 EnvObject* eo = visible_static_meshes_[index];
                 if (eo->enabled_) {
                     // Whatever the last enabled object in the list is will determine if there are any transparent objects
@@ -1195,10 +1197,11 @@ static bool RemoveDerivedObjFromListAndIndex(EntityType type, Object* o, std::ve
             auto distance_from_begin = std::distance(list->begin(), it);
             list->erase(it);
             second_parallel_list->erase(second_parallel_list->begin() + distance_from_begin);
-            auto index_list_it = std::find(index_list->begin(), index_list->end(), (I)distance_from_begin);
-            index_list->erase(index_list_it);
-            for (int i = 0; i < index_list->size(); ++i) {  // Decrement all above the removed index
-                (*index_list)[i] = (*index_list)[i] - ((*index_list)[i] > (I)distance_from_begin ? 1 : 0);
+            // The draw order can still be incomplete while a level loads.
+            const I removed = static_cast<I>(distance_from_begin);
+            index_list->erase(std::remove(index_list->begin(), index_list->end(), removed), index_list->end());
+            for (auto& index : *index_list) {
+                if (index > removed) --index;
             }
             return true;
         }
@@ -1951,7 +1954,8 @@ void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_pla
         static_meshes_to_draw.clear();
         static_meshes_to_draw.reserve(visible_static_meshes_.size());
         PROFILER_ENTER(g_profiler_ctx, "List visible objects / frustum cull");
-        for (unsigned short index : visible_static_mesh_indices_) {
+        const bool generated = Generated::IsLevel(level_path_.GetOriginalPath()) && config["custom_level_shaders"].toBool();
+        for (uint32_t index : visible_static_mesh_indices_) {
             EnvObject* eo = visible_static_meshes_[index];
             if (!eo->transparent && eo->enabled_) {
                 bool culled = false;
@@ -1963,7 +1967,7 @@ void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_pla
                         break;
                     }
                 }
-                if (!culled) {
+                if (!culled && eo->InDrawRange(cam_pos, generated)) {
                     static_meshes_to_draw.push_back(eo);
                 }
             }

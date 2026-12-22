@@ -80,6 +80,9 @@ class LobbyModeChoice {
         for(uint family = 0; family < families.length(); ++family) {
             LobbyMapFamily@ group = families[family];
             LobbyMapChoice@ source = maps[group.variants[0]];
+            // A landscape uses its own variant row for terrain forms.
+            // Generated arenas depend on their fight markers and script.
+            if(source.path == "@generate:land" || source.path == "@generate:arena") continue;
             int before = source.save_name == "" ? 1 : 0;
             for(uint option = 0; option < layouts.length(); ++option) {
                 int layout = layouts[option];
@@ -103,7 +106,11 @@ class LobbyModeChoice {
         for(uint i = 0; i < maps.length(); ++i) {
             // Random selection samples files once, never derived layouts.
             if(maps[i].layout != 0 || !maps[i].unlocked) continue;
-            if(query == "" || ToLowerCase(maps[i].title).findFirst(query) >= 0 ||
+            // Picking "Random map" should keep the usual pool and odds.
+            bool generated = maps[i].path.findFirst("@generate:") == 0;
+            if(query == "" && generated) continue;
+            if(query == "" || (generated && ToLowerCase(maps[i].builtin).findFirst(query) >= 0) ||
+               ToLowerCase(maps[i].title).findFirst(query) >= 0 ||
                (maps[i].parent != "" && ToLowerCase(LobbyLevelTitle(maps[i].parent)).findFirst(query) >= 0)) {
                 filtered.insertLast(int(i));
             }
@@ -115,6 +122,8 @@ class LobbyModeChoice {
 array<LobbyModeChoice@> lobby_modes;
 array<LevelInfo@> solo_mod_menus;
 bool lobby_maps_from_host = false;
+const array<string> kLandscapeForms = {"River valley", "Lake basin", "Rolling woods", "Lone mountain", "Dry canyons",
+                                        "Long ridge", "Joined bowls", "Fen", "Coast"};
 const string kLobbyDefaultThumbnail = "Data/Textures/ui/menus/main/custom_level_thumbnail.jpg";
 const string kLobbySandboxCampaign = "com-wolfire-sandbox-levels";
 const string kLobbyArt = "Data/UI/mainmenu/images/";
@@ -146,6 +155,13 @@ string LobbyTexturePath(const string &in path) {
 }
 
 string LobbyLevelTitle(const string &in path) {
+    if(path.findFirst("Data/Levels/_gen/v1_a") == 0) return "Generated arena";
+    if(path.findFirst("Data/Levels/_gen/v1_f") == 0) return "Abandoned field";
+    if(path.findFirst("Data/Levels/_gen/v1_l") == 0) {
+        for(uint i = 0; i < kLandscapeForms.length(); ++i)
+            if(path.findFirst("Data/Levels/_gen/v1_l" + i + "_") == 0) return kLandscapeForms[i];
+        return "Generated landscape";
+    }
     int slash = path.findLast("/");
     string name = slash >= 0 ? path.substr(slash + 1) : path;
     int dot = name.findLast(".");
@@ -153,7 +169,7 @@ string LobbyLevelTitle(const string &in path) {
 }
 
 string LobbyLevelPath(const string &in path) {
-    if(path == "" || path.findFirst("Data/") == 0 || path.findFirst("/") == 0 || path.findFirst(":") == 1) {
+    if(path == "" || path.findFirst("@generate:") == 0 || path.findFirst("Data/") == 0 || path.findFirst("/") == 0 || path.findFirst(":") == 1) {
         return path;
     }
     return "Data/Levels/" + path;
@@ -208,6 +224,25 @@ void LobbyPreferOpenGround(LobbyModeChoice@ mode) {
     @mode.filtered = null;
 }
 
+// The engine chooses a seed at Start, after the roster is final. A save
+// or replay names the exact result, never the placeholder used by this UI.
+void LobbyGeneratedMaps(LobbyModeChoice@ mode, bool arena = false) {
+    LobbyMapChoice@ field = LobbyMapChoice(arena ? "@generate:arena" : "@generate:field",
+        arena ? "Generated arena" : "Abandoned field", kLobbyArt+"forest_level.png");
+    field.builtin = "New field";
+    int at = mode.maps.isEmpty() ? 0 : 1;
+    mode.maps.insertAt(at++,field);
+    @mode.filtered = null;
+    if(arena) return;
+    for(int i = -1; i < int(kLandscapeForms.length()); ++i) {
+        string path = "@generate:land";
+        LobbyMapChoice@ landscape = LobbyMapChoice(i < 0 ? path : path+i, "Generated landscape", kLobbyArt+"impressivemountains.png");
+        if(i >= 0) landscape.parent = path;
+        landscape.builtin = i < 0 ? "Any landscape" : kLandscapeForms[i];
+        mode.maps.insertAt(at++,landscape);
+    }
+}
+
 void LobbyReadModes() {
     lobby_modes.resize(0);
     solo_mod_menus.resize(0);
@@ -253,6 +288,7 @@ void LobbyReadModes() {
             }
         }
         if(sandbox) LobbyPreferOpenGround(mode);
+        if(arena || sandbox) LobbyGeneratedMaps(mode,arena);
         if(mode.maps.length() > 0) {
             if(single_player && mode.id == "com-wolfire-overgrowth-campaign") lobby_modes.insertAt(0,mode);
             else lobby_modes.insertLast(mode);
@@ -315,6 +351,8 @@ void LobbyReadModes() {
         }
     }
     LobbyPreferOpenGround(freeplay);
+    LobbyGeneratedMaps(freeplay);
+    LobbyGeneratedMaps(build);
     if(!freeplay.maps.isEmpty()) freeplay.thumbnail = freeplay.maps[0].thumbnail;
     if(ModSessionFeature("survival")) {
         LobbyModeChoice@ survival = LobbyModeChoice();
@@ -384,6 +422,7 @@ bool LobbyChooseMode(int index) {
     if(current.findFirst(kRandomMapPrefix) == 0 &&
        mode.MatchingMaps(current.substr(kRandomMapPrefix.length())).length() > 0) path = current;
     int layout = existing >= 0 || (path == current && LobbyLayoutAvailable(LobbyGetLayout())) ? LobbyGetLayout() : (LobbyGame(mode) == "PvP" && LobbyLayoutAvailable(2) ? 2 : 0);
+    if(path.findFirst("@generate:land") == 0 || path == "@generate:arena") layout = 0;
     return LobbySetSelection(mode.id, mode.campaign, path, mode.build, layout);
 }
 

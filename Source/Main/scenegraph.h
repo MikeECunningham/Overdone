@@ -118,7 +118,7 @@ class SceneGraph {
     object_list visible_objects_;  // Objects that have a Draw() function
     std::vector<EnvObject *> visible_static_meshes_;
     std::vector<ShadowCacheObjectLightBounds> visible_static_meshes_shadow_cache_bounds_;
-    std::vector<uint16_t> visible_static_mesh_indices_;  // Will be used to keep both arrays in sorted order. Should never be more than 65536 visible static meshes
+    std::vector<uint32_t> visible_static_mesh_indices_;  // Draw order spans every prop in a generated landscape.
     std::vector<TerrainObject *> terrain_objects_;
     std::vector<ShadowCacheObjectLightBounds> terrain_objects_shadow_cache_bounds_;
     object_list decal_objects_;

@@ -74,6 +74,9 @@ class ObjectFile : public AssetInfo {
 
     ObjectFile(AssetManager* owner, uint32_t asset_id);
 
+    // Optional per-object display interval in metres. Zero far means no limit.
+    float draw_near = 0.0f;
+    float draw_far = 0.0f;
     int sub_error;
     int Load(const std::string& path, uint32_t load_flags);
     const char* GetLoadErrorString();
