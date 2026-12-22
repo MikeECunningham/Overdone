@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current version is **0.42.0-alpha.21**, a testing prerelease. See [VERSION](VERSION)
+The current version is **0.42.0-alpha.22**, a testing prerelease. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -43,6 +43,10 @@ Alpha.21 groups mods by source and finds installed Overgrowth Workshop mods
 across Steam libraries. Use **Mods → Sources** to add folders or rescan after a
 download. Automatic ledge grab starts off for new profiles.
 
+Alpha.22 improves support for older Workshop maps, including levels with
+unusual object IDs, converted textures and custom paths. Missing dependencies
+now produce more useful messages. Save cards can reopen more mod levels.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -66,7 +70,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.42.0-alpha.21`. Create a GitHub **prerelease** from that tag and
+tag, such as `v0.42.0-alpha.22`. Create a GitHub **prerelease** from that tag and
 attach the tested artifacts.
 Do not move a published tag to different code; publish another version instead.
 

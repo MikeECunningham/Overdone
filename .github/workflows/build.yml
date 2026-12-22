@@ -67,3 +67,11 @@ jobs:
         env:
           OVERDONE_D3D_WARP: '1'
         run: cargo test --locked --release --manifest-path Source/Graphics/Direct3D/Cargo.toml --target-dir Build/Direct3D --target x86_64-pc-windows-msvc -- --include-ignored --test-threads=1
+      - name: Keep the tested executable for Windows packaging
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Overdone-Windows-x64-${{ github.sha }}
+          path: Build/Release/OvergrowthOnline.exe
+          if-no-files-found: error
+          retention-days: 7
