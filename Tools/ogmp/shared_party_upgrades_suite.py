@@ -64,23 +64,23 @@ def shared_party_upgrades(ctx):
     bot = next(p["id"] for p in _rows(host) if p["bot"])
     assert _probe(host, f"LobbySetBotDifficulty({bot},1)") == "true"  # Mode
     assert _probe(host, f"LobbySetBotDifficulty({owner},2)") == "false"
-    assert _probe(host, f"LobbySetBotDifficulty({bot},5)") == "false"
+    assert _probe(host, f"LobbySetBotDifficulty({bot},6)") == "false"
     _code(host, "LobbyStart();")
     _ready(host, SANDBOX_MAP)
     hold_waves()
     wait(lambda: ai(bot, 0), "Survival mode preset starts at Casual in an Expert lobby")
     wait(lambda: math.isclose(shop()["view"]["stats"]["shared_reward_chance"], .36), "host and companion each contribute 20%")
     game(f'array<int> team={{{avatar(owner)},{avatar(bot)}}};'
-         'for(int w=1;w<=600;++w) ProgressionSurvivalClear(1,w,team);ProgressionBeginShop(false);')
+         'for(int w=1;w<=1800;++w) ProgressionSurvivalClear(1,w,team);ProgressionBeginShop(false);')
     wait(lambda: shop()["view"].get("shop_open"), "shared shop")
     wait(lambda: any(p.get("page") == "shop" and not p.get("columns") for p in bridge.status()["progression_ui"]),
          "host is on the compact upgrades tab")
     shop(action="sell_floor")
     before_sale = shop()["view"]["held"]
     game('CreateObject("Data/Items/flint_knife.xml",true);')
-    wait(lambda: shop()["view"]["floor_sale_price"] == 25, "one loose dagger")
+    wait(lambda: shop()["view"]["floor_sale_price"] == 40, "one loose dagger")
     bridge.call("virtual_pad", action="button", slot=0, button=2, down=True)
-    wait(lambda: shop()["view"]["held"] == before_sale + 25, "Square sells from the upgrades tab")
+    wait(lambda: shop()["view"]["held"] == before_sale + 40, "Square sells from the upgrades tab")
     game('CreateObject("Data/Items/flint_knife.xml",true);')
     time.sleep(.25)
     assert shop()["view"]["floor_sale_count"] == 1, "a held button repeated the sale"
@@ -107,7 +107,14 @@ def shared_party_upgrades(ctx):
     assert (card("ai")["tier_owned"], card("ai")["tier_total"]) == (1, 2)
     assert card("ai")["label"] == "Expert AI" and shop(action="buy", key="ai")["submitted"]
     wait(lambda: ai(bot, 1), "original bot reaches Expert")
-    assert card("ai")["label"] == "Nightmare AI"
+    for count in range(2):
+        assert card("ai")["label"] == "Insane AI"
+        assert (card("ai")["tier_owned"], card("ai")["tier_total"]) == (count, 2)
+        assert shop(action="buy", key="ai")["submitted"]
+    assert card("ai")["label"] == "Scaling AI"
+    assert shop(action="buy", key="ai")["submitted"]
+    wait(lambda: sorted(int(_probe(host, "aio_bot_rank", avatar(s))) for s in (bot, new_bot)) == [3, 4],
+         "Insane serves the entire team before Scaling opens")
     assert shop(action="buy", key="recruit")["submitted"]
     recruit = next(p["id"] for p in _rows(host) if p["bot"] and p["id"] not in (bot, new_bot))
     wait(lambda: ai(recruit, 0) and card("ai")["label"] == "Hardcore AI", "new recruit reopens lowest training tier")
@@ -141,6 +148,8 @@ def shared_party_upgrades(ctx):
                      next(c for c in bridge.state() if c["id"] == avatar(bot))["weapon_slots"][:4]
                      for item in bridge.call("state")["items"]), "purchased spear issued to the companion")
 
+    # A save restored without remote peers starts locally. Enable hosting like Players does.
+    assert _probe(host, "!LobbyIsLocalOnly() || LobbyOpenToNetwork()", "level") == "true"
     guest.bridge.call("connect", ip="127.0.0.1:29931")
     _ready(guest, SANDBOX_MAP)
     visitor = wait(lambda: next((p["id"] for p in _rows(host) if not p["host"] and not p["bot"] and p["avatar_id"] >= 0), None),

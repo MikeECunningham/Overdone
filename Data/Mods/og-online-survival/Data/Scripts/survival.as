@@ -1073,7 +1073,7 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
                 pair[2].asInt() >= 0 && pair[2].asInt() < int(actors.length()) &&
                 pair[3].asInt() >= -1 && pair[3].asInt() < int(weapons.length())) {
                 r.kind = pair[2].asInt(); r.weapon = pair[3].asInt();
-                if (pair.size() >= 5 && pair[4].isInt()) r.upgrades = max(0, min(0xfffffff, pair[4].asInt()));
+                if (pair.size() >= 5 && pair[4].isInt()) r.upgrades = max(0, pair[4].asInt());
                 if (pair.size() >= 6 && pair[5].isInt() && pair[5].asInt() >= 0 &&
                     pair[5].asInt() <= r.slot)
                     r.squad = pair[5].asInt();

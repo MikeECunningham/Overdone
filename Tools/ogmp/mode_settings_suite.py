@@ -418,7 +418,7 @@ def mode_settings_lobby(ctx):
         wait(lambda: _probe(host, "LobbyScalingDifficulty()") == scaling and
              host.bridge.call("ui_state")["nav_window"].startswith("##lobby_browser/##rules/difficulty/"),
              "difficulty panel keeps focus across mode changes")
-    assert _probe(host, '""+GetConfigValueOptions("difficulty_preset").length()') == "3"
+    assert _probe(host, '""+GetConfigValueOptions("difficulty_preset").length()') == "4"
     ctx.shot(host, "arena_mode_settings_wide")
     ctx.shot(guest, "arena_mode_settings_narrow")
     # The personal settings menu uses compact difficulty cards too. Click

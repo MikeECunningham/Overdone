@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Internal/insane_controls.h>
 #include <cstdint>
 #include <string>
 
@@ -13,7 +14,7 @@ inline bool ScalingMatchSetting(const std::string& key) {
 }
 
 inline bool CampaignMatchSetting(const std::string& key) {
-    return key == "difficulty_preset" || key == "game_difficulty" ||
+    return InsaneControls::Contains(key) || key == "difficulty_preset" || key == "game_difficulty" ||
            key == "global_time_scale_mult" || key == "tutorials" ||
            ScalingMatchSetting(key) || key == "armor_localized" || key == "oo_arena_random";
 }
@@ -23,6 +24,7 @@ inline bool StartsWith(const std::string& value, const char* prefix) {
 }
 
 inline bool NeedsGraphicsReload(const std::string& key) {
+    if (InsaneControls::Contains(key)) return false;
     if (StartsWith(key, "gamepad") || StartsWith(key, "key[") ||
         StartsWith(key, "menu_") || StartsWith(key, "controller_") ||
         StartsWith(key, "test_") || StartsWith(key, "rt_") || StartsWith(key, "oo_")) return false;
@@ -41,7 +43,7 @@ inline bool NeedsGraphicsReload(const std::string& key) {
 }
 
 inline bool SharedClientSetting(const std::string& key) {
-    if (StartsWith(key, "rt_")) return true;
+    if (InsaneControls::Contains(key) || StartsWith(key, "rt_")) return true;
     const char* shared[] = {
         "overall", "screenwidth", "screenheight", "fullscreen", "target_monitor", "vsync",
         "limit_fps_in_game", "max_frame_rate", "renderer", "upscaler", "upscaler_quality",

@@ -1,4 +1,24 @@
-# Tuning Overhaul AI
+# Insane AI
+
+Choose **Insane** in the lobby difficulty menu to give enemies Overhaul tactics under Expert rules. A companion set to **Lobby** follows that choice. Select Insane on an individual bot to give it the same tactics in an easier match. The **bot AI style** setting still decides its assignment.
+
+The host can adjust **Insane AI** under Difficulty. Skill variation at 100% mixes novices, regulars and veterans. At 0% every fighter gets full skill. Jump kicks, air combat, weapon throws and feints each have a separate strength control. The switches cover positioning, flanking, morale, recovery, reactions and reading an opponent. Habit learning starts off. A map author can uncheck **AI - Overhaul** on a particular character to keep its ordinary AI.
+
+## How scaling spends its points
+
+With **AI scaling** on, the director can teach an individual enemy Insane tactics even on a lower preset. The director pays from the same budget as weapons, armor and other upgrades. An enemy can receive each of these purchases once.
+
+| Purchase | Points | Effect |
+| --- | ---: | --- |
+| Judgment | 4 | Closes half the gap to full skill |
+| Pressure | 3 | 50% more feint drive and 30% more jump kick drive |
+| Interception | 3 | 50% more air combat drive and 40% more throwing drive |
+
+These multipliers apply after the character’s own preferences. Setting a drive to zero keeps it off. The fighter still needs a viable attack. Skill gates are 35% for reading openings, 45% for blade judgment, 60% for evaluating exchanges and 70% for checking dodge exits.
+
+## Optional Overhaul 0.41.36 mod
+
+Leave this older mod disabled to use the built-in fighters. It supplies its own character and enemy scripts, which take precedence over the built-in scripts when enabled.
 
 The host can tune NPCs live under **F9 → Overhaul AI**. A level author can also tune each fighter in the character editor. Overhaul responds to all three original difficulty presets. The Difficulty Scaling adapter applies the host’s encounter pressure to four Overhaul controls on hostile fighters.
 

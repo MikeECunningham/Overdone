@@ -81,7 +81,7 @@ bool DecodeSlotDefinitions(const Json::Value& saved, std::map<PlayerID, LobbySlo
         slot.is_bot = kind == "bot";
         if (row.isMember("bot_difficulty")) {
             const auto& choice = row["bot_difficulty"];
-            if (!choice.isInt() || choice.asInt() < int(BotDifficulty::Lobby) || choice.asInt() > int(BotDifficulty::Expert)) return false;
+            if (!choice.isInt() || choice.asInt() < int(BotDifficulty::Lobby) || choice.asInt() > int(BotDifficulty::Insane)) return false;
             slot.bot_difficulty = static_cast<BotDifficulty>(choice.asInt());
         }
         if (row.isMember("bot_ai")) {
@@ -134,14 +134,14 @@ void CaptureNaturalPlayerTeam(SceneGraph* graph, const std::string& level, Objec
         natural_player_team = object->GetScriptParams()->GetStringVal("Teams");
 }
 
-const char* const migration_match_settings[] = {
+const auto migration_match_settings = InsaneControls::WithControls({
     "oo_arena_bots", "oo_arena_random", "oo_public_game", "game_difficulty",
     "global_time_scale_mult", "tutorials", "campaign_mp_scaling", "difficulty_scaling", "campaign_ai_scaling", "campaign_ai_scaling_rate", "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized"
-};
-const char* const campaign_match_settings[] = {
+});
+const auto campaign_match_settings = InsaneControls::WithControls({
     "game_difficulty", "global_time_scale_mult", "tutorials",
     "campaign_mp_scaling", "difficulty_scaling", "campaign_ai_scaling", "campaign_ai_scaling_rate", "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized", "oo_arena_random"
-};
+});
 
 bool MatchSettingAvailable(const std::string& key) {
     return !SettingsChanges::ScalingMatchSetting(key) || ModLoading::Instance().HasSessionFeature("scaling");
@@ -158,13 +158,13 @@ bool NormalizeCampaignMatchSetting(const std::string& key, const std::string& va
         *normalized = value;
     } else if (key == "armor_localized" && value == "2") {
         *normalized = value;
-    } else if (key == "game_difficulty" || key == "global_time_scale_mult") {
+    } else if (key == "game_difficulty" || key == "global_time_scale_mult" || InsaneControls::IsScale(key)) {
         std::istringstream input(value);
         float number;
         if (!(input >> number) || !std::isfinite(number)) return false;
         input >> std::ws;
-        if (!input.eof() || number < (key == "game_difficulty" ? 0.0f : 0.1f) ||
-            number > (key == "game_difficulty" ? 1.0f : 2.0f)) return false;
+        if (!input.eof() || number < (key == "global_time_scale_mult" ? 0.1f : 0.0f) ||
+            number > (key == "game_difficulty" || key == "aio_skill_spread" ? 1.0f : 2.0f)) return false;
         *normalized = StringVariant(number).str();
     } else {
         if (value != "0" && value != "1" && value != "false" && value != "true") return false;
@@ -919,7 +919,7 @@ bool Online::SetLobbyBotDifficulty(PlayerID id, int choice, PlayerID actor) {
     const auto slot = lobby_slots_.find(id);
     if (!LobbyWaiting() || LobbyMigrationBusy() || !IsLobbyHost(actor) ||
         slot == lobby_slots_.end() || !slot->second.is_bot ||
-        choice < int(BotDifficulty::Lobby) || choice > int(BotDifficulty::Expert)) return false;
+        choice < int(BotDifficulty::Lobby) || choice > int(BotDifficulty::Insane)) return false;
     if (IsClient()) {
         Json::Value request;
         request["action"] = "bot_difficulty"; request["actor"] = actor; request["id"] = id; request["choice"] = choice;
@@ -960,10 +960,25 @@ bool Online::LobbyBotUsesPvP(PlayerID id) const {
     return style == BotAIStyle::PvP;
 }
 
+// Preserve the numeric combat range for mods. The rank distinguishes
+// Insane and Expert even though both use the same movement and timing.
+int Online::LobbyBotStartingRank(PlayerID id) const {
+    const auto* slot = GetLobbySlot(id);
+    const auto choice = slot ? slot->bot_difficulty : BotDifficulty::Lobby;
+    if (choice >= BotDifficulty::Casual) return int(choice) - int(BotDifficulty::Casual);
+    if (choice == BotDifficulty::Mode) {
+        if (const auto* mode = ModLoading::Instance().GetSessionFeature(lobby_mode_)) {
+            const auto setting = mode->rules.find("bot_base_difficulty");
+            if (setting != mode->rules.end()) return int(2 * LobbyBotBaseDifficulty(id));
+        }
+    }
+    return config["insane_ai"].toBool() ? 3 : int(2 * LobbyBotBaseDifficulty(id));
+}
+
 float Online::LobbyBotBaseDifficulty(PlayerID id) const {
     const auto* slot = GetLobbySlot(id);
     const auto choice = slot ? slot->bot_difficulty : BotDifficulty::Lobby;
-    if (choice >= BotDifficulty::Casual) return 0.5f * (int(choice) - int(BotDifficulty::Casual));
+    if (choice >= BotDifficulty::Casual) return std::min(1.f, 0.5f * (int(choice) - int(BotDifficulty::Casual)));
     if (choice == BotDifficulty::Mode) {
         if (const auto* mode = ModLoading::Instance().GetSessionFeature(lobby_mode_)) {
             const auto setting = mode->rules.find("bot_base_difficulty");

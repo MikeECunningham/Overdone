@@ -1,7 +1,7 @@
 # Campaign difficulty scaling
 
 The bundled **Difficulty Scaling** mod adds Scaling to the lobby’s **Difficulty mode**. It is enabled by default in **Mods**. Open
-**Difficulty** to choose the original Casual, Hardcore or Expert base and all
+**Difficulty** to choose a Casual, Hardcore, Expert or [Insane](Overhaul%20AI.md) base and all
 optional scaling factors together. These controls also appear under
 **Settings → Game → Difficulty**. Traditional gates every scaling factor Off
 while retaining its preferences for later use.

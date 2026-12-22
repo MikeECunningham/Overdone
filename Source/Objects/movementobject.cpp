@@ -2002,6 +2002,8 @@ void MovementObject::Reset() {
     // Lobby membership and the assigned human are match metadata too. A retry
     // must not give a quiet companion an autonomous brain tick before the
     // native escort assignment refreshes. Combat memory resets normally.
+    const int bot_rank = ASHasVar("aio_bot_rank") ? ASGetIntVar("aio_bot_rank") : -1;
+    const int drills = ASHasVar("aio_drills") ? ASGetIntVar("aio_drills") : 0;
     const float bot_difficulty = ASHasVar("lobby_bot_difficulty") ? ASGetFloatVar("lobby_bot_difficulty") : -1.f;
     const bool keep_lobby_escort = ASHasVar("lobby_escort_bot") && ASGetBoolVar("lobby_escort_bot");
     const int lobby_escort_player = keep_lobby_escort && ASHasVar("lobby_escort_player_id") ?
@@ -2015,6 +2017,8 @@ void MovementObject::Reset() {
     velocity = vec3(0.0f);
     no_grab = 0;
     as_context->ResetGlobals();
+    if (ASHasVar("aio_bot_rank")) ASSetIntVar("aio_bot_rank", bot_rank);
+    if (ASHasVar("aio_drills")) ASSetIntVar("aio_drills", drills);
     if (bot_difficulty >= 0.f) ASSetFloatVar("lobby_bot_difficulty", bot_difficulty);
     if (keep_lobby_escort && ASHasVar("lobby_escort_bot")) {
         ASSetBoolVar("lobby_escort_bot", true);
@@ -5155,6 +5159,8 @@ void MovementObject::ChangeControlScript(const std::string& script_path) {
         if (found_path.isValid()) {
             current_control_script_path = script_path;
             if (as_context.get()) {
+                // Release controller-private handles before transferring shared globals.
+                as_context->CallScriptFunction("void BeforeScriptSwap()", nullptr, nullptr, false);
                 as_context->SaveGlobalVars();
                 as_context->LoadScript(found_path);
                 as_context->LoadGlobalVars();

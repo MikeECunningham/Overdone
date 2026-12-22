@@ -147,11 +147,15 @@ class Situation {
 
     void GetLookTarget(LookTarget& lt){
         for(uint i=0; i<known_chars.size(); ++i){
-            if (ObjectExists(known_chars[i].id)) {
-                vec3 char_pos = ReadCharacterID(known_chars[i].id).position;
-                known_chars[i].interest = 1.0f / max(0.01f, distance(this_mo.position, char_pos));  // (two characters on one spot)
-                known_chars[i].interest = max(0.0f,min(1.0f,known_chars[i].interest));
+            // Overhaul: forget characters that were deleted (their ids get reused)
+            if(!MovementObjectExists(known_chars[i].id)){
+                known_chars.removeAt(i);
+                --i;
+                continue;
             }
+            vec3 char_pos = ReadCharacterID(known_chars[i].id).position;
+            known_chars[i].interest = 1.0f / max(0.01f, distance(this_mo.position, char_pos));  // (two characters on one spot)
+            known_chars[i].interest = max(0.0f,min(1.0f,known_chars[i].interest));
         }
         look_targets.resize(0);
         for(uint i=0; i<known_chars.size(); ++i){

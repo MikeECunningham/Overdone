@@ -2,6 +2,37 @@
 // License: Apache-2.0.
 
 #include "lobby_scaling_controls.as"
+#include "ai/options.as"
+
+void DrawInsaneControls() {
+    if(!ImGui_CollapsingHeader("Insane AI", 0)) return;
+    LobbyHint("These controls also apply to trained allies and enemies taught tactics by the director.");
+    for(uint i = 0; i < kInsaneScales.length(); ++i) {
+        string key = kInsaneScales[i];
+        array<string> values = {"0%", "25%", "50%", "75%", "100%"};
+        if(i != 0) {
+            values.insertLast("125%"); values.insertLast("150%");
+            values.insertLast("175%"); values.insertLast("200%");
+        }
+        int current = min(int(values.length())-1, max(0, int(GetConfigValueFloat(key)*4.0f+0.5f)));
+        ImGui_Text(kInsaneScaleNames[i]);
+        ImGui_PushItemWidth(-1.0f);
+        if(MPCombo("##"+key, current, values)) {
+            SetConfigValueFloat(key, float(current)*0.25f);
+            SaveConfig();
+        }
+        ImGui_PopItemWidth();
+        if(i == 0) LobbyHint("At zero everyone fights at full skill. At 100% beginners fight alongside veterans.");
+    }
+    for(uint i = 0; i < kInsaneToggles.length(); ++i) {
+        string key = kInsaneToggles[i];
+        bool on = GetConfigValueBool(key);
+        if(ImGui_Checkbox(kInsaneToggleNames[i]+"##"+key, on)) {
+            SetConfigValueBool(key, on);
+            SaveConfig();
+        }
+    }
+}
 
 void DrawLobbyBaseDifficulty() {
     ImGui_TextColored(kLobbyTitle, "Starting difficulty");
@@ -21,5 +52,6 @@ void DrawLobbyBaseDifficulty() {
         MPEndCombo();
     }
     ImGui_PopItemWidth();
-    LobbyHint("Casual, Hardcore and Expert retain their original combat behavior, speed and assistance settings.");
+    LobbyHint("Insane adds Overhaul fighters to Expert rules. Scaling can also train individual enemies.");
+    DrawInsaneControls();
 }

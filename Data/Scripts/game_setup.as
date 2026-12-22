@@ -376,7 +376,7 @@ void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) 
             ImGui_AlignTextToFramePadding();
             ImGui_TextColored(kLobbyDim, "Skill");
             ImGui_SameLine(0,4);
-            array<string> presets = {"Lobby", "Mode", "Casual", "Hardcore", "Expert"};
+            array<string> presets = {"Lobby", "Mode", "Casual", "Hardcore", "Expert", "Insane"};
             int choice = player.bot_difficulty;
             ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
             ImGui_PushItemWidth(skill_width);

@@ -369,19 +369,23 @@ static const char* difficulty_presets[] = {
     "Casual",
     "Hardcore",
     "Expert",
+    "Insane",
     NULL};
 
 static const float difficulty_preset_values[] = {
     0.0f, 0.8f,
     0.5f, 1.0f,
+    1.0f, 1.0f,
     1.0f, 1.0f};
 
 static const bool difficulty_tutorials_preset_values[] = {
     true,
     true,
+    false,
     false};
 
 static const bool difficulty_ledge_grab_preset_values[] = {
+    false,
     false,
     false,
     false};
@@ -397,7 +401,8 @@ std::vector<std::string> Config::GetDifficultyPresets() {
 
 std::string Config::GetDifficultyPreset(bool include_ledge_grab) {
     for (int i = 0; difficulty_presets[i] != NULL; ++i) {
-        if ((*this)["game_difficulty"].toNumber<float>() == difficulty_preset_values[i * 2] &&
+        if ((*this)["insane_ai"].toBool() == (i == 3) &&
+            (*this)["game_difficulty"].toNumber<float>() == difficulty_preset_values[i * 2] &&
             (*this)["global_time_scale_mult"].toNumber<float>() == difficulty_preset_values[i * 2 + 1] &&
             (*this)["tutorials"].toBool() == difficulty_tutorials_preset_values[i] &&
             (!include_ledge_grab || (*this)["auto_ledge_grab"].toBool() == difficulty_ledge_grab_preset_values[i])) {
@@ -411,7 +416,8 @@ std::string Config::GetDifficultyPreset(bool include_ledge_grab) {
 std::string Config::GetClosestDifficulty() {
     std::string difficulty = "Custom";
     for (int i = 0; difficulty_presets[i] != NULL; ++i) {
-        if ((*this)["game_difficulty"].toNumber<float>() >= difficulty_preset_values[i * 2] &&
+        if ((i != 3 || (*this)["insane_ai"].toBool()) &&
+            (*this)["game_difficulty"].toNumber<float>() >= difficulty_preset_values[i * 2] &&
             (*this)["global_time_scale_mult"].toNumber<float>() >= difficulty_preset_values[i * 2 + 1]) {
             difficulty = difficulty_presets[i];
         } else {
@@ -422,7 +428,7 @@ std::string Config::GetClosestDifficulty() {
 }
 
 void Config::SetDifficultyPreset(std::string name, bool include_ledge_grab) {
-    // Accept old scripts/saves while exposing only the original base presets.
+    // Legacy Nightmare was an Expert ruleset with scaling.
     if (name == "Nightmare") {
         name = "Expert";
         GetRef("difficulty_scaling") = true;
@@ -430,6 +436,7 @@ void Config::SetDifficultyPreset(std::string name, bool include_ledge_grab) {
     }
     for (int i = 0; difficulty_presets[i] != NULL; i++) {
         if (strmtch(difficulty_presets[i], name.c_str())) {
+            GetRef("insane_ai") = i == 3;
             GetRef("game_difficulty") = difficulty_preset_values[i * 2];
             GetRef("global_time_scale_mult") = difficulty_preset_values[i * 2 + 1];
             GetRef("tutorials") = difficulty_tutorials_preset_values[i];

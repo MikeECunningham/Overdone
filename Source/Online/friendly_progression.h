@@ -20,7 +20,7 @@ struct AssignedWeapon {
 struct Build : StatRanks {
     std::array<int, 9> armor{}; // front, back, head, forearms, shoulders, thighs
     std::array<AssignedWeapon, 4> weapons; // left/right hand, then left/right belt
-    int ai = 0;                // Casual through Nightmare
+    int ai = 0;                // Casual, Hardcore, Expert, Insane, Scaling
     bool recruited = false, trained = false;
     uint32_t owner = UINT32_MAX;
 };

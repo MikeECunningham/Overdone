@@ -33,24 +33,28 @@ array<LevelInfo@> play_menu = {};
 array<array<string> > difficulty_description = {
 {"Experience the story of Overgrowth", " ", "Reduced enemy difficulty, 80% speed, countering attacks is easier"},
 {"Fight like a ninja rabbit", " ", "Normal enemy difficulty, 100% speed"},
-{"Prove your mastery of combat", " ", "Maximum enemy difficulty, 100% speed, countering attacks is harder"}
+{"Prove your mastery of combat", " ", "Maximum enemy difficulty, 100% speed, countering attacks is harder"},
+{"Face fighters with distinct styles", " ", "Expert rules with Insane AI. Tune their skills under Difficulty."}
 };
 
 array<string> difficulty_logos = {
     "Textures/Thumbnails/difficulty/casual.png",
     "Textures/Thumbnails/difficulty/hardcore.png",
-    "Textures/Thumbnails/difficulty/expert.png"
+    "Textures/Thumbnails/difficulty/expert.png",
+    play_icon
 };
 
 array<vec4> difficulty_colors = {
     HexColor("#49EA86"),
     HexColor("#FFD53D"),
-    HexColor("#C00000")
+    HexColor("#C00000"),
+    HexColor("#C05CFF")
 };
 
 array<bool> tutorials_preset_values = {
     true,
     true,
+    false,
     false
 };
 
@@ -273,6 +277,14 @@ void AddButton(IMDivider@ row, LevelInfo@ level, int number, float level_item_wi
 
     IMImage level_preview( level.image );
     level_preview.setSize(vec2(level_item_width - preview_size_offset, level_item_height - preview_size_offset));
+    if(number == 3) {
+        IMImage backdrop(white_background);
+        backdrop.setSize(level_preview.getSize());
+        backdrop.setColor(vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        level_container.addFloatingElement(backdrop, "backdrop", vec2(middle_x, middle_y) - backdrop.getSize() * 0.5f, 2);
+        level_preview.setSize(vec2(170.0f, 170.0f));
+        level_preview.setColor(difficulty_colors[number]);
+    }
     level_container.addFloatingElement(level_preview, "preview", vec2(middle_x - (level_preview.getSizeX() / 2.0f), middle_y - (level_preview.getSizeY() / 2.0f)), 3);
     
     on_click.addString(level.file);
@@ -287,7 +299,7 @@ void AddButton(IMDivider@ row, LevelInfo@ level, int number, float level_item_wi
     if(kAnimateMenu){
         level_preview.addUpdateBehavior(IMFadeIn( fade_in_time, inSineTween ), "");
     }
-    level_preview.addMouseOverBehavior(mouseover_scale, "");
+    level_preview.addMouseOverBehavior(IMMouseOverScale(move_time, 50.0f, inQuartTween), "");
 
     //This is the background for the level name.
     IMImage title_background( button_background_diamond );        

@@ -2,6 +2,10 @@
 
 [Wolfire’s code release](https://github.com/WolfireGames/overgrowth#overgrowth) separates the open-source engine from the game data. Install Overgrowth on each machine. The project uses paths to the player’s own models, animations, textures, sounds and maps. The engine and mod scripts can change how those assets behave locally.
 
+## Insane difficulty
+
+The [combat scripts](../../Data/Scripts/ai) adapt crxhvrd’s [Insane AI in Overgrowth Online 0.52](https://github.com/crxhvrd/overgrowth-online/tree/e0aabb9037d85d9c0a859997cdb6886f81e1313a/Data/Scripts/ai) under Apache 2.0. Our changes include per-seat training, director purchases, multiplayer settings and controller handoffs.
+
 ## Optional AI integrations
 
 - **Overhaul** by crxhvrd. [Overgrowth Online](https://github.com/crxhvrd/overgrowth-online#license) publishes its code under Apache 2.0 unless otherwise noted. Our [optional copy](../../mod/overgrowth-online/NOTICE.txt) includes the scripts, actor references and a new thumbnail. The battle menu filters missing map files and uses installed scenarios when it finds no clean maps. The weather controller requests the installed rain and snow particles.

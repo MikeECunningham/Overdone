@@ -287,7 +287,8 @@ UpgradeTiers UpgradePrizes(const JsonValue& record) {
     UpgradeTiers tiers;
     const auto& owned = LayerAt(record, upgrade_layer)["owned"];
     for (const auto& upgrade : FriendlyProgression::UpgradeCatalog())
-        if (!owned.get(upgrade.id, false).asBool() &&
+        if (!(upgrade.id == "ai:insane" && owned.get("ai:4", false).asBool()) &&
+            !owned.get(upgrade.id, false).asBool() &&
             (upgrade.prerequisite.empty() || owned.get(upgrade.prerequisite, false).asBool()))
             tiers.at(upgrade.rarity).push_back(upgrade);
     return tiers;
@@ -714,6 +715,7 @@ std::set<std::string> UpgradePool(bool& enabled) {
         const auto& owned = LayerAt(record, upgrade_layer)["owned"];
         for (auto upgrade = owned.begin(); upgrade != owned.end(); ++upgrade)
             if (upgrade->asBool()) pool.insert(upgrade.name());
+        if (owned.get("ai:4", false).asBool()) pool.insert("ai:insane");
     }
     return pool;
 }

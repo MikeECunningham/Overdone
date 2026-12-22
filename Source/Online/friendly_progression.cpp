@@ -34,7 +34,9 @@ namespace {
 using ID = uint32_t;
 constexpr ID invalid = UINT32_MAX;
 const char* const regions[] = {"Chest", "Back", "Head", "Left forearm", "Right forearm", "Left shoulder", "Right shoulder", "Left thigh", "Right thigh"};
-const char* const training_names[] = {"Hardcore AI", "Expert AI", "Nightmare AI"};
+const char* const training_names[] = {"Hardcore AI", "Expert AI", "Insane AI", "Scaling AI"};
+constexpr int kScalingRank = 4;
+static_assert(sizeof(training_names) / sizeof(training_names[0]) == kScalingRank, "one card per promotion");
 const int timers[] = {0, 10, 15, 30, 60, 120};
 using CharacterRaces::races;
 constexpr double recruit_price_multiplier[CharacterRaces::Count] = {0.25, 0.5, 1.0, 4.0, 16.0};
@@ -408,7 +410,7 @@ void CommitPooledXP() {
 }
 // Nightmare bots keep a personal training wallet even when their team shares XP.
 Wallet* PersonalXPWallet(const PlayerState& seat) {
-    if (seat.is_bot ? run.players[seat.player_id].build.ai != 3 : Shared()) return nullptr;
+    if (seat.is_bot ? run.players[seat.player_id].build.ai != kScalingRank : Shared()) return nullptr;
     return &run.players[seat.player_id].wallet;
 }
 template <typename Action>
@@ -503,12 +505,18 @@ struct TeamTier {
 std::string TierKey(const std::string& id, int tier) {
     return id + ":" + std::to_string(tier);
 }
+// Existing profiles bought the top tier as ai:4. Preserve it, including
+// its prerequisites, and use a distinct key for the new intermediate tier.
+std::string TrainingKey(int tier) {
+    return tier == 4 ? "ai:insane" : TierKey("ai", std::min(4, tier));
+}
 // The tier belongs to the purchase even when the same shop card advances
 // to another material, race or level of training.
 std::string RewardKey(const Offer& offer) {
     // Preserve profile unlocks and pending free choices from the old ladder.
     if (offer.next_race >= 0) return TierKey("race_upgrade", offer.next_race);
-    if (offer.armor_material || offer.id == "ai") return TierKey(offer.id, offer.rarity);
+    if (offer.id == "ai") return TrainingKey(offer.rarity);
+    if (offer.armor_material) return TierKey(offer.id, offer.rarity);
     return offer.id;
 }
 int WeaponPrice(const WeaponCategories::Category& weapon) {
@@ -907,13 +915,14 @@ std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, 
     for (ID id : choices) {
         if (!Seat(id)->is_bot) continue;
         const int rank = GetBuild(id).ai;
-        bots.Add(id, rank < 3 ? rank + 1 : 0);
+        bots.Add(id, rank < kScalingRank ? rank + 1 : 0);
     }
     if (bots.next) {
         const int training = bots.next - 1;
-        static const char* const prices[] = {"ai_hardcore", "ai_expert", "ai_nightmare"};
+        static const char* const prices[] = {"ai_hardcore", "ai_expert", "ai_insane", "ai_nightmare"};
         offer("ai", training_names[training], "Train " + Seat(bots.recipient)->playername +
-              (training == 2 ? " to earn XP and train its own stats." : "."), Rule(prices[training]), training + 2, bots.recipient,
+              (training == 3 ? " to earn XP and train its own stats." :
+               training == 2 ? " in Overhaul combat tactics." : "."), Rule(prices[training]), training + 2, bots.recipient,
               bots.total - bots.missing, bots.total);
     }
     if ((shared || !target.is_bot) && !choices.empty() && Net()->HasSpaceForLobbySlot()) {
@@ -1094,7 +1103,7 @@ std::vector<Offer> RewardPool(const PlayerState& buyer) {
     if (Shared() || buyer.is_bot) return pool;
     for (ID member : Members(ShopTeam(buyer), true)) {
         const auto& ally = *Seat(member);
-        if (!ally.is_bot || GetBuild(member).ai >= 3) continue;
+        if (!ally.is_bot || GetBuild(member).ai >= kScalingRank) continue;
         const auto offers = Catalog(buyer, ally);
         const auto train = std::find_if(offers.begin(), offers.end(), [](const Offer& offer) { return offer.id == "ai"; });
         if (train != offers.end()) {
@@ -1239,7 +1248,7 @@ void TrainBots() {
         auto& account = entry.second;
         auto& build = account.build;
         const auto* seat = Seat(entry.first);
-        if (!seat || !seat->is_bot || build.ai != 3) continue;
+        if (!seat || !seat->is_bot || build.ai != kScalingRank) continue;
         for (;;) {
             int* lowest = nullptr;
             for (const auto& stat : shop_stats) {
@@ -1286,9 +1295,9 @@ std::vector<UpgradeDefinition> UpgradeCatalog() {
         result.push_back({TierKey("race_upgrade", tier), std::string("Unlock ") + races[tier].name,
                           thumbs + "Character/" + race_art[tier] + ".png", "", std::max(1, tier)});
     result.push_back({"recruit", "Recruit an ally", thumbs + "Character/turner.png", "", 4});
-    for (int tier = 2; tier <= 4; ++tier)
-        result.push_back({TierKey("ai", tier), training_names[tier - 2], thumbs + "Character/rabbitguard.png",
-                          tier == 2 ? "" : TierKey("ai", tier - 1), tier});
+    for (int tier = 2; tier <= kScalingRank + 1; ++tier)
+        result.push_back({TrainingKey(tier), training_names[tier - 2], thumbs + "Character/rabbitguard.png",
+                          tier == 2 ? "" : TrainingKey(tier - 1), std::min(4, tier)});
     return result;
 }
 void CaptureMapUpgrades() {
@@ -1400,8 +1409,7 @@ Build GetBuild(ID id) {
     Build b = found == run.players.end() ? Build{} : found->second.build;
     const auto* player = Seat(id);
     if (player && player->is_bot) {
-        const int starting_rank = int(2 * Net()->LobbyBotBaseDifficulty(id));
-        b.ai = std::max(b.ai, std::max(0, std::min(2, starting_rank)));
+        b.ai = std::max(b.ai, Net()->LobbyBotStartingRank(id));
     } else if (player) {
         const auto team = run.teams.find(ShopTeam(*player));
         if (team != run.teams.end()) {
@@ -1862,7 +1870,7 @@ Json::Value View(ID actor, ID target) {
         Json::Value card;
         if (offer.armor_material) card["armor_material"] = offer.armor_material;
         card["id"] = offer.id; card["label"] = offer.label; card["description"] = offer.description;
-        card["rarity"] = offer.rarity; card["cost"] = offer.cost;
+        card["rarity"] = std::min(4, offer.rarity); card["cost"] = offer.cost;
         if (offer.tier_total) {
             card["tier_owned"] = offer.tier_owned;
             card["tier_total"] = offer.tier_total;
@@ -2147,7 +2155,7 @@ Json::Value Snapshot(bool include_purchase_notice) {
         row["weapon"] = sale.second;
         j["sold_map_weapons"].append(row);
     }
-    j["v"] = 4; j["shop"] = run.shop_generation; j["attempt"] = run.attempt;
+    j["v"] = 5; j["shop"] = run.shop_generation; j["attempt"] = run.attempt;
     j["profile_run"] = run.profile_run_id;
     j["profile_event"] = run.profile_event;
     j["profile_completion"] = run.profile_completion;
@@ -2246,7 +2254,7 @@ Json::Value Snapshot(bool include_purchase_notice) {
     return j;
 }
 bool Restore(const Json::Value& j, bool validate_only) {
-    if (!j.isObject() || !j["v"].isInt() || j["v"].asInt() < 1 || j["v"].asInt() > 4 ||
+    if (!j.isObject() || !j["v"].isInt() || j["v"].asInt() < 1 || j["v"].asInt() > 5 ||
         !j["players"].isArray() || j["players"].size() > 8192 || !j["teams"].isArray() || j["teams"].size() > 8192 ||
         !j["ready"].isArray() || j["ready"].size() > 8192 || !j["shop"].isUInt() || !j["attempt"].isUInt() ||
         !j["open"].isBool() || !j["final"].isBool() || !j["loop"].isBool() || !j["ms_left"].isNumeric()) return false;
@@ -2267,6 +2275,7 @@ bool Restore(const Json::Value& j, bool validate_only) {
                 !next.map_upgrades.insert(id).second) return false;
         }
         next.restrict_upgrades = true;
+        if (next.map_upgrades.count("ai:4")) next.map_upgrades.insert("ai:insane");
         if (next.map_upgrades.erase("bone_damage")) next.map_upgrades.insert("damage");
         if (next.map_upgrades.erase("flesh_damage")) next.map_upgrades.insert("damage");
         if (next.map_upgrades.erase("health")) {
@@ -2380,7 +2389,8 @@ bool Restore(const Json::Value& j, bool validate_only) {
             !ReadInt(r.get("stealth_active",0),0,kMaxRank,b.stealth_active) ||
             !ReadInt(r.get("luck",0),0,kMaxRank,b.luck) ||
             !ReadInt(r.get("dagger_variant",0),0,WeaponCategories::kLegacyCount-1,old_offhand) ||
-            !ReadInt(r["big"],0,WeaponCategories::kLegacyCount-1,old_main) || !ReadInt(r["ai"],0,3,b.ai)) return false;
+            !ReadInt(r["big"],0,WeaponCategories::kLegacyCount-1,old_main) || !ReadInt(r["ai"],0,j["v"].asInt() < 5 ? 3 : kScalingRank,b.ai)) return false;
+        if (j["v"].asInt() < 5 && b.ai == 3) b.ai = kScalingRank;
         for (unsigned i = 0; i < b.armor.size(); ++i) {
             int value;
             if (!ReadInt(r["armor"][i], 0, j["v"].asInt() == 1 ? ArmorProtection::Dog : ArmorProtection::Grey, value)) return false;

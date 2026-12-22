@@ -14,3 +14,5 @@ bool CanRearChoke(MovementObject@ victim) {
 bool ItemExists(int id) {
     return id != -1 && ObjectExists(id) && ReadObjectFromID(id).GetType() == _item_object;
 }
+
+#include "ai/actor.as"

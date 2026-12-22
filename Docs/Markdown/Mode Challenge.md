@@ -1,8 +1,7 @@
 # Difficulty modes and progression
 
 In Campaign, Arena and Survival, enable the bundled **Difficulty Scaling** mod, open **Options → Difficulty** in the lobby and choose **Traditional** or **Scaling**. The same controls are under
-**Settings → Game → Difficulty** during play. Traditional uses the original
-Casual, Hardcore and Expert presets. Scaling keeps the selected preset as its
+**Settings → Game → Difficulty** during play. Traditional offers Casual, Hardcore, Expert and [Insane](Overhaul%20AI.md). Scaling keeps the selected preset as its
 base and enables optional party, physical equipment, AI and progression factors.
 Each scaling category has its own rate buttons, including **AI scaling**.
 
@@ -217,7 +216,7 @@ Each segment of the bar represents one teammate. A new recruit counts immediatel
 Each bot slot has a **Bot difficulty** selector. **Lobby** inherits the base
 enemy difficulty. **Mode** uses the mode's default, which is Casual in
 Survival, and otherwise falls back to Lobby when the mode has no default.
-The host can also choose Casual, Hardcore or Expert directly. Purchased AI
+The host can also choose Casual, Hardcore, Expert or Insane directly. Purchased AI
 training raises the bot from its current tier. Reassigning its slot to a human
 keeps the training for when a bot next occupies that slot.
 **Lobby bot AI style** controls teamwork independently of that training. Its
@@ -268,7 +267,7 @@ Throw speed starts at +2.5% and tapers to +0.75% per rank. Both use the regular 
 | Swords, rapiers and broadswords | 2,300 | Assign to a compatible hand or belt socket |
 | Spears and glaives, including Cinderbreathe variants | 3,000 | Assign to a compatible hand |
 | Recruit | 2,400 for the team's first | Starts at Casual AI. Subsequent recruits cost 2.25× the preceding price |
-| Train a bot | 1,800, 3,400, then 8,600 | Hardcore, Expert, then Nightmare. Nightmare earns XP and buys its lowest stat ranks at each shop |
+| Train a bot | 1,800, 3,400, 5,600, then 8,600 | Hardcore, Expert, Insane, then Scaling. Insane adds Overhaul tactics. Scaling also earns XP and buys its lowest stat ranks at each shop |
 
 Buy Mouse, Rabbit, Cat or Dog in any order. Wolf becomes available once
 the same fighter owns all four other races. Their starting race counts.

@@ -94,7 +94,7 @@ struct PlayerState {
 // A slot owns a persistent unit; transport/input ownership is kept separately
 // in PlayerState only while a human or bot occupies it.
 enum class BotAIStyle { Lobby, Mode, PvE, PvP };
-enum class BotDifficulty { Lobby, Mode, Casual, Hardcore, Expert };
+enum class BotDifficulty { Lobby, Mode, Casual, Hardcore, Expert, Insane };
 
 struct LobbySlot {
     PlayerID id = 0;

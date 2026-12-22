@@ -318,6 +318,7 @@ struct CampaignDifficultyState {
     struct AppliedScale {
         std::array<float, 5> factors;
         uint8_t throw_ranks;
+        uint8_t drills;
     };
     std::map<ObjectID, AppliedScale> applied;
     std::map<ObjectID, int> director_credits;
@@ -787,9 +788,10 @@ void PublishArmor(Online* online, MovementObject* actor, int mask) {
     const float base = actor->ASHasVar("campaign_base_difficulty") ? actor->ASGetFloatVar("campaign_base_difficulty") : -1.f;
     const auto& scales = online->campaign_difficulty_state->applied;
     auto it = scales.find(actor->GetID());
+    const uint8_t drills = it == scales.end() ? 0 : it->second.drills;
     const uint8_t throws = it == scales.end() ? 0 : it->second.throw_ranks;
-    online->ReceiveCampaignScale(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws);
-    online->Send<OnlineMessages::CampaignScale>(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws);
+    online->ReceiveCampaignScale(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws, drills);
+    online->Send<OnlineMessages::CampaignScale>(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws, drills);
 }
 ObjectID AddArmorPiece(Online* online, SceneGraph* graph, MovementObject* actor, const ArmorTemplate& piece, int material = 0) {
     auto* rigged = actor->rigged_object();
@@ -1412,17 +1414,18 @@ CampaignDifficulty::Sample Online::EnemyDifficultyFor(ObjectID id) const {
 static float ThrowRangeScale(uint8_t ranks) { return 1.f + .03f * (ranks & 15); }
 static float ThrowSpeedScale(uint8_t ranks) { return 1.f + .02f * (ranks >> 4); }
 
-void Online::ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions, float base, uint8_t throw_ranks) {
+void Online::ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions, float base, uint8_t throw_ranks, uint8_t drills) {
     if (!std::isfinite(vitality) || !std::isfinite(damage) || !std::isfinite(armor) || !std::isfinite(ai) ||
         vitality < 0.75f || vitality > 6 || damage < 0.9625f || damage > 2 || armor < 0.975f || armor > 2 || ai < 0 || ai > 0.06f ||
         !std::isfinite(base) || (base != -1 && (base < 0 || base > 1)) ||
         armor_regions < -1 || armor_regions > CampaignEquipment::kAllRegions ||
-        (throw_ranks & 15) > DifficultyDirector::limits[DifficultyDirector::ThrowDistance] ||
+        drills > 7 || (throw_ranks & 15) > DifficultyDirector::limits[DifficultyDirector::ThrowDistance] ||
         (throw_ranks >> 4) > DifficultyDirector::limits[DifficultyDirector::ThrowSpeed]) return;
     MovementObject* actor = Actor(Engine::Instance()->GetSceneGraph(), GetObjectID(character));
     if (!actor || !actor->HasFunction("void SetCampaignScaling(float, float, float, float)")) return;
-    if (IsPlayerCharacter(actor->GetID()) && !LobbyBot(this, actor->GetID()) && (vitality != 1 || damage != 1 || armor != 1 || ai != 0 || armor_regions > 0 || base >= 0 || throw_ranks)) return;
+    if (IsPlayerCharacter(actor->GetID()) && !LobbyBot(this, actor->GetID()) && (vitality != 1 || damage != 1 || armor != 1 || ai != 0 || armor_regions > 0 || base >= 0 || throw_ranks || drills)) return;
     ASArglist args;
+    if (actor->ASHasVar("aio_drills")) actor->ASSetIntVar("aio_drills", drills);
     if (actor->ASHasVar("campaign_base_difficulty")) actor->ASSetFloatVar("campaign_base_difficulty", base);
     args.Add(vitality); args.Add(damage); args.Add(armor); args.Add(ai);
     actor->as_context->CallScriptFunction("void SetCampaignScaling(float, float, float, float)", &args);
@@ -1691,6 +1694,7 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         const auto unit = hostile && (IsSurvivalMode() || IsCompetitive()) ? EnemyDifficultyFor(actor->GetID()) : sample;
         const bool scale_fighter = hostile && (IsCompetitive() || !LobbyBot(this, actor->GetID()));
         const int plan = scale_fighter ? Loadout(this, actor, unit) : 0;
+        const uint8_t drills = unit.ai ? DifficultyDirector::Drills(plan) : 0;
         const uint8_t throws = DifficultyDirector::Rank(plan, DifficultyDirector::ThrowDistance) |
                                (DifficultyDirector::Rank(plan, DifficultyDirector::ThrowSpeed) << 4);
         const auto factors = scale_fighter ? DifficultyDirector::Factors(plan,
@@ -1699,21 +1703,22 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         const std::array<float, 5> values = {{factors.vitality, factors.damage, factors.armor, factors.ai, base}};
         auto old = state.applied.find(actor->GetID());
         const char* names[] = {"campaign_vitality_mult", "campaign_damage_mult", "campaign_armor_mult", "campaign_ai_bonus"};
-        bool installed = !actor->ASHasVar("campaign_base_difficulty") || actor->ASGetFloatVar("campaign_base_difficulty") == base;
+        bool installed = (!actor->ASHasVar("campaign_base_difficulty") || actor->ASGetFloatVar("campaign_base_difficulty") == base) &&
+                         (!actor->ASHasVar("aio_drills") || actor->ASGetIntVar("aio_drills") == drills);
         installed = installed && (!actor->ASHasVar("scaling_throw_distance") || actor->ASGetFloatVar("scaling_throw_distance") == ThrowRangeScale(throws)) &&
                     (!actor->ASHasVar("scaling_throw_speed") || actor->ASGetFloatVar("scaling_throw_speed") == ThrowSpeedScale(throws));
         for (int i = 0; i < 4; ++i)
             installed = installed && actor->ASHasVar(names[i]) && std::fabs(actor->ASGetFloatVar(names[i]) - values[i]) < 0.00001f;
         // Character ResetGlobals can run after the level's reset message. A
         // cached send does not prove the host's new script has installed it.
-        if (old != state.applied.end() && old->second.factors == values && old->second.throw_ranks == throws && installed) return;
+        if (old != state.applied.end() && old->second.factors == values && old->second.throw_ranks == throws && old->second.drills == drills && installed) return;
         if (!hostile && old == state.applied.end()) return;
-        ReceiveCampaignScale(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, -1, base, throws);
+        ReceiveCampaignScale(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, -1, base, throws, drills);
         // Persistent scale messages coalesce by actor. Keep the current mask
         // with newer stats so a late join never loses its armor protection.
         const int armor_regions = actor->ASHasVar("campaign_armor_regions") ? actor->ASGetIntVar("campaign_armor_regions") : 0;
-        Send<OnlineMessages::CampaignScale>(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, armor_regions, base, throws);
-        state.applied[actor->GetID()] = {values, throws};
+        Send<OnlineMessages::CampaignScale>(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, armor_regions, base, throws, drills);
+        state.applied[actor->GetID()] = {values, throws, drills};
     };
     int active_hostiles = 0;
     for (Object* object : graph->movement_objects_) {
@@ -2480,7 +2485,11 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
         auto* actor = Actor(graph, member.object_id);
         if (!actor || !actor->as_context || !actor->rigged_object()) continue;
         const auto build = progression ? FriendlyProgression::GetBuild(member.player_id) : FriendlyProgression::Build{};
-        const int ai = member.is_bot && build.trained ? build.ai : -1;
+        const int ai = member.is_bot && progression && build.trained ? build.ai : -1;
+        if (actor->ASHasVar("aio_bot_rank")) {
+            const int rank = member.is_bot ? std::max(LobbyBotStartingRank(member.player_id), ai) : -1;
+            if (actor->ASGetIntVar("aio_bot_rank") != rank) actor->ASSetIntVar("aio_bot_rank", rank);
+        }
         if (actor->ASHasVar("lobby_bot_difficulty")) {
             const float difficulty = member.is_bot ? std::max(LobbyBotBaseDifficulty(member.player_id), std::min(1.f, ai * .5f)) : -1.f;
             if (actor->ASGetFloatVar("lobby_bot_difficulty") != difficulty) actor->ASSetFloatVar("lobby_bot_difficulty", difficulty);

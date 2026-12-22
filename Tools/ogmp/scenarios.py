@@ -2102,3 +2102,19 @@ def _variant_library(ctx):
 
 
 SCENARIOS["variant_library"] = _variant_library
+
+
+def _insane_ai(ctx):
+    from .insane_suite import insane_ai
+    return insane_ai(ctx)
+
+
+SCENARIOS["insane_ai"] = _insane_ai
+
+
+def _insane_network(ctx):
+    from .insane_suite import insane_network
+    return insane_network(ctx)
+
+
+SCENARIOS["insane_network"] = _insane_network

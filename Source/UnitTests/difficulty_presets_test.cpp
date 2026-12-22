@@ -1,3 +1,5 @@
+#include <Online/difficulty_director.h>
+#include <Internal/insane_controls.h>
 #include <Internal/config.h>
 #include <tut/tut.hpp>
 
@@ -8,10 +10,17 @@ difficulty_presets_group difficulty_presets_tests("DifficultyPresets");
 typedef difficulty_presets_group::object difficulty_test;
 
 template<> template<> void difficulty_test::test<1>() {
-    set_test_name("three original presets remain separate from optional scaling");
+    set_test_name("four presets remain separate from optional scaling");
     Config settings;
     const auto names = settings.GetDifficultyPresets();
-    ensure_equals(names.size(), size_t(3));
+    ensure_equals(names.size(), size_t(4));
+    ensure_equals(names[3], std::string("Insane"));
+    settings.SetDifficultyPreset("Insane");
+    ensure(settings["insane_ai"].toBool());
+    ensure_equals(settings.GetDifficultyPreset(), std::string("Insane"));
+    ensure_equals(settings.GetClosestDifficulty(), std::string("Insane"));
+    settings.GetRef("global_time_scale_mult") = 0.9f;
+    ensure_equals(settings.GetClosestDifficulty(), std::string("Casual"));
     ensure_equals(names[2], std::string("Expert"));
     settings.SetDifficultyPreset("Nightmare");
     ensure_equals(settings["game_difficulty"].toNumber<float>(), 1.0f);
@@ -64,5 +73,30 @@ template<> template<> void difficulty_test::test<3>() {
     settings.GetRef("campaign_mp_scaling") = true;
     settings.SetDifficultyPreset("Expert");
     ensure("choosing Expert retains stat scaling", settings["campaign_mp_scaling"].toBool());
+}
+
+template<> template<> void difficulty_test::test<4>() {
+    set_test_name("AI drills are independent capped purchases, saved alongside ordinary upgrades");
+    using namespace DifficultyDirector;
+    CampaignDifficulty::Sample sample;
+    sample.stats = sample.weapons = sample.armor = true;
+    const int classic = Options(sample);
+    sample.ai = true;
+    const int all = Options(sample);
+    const int training = all & ~classic;
+    ensure_equals(training, (1 << Training) | (1 << Judgment) | (1 << Pressure) | (1 << Interception));
+    ensure_equals(Buy(10, training & ~(1 << Training), 5), 0x70000000);
+    ensure_equals(Cost(0x70000000), 10);
+    const int legacy = 0x06339628;
+    ensure_equals(Cost(legacy | 0x70000000), Cost(legacy) + 10);
+    for (int seed = 0; seed < 512; ++seed) {
+        int budget = seed % 61;
+        int plan = Buy(budget, all, seed);
+        ensure(plan >= 0 && Cost(plan) <= budget);
+        ensure_equals(Drills(Buy(budget, classic, seed)), uint8_t(0));
+        for (int i = 0; i < OptionCount; ++i) ensure(Rank(plan, Option(i)) <= limits[i]);
+    }
+    ensure(InsaneControls::Contains("insane_ai") && InsaneControls::IsScale("aio_feints"));
+    ensure(!InsaneControls::Contains("aio_debug_log") && !InsaneControls::Contains("aio_test_aware"));
 }
 }

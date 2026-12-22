@@ -41,6 +41,7 @@ JumpInfo jump_info;
 LedgeInfo ledge_info;
 
 bool omniscient = false;
+
 bool left_handed = true;
 bool dialogue_control = false;
 // Native co-op cutscenes hold extra humans without changing their health,
@@ -934,6 +935,7 @@ void ClearShadowObjects() {
 }
 
 void Dispose() {
+    if(aio_bind_active && aio_watch !is null) aio_watch.CancelAttacks();
     if(on_fire_loop_handle != -1) {
         StopSound(on_fire_loop_handle);
         on_fire_loop_handle = -1;
@@ -2187,7 +2189,7 @@ void UpdateVision() {
                 }
             }
 
-            if(hit == check_point && situation.KnowsAbout(id)) {
+            if(hit == check_point && (situation.KnowsAbout(id) || (aio_sees_items && !item.IsHeld()))) {
                 situation.Notice(id);
             }
         }
@@ -2631,6 +2633,13 @@ void Update(int num_frames) {
         Ragdoll(_RGDL_FALL);
     }
 
+    if(this_mo.controlled != was_controlled) {
+        ++aio_fighter_epoch;
+        if(aio_bind_active && aio_watch !is null) aio_watch.ResetAttackMemory();
+        aio_bind_active = false;
+        aio_ground_prepared = false;
+    }
+
     if(this_mo.controlled != was_controlled || was_editor_mode != EditorModeActive()) {
         was_controlled = this_mo.controlled;
         was_editor_mode = EditorModeActive();
@@ -2639,6 +2648,7 @@ void Update(int num_frames) {
             invincible = GetConfigValueBool("player_invincible");
         }
     }
+
 
     if(this_mo.controlled) {
         if(knocked_out == _awake) {
@@ -4918,6 +4928,7 @@ Spring block_flinch_spring(0.9f, 0.9f);
 
 void UpdateActiveBlockAndDodge(const Timestep &in ts) {
     block_stunned = max(0.0f, block_stunned - ts.step());
+    if(aio_bind_active && aio_watch !is null) aio_watch.CheckStun();
 
     if(tethered == _TETHERED_FREE) {
         UpdateActiveBlockMechanics(ts);
@@ -5017,12 +5028,15 @@ void UpdateActiveDodgeMechanics(const Timestep &in ts) {
         can_dodge = false;
     }
 
-    if(WantsToDodge(ts) && can_dodge && active_dodge_recharge_time <= time - 0.2f) {
+    bool wants_dodge = WantsToDodge(ts);
+
+    if(wants_dodge && can_dodge && active_dodge_recharge_time <= time - 0.2f) {
         active_dodge_time = time;
         dodge_dir = GetDodgeDirection();
     }
 
-    if(WantsToDodge(ts)) {
+    // (asked twice, an enemy's delay to the dodge ran out twice as fast: once for the Insane AI)
+    if(aio_bind_active ? wants_dodge : WantsToDodge(ts)) {
         active_dodge_recharge_time = time;
     }
 }
@@ -5324,6 +5338,7 @@ void LayerRemoved(int id) {
     // Print("Removed layer: " + id + "\n");
     if(id == knife_layer_id) {
         // Print("That was the active knife slash layer\n");
+        if(aio_bind_active && aio_watch !is null) aio_watch.InterruptAttack(true);
         knife_layer_id = -1;
     }
 
@@ -5953,6 +5968,7 @@ int ResolveAttackImpact(const vec3 &in dir, const vec3 &in pos, int attacker_id,
     bool was_unaware = (IsUnaware() == 1);
 
     if(!situation.KnowsAbout(attacker_id) && species == _wolf) {
+        if(aio_bind_active && aio_watch !is null) aio_watch.CloseStun(-1);
         block_stunned = 1.0;
     }
 
@@ -6413,6 +6429,11 @@ int ResolveAttackImpact(const vec3 &in dir, const vec3 &in pos, int attacker_id,
         }
     }
 
+    aio_passive_contact = can_passive_block;
+    if(can_passive_block) {
+        ++aio_passive_serial;
+        aio_passive_attacker = attacker_id;
+    }
     return _hit;
 }
 
@@ -7647,6 +7668,7 @@ void HandleAnimationCombatEvent(const string &in event, const vec3 &in world_pos
         MovementObject@ target_mo = ReadCharacterID(target_id);
         vec3 target_pos = target_mo.position;
         bool missed = true;
+        bool dodged_impact = false;
         float ledge_hit_extend = 0.0;
 
         if(this_mo.position.y > target_pos.y && target_mo.QueryIntFunction("int IsOnLedge()") == 1) {
@@ -7673,12 +7695,16 @@ void HandleAnimationCombatEvent(const string &in event, const vec3 &in world_pos
             int return_val = ReadCharacterID(target_id).WasHit(
                 event, attack_getter.GetPath(), dir, world_pos, this_mo.getID(), p_attack_damage_mult, p_attack_knockback_mult);
 
+            // Observe the original return before the stock dodge -> miss conversion.
+            if(aio_bind_active && aio_watch !is null) aio_watch.AttackContact(target_mo, return_val, event);
+
             if(return_val == _going_to_block && attack_getter.GetAsLayer() != 1 && knife_layer_id == -1) {
                 HandleAIEvent(_attack_failed);
                 SwitchToBlockedAnim();
             }
 
             if(return_val == _going_to_dodge) {
+                dodged_impact = true;
                 HandleAIEvent(_attack_failed);
                 block_stunned = 0.5f;
 
@@ -7723,6 +7749,14 @@ void HandleAnimationCombatEvent(const string &in event, const vec3 &in world_pos
                 }
             } */
         }
+
+        // Observable even on an opponent without a watcher. A cancelled swing,
+        // a dodge and a missed block event aren't missed strike impacts.
+        if(missed && event == "attackimpact" && !dodged_impact && !feinting && on_ground && attacking_with_throw == 0) {
+            ++aio_miss_serial;
+            aio_miss_target = target_id;
+        }
+        if(aio_bind_active && aio_watch !is null && missed && event == "attackimpact") aio_watch.FinishAttack("miss");
 
         if(missed && (event == "attackblocked" || event == "attackimpact")) {
             level.SendMessage("character_attack_missed " + this_mo.getID() + " " + target_id);
@@ -8147,9 +8181,15 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
         }
 
         ++num_strikes;
+        if(aio_bind_active) {
+            SetTargetID(attack_id);
+            if(attacking_with_throw == 2) executing = false;
+            attacking_with_throw = 0;
+            aio_attack_mirror = IsAttackMirrored();
+        }
         HandleAIEvent(_attacking);
         breath_speed += 2.0f;
-        LoadAppropriateAttack(false, attack_getter);
+        LoadAppropriateAttack(aio_bind_active && aio_attack_mirror, attack_getter);
 
         if(attacking_with_throw == 2) {
             executing = false;
@@ -8185,6 +8225,8 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
 
             backslash = !backslash;
             last_knife_time = time;
+            aio_anim_kind = kHabitStationary;
+            ++aio_anim_serial;
 
             if(!this_mo.controlled) {
                 this_mo.PlaySoundGroupVoice("attack", 0.0f);
@@ -8192,6 +8234,7 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
             }
 
             attack_animation_set = true;
+            if(aio_bind_active && aio_watch !is null) aio_watch.BeginAttack("knife");
         } else {
             if(this_mo.controlled) {
                 AchievementEvent("player_attacked");
@@ -8200,6 +8243,7 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
             breath_speed += 2.0f;
             SetState(_attack_state);
             attack_animation_set = false;
+            aio_ground_prepared = aio_bind_active;
         }
 
         attacking_with_throw = 0;
@@ -8210,7 +8254,7 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
 }
 
 void UpdateAirAttackControls() {
-    if(this_mo.controlled) {  // (Overgrowth Online: any player's air attack, whatever species it is)
+    if(this_mo.controlled || aio_npc_air_attacks) {  // (any player's air attack, whatever species it is)
         int air_attack_id = -1;
 
         if(WantsToAttack()) {
@@ -9747,52 +9791,6 @@ void CheckPossibleAttacks() {
     CheckPossibleAttack("moving_close");
 }
 
-void MovingAttack(string &out attack_path_str, bool orig_mirrored, float attack_distance) {
-    int primary_weapon_id = weapon_slots[primary_weapon_slot];
-
-    if(primary_weapon_id != -1 && (ReadItemID(primary_weapon_id).GetLabel() == "sword" || ReadItemID(primary_weapon_id).GetLabel() == "rapier") && orig_mirrored == left_handed) {
-        attack_path_str = "Data/Attacks/smallswordslashright.xml";
-    } else if(attack_distance < (_close_attack_range + range_extender * 0.5f) * this_mo.rigged_object().GetCharScale()) {
-        attack_path_str = character_getter.GetAttackPath("moving_close");
-        AchievementEvent("attack_moving_close");
-    } else {
-        attack_path_str = character_getter.GetAttackPath("moving");
-        AchievementEvent("attack_moving_far");
-    }
-}
-
-void GetAttackPath(string &in attack_str, string &out attack_path_str, bool orig_mirrored, float attack_distance, bool ragdoll_enemy, bool ducking_enemy) {
-    int primary_weapon_id = weapon_slots[primary_weapon_slot];
-
-    if(attack_str == "moving" && ragdoll_enemy && weapon_slots[primary_weapon_slot] == -1) {
-        attack_path_str = character_getter.GetAttackPath("moving_low");
-    } else if(primary_weapon_id != -1 && attack_str == "stationary" && ReadItemID(primary_weapon_id).GetLabel() == "sword") {
-        MovingAttack(attack_path_str, orig_mirrored, attack_distance);
-    } else if(attack_str == "stationary" ||
-            (attack_str == "moving" && (ducking_enemy || ragdoll_enemy) && weapon_slots[primary_weapon_slot] == -1)) {
-        if(attack_distance < GetCloseAttackRange()) {
-            attack_path_str = character_getter.GetAttackPath("stationary_close");
-            AchievementEvent("attack_stationary_close");
-        } else {
-            attack_path_str = character_getter.GetAttackPath("stationary");
-            AchievementEvent("attack_stationary_far");
-        }
-    } else if(attack_str == "moving") {
-        MovingAttack(attack_path_str, orig_mirrored, attack_distance);
-    } else if(attack_str == "low") {
-        attack_path_str = character_getter.GetAttackPath("low");
-
-        if(primary_weapon_id != -1 && (ReadItemID(primary_weapon_id).GetLabel() == "sword" || ReadItemID(primary_weapon_id).GetLabel() == "rapier") && orig_mirrored == left_handed) {
-            attack_path_str = "Data/Attacks/smallswordslashright.xml";
-        }
-
-        AchievementEvent("attack_low");
-    } else if(attack_str == "air") {
-        attack_path_str = character_getter.GetAttackPath("air");
-        AchievementEvent("attack_air");
-    }
-}
-
 bool LoadAppropriateAttack(bool mirrored, AttackScriptGetter& temp_attack_getter) {
     bool orig_mirrored = mirrored;
 
@@ -9831,7 +9829,10 @@ bool LoadAppropriateAttack(bool mirrored, AttackScriptGetter& temp_attack_getter
     } else {
         // Choose what class of strike to use
         ChooseAttack(front, curr_attack);
-        GetAttackPath(curr_attack, attack_path, orig_mirrored, attack_distance, ragdoll_enemy, ducking_enemy);
+        string resolved = AIOResolveAttack(curr_attack, attack_path, orig_mirrored, attack_distance, ragdoll_enemy, ducking_enemy, true);
+        aio_bound_kind = resolved == "air" ? kHabitKick : (resolved == "low" ? kHabitLow :
+            (resolved == "moving" ? kHabitMoving : kHabitStationary));
+        if(aio_bind_active) curr_attack = resolved;
     }
 
     // Load selected attack
@@ -9952,6 +9953,7 @@ void UpdateAttacking(const Timestep &in ts) {
             if(WantsToFeint() && can_feint) {
                 SwitchToBlockedAnim();
                 feinting = true;
+                if(aio_bind_active && aio_watch !is null) aio_watch.FinishAttack("feint");
             }
         } else {
             if(target_id != -1) {
@@ -9995,8 +9997,13 @@ void UpdateAttacking(const Timestep &in ts) {
     }
 
     if(!attack_animation_set) {
-        bool mirrored = IsAttackMirrored();
-        mirrored = LoadAppropriateAttack(mirrored, attack_getter);
+        // A bound ground attack already loaded its final path (including mirror).
+        // Air and grabs have no ground selection.
+        bool mirrored = aio_attack_mirror;
+        if(!aio_bind_active || !aio_ground_prepared) {
+            mirrored = LoadAppropriateAttack(IsAttackMirrored(), attack_getter);
+        }
+        aio_ground_prepared = false;
 
         if(attack_getter.GetAsLayer() == 1) {
             SetState(_movement_state);
@@ -10038,6 +10045,8 @@ void UpdateAttacking(const Timestep &in ts) {
 
         string anim_path;
 
+        if(aio_bind_active && aio_watch !is null) aio_watch.BeginAttack(attack_getter.IsThrow() == 0 ? curr_attack : "throw");
+
         if(attack_getter.IsThrow() == 0) {
             anim_path = attack_getter.GetUnblockedAnimPath();
             attack_predictability = this_mo.CheckAttackHistory(attack_getter.GetPath());
@@ -10060,6 +10069,7 @@ void UpdateAttacking(const Timestep &in ts) {
                 // Print("Grabbing no target\n");
             }
 
+            if(aio_bind_active && aio_watch !is null) aio_watch.FinishAttack(hit == _hit ? "throw" : "miss");
             if(hit == _miss) {
                 EndAttack();
                 return;
@@ -10074,6 +10084,8 @@ void UpdateAttacking(const Timestep &in ts) {
         }
 
         this_mo.SetAnimation(anim_path, 20.0f, flags);
+        aio_anim_kind = attack_getter.IsThrow() != 0 ? int(kHabitGrab) : aio_bound_kind;
+        ++aio_anim_serial;
         this_mo.rigged_object().anim_client().SetSpeedMult(p_attack_speed_mult);
 
         string material_event = attack_getter.GetMaterialEvent();
@@ -10229,6 +10241,10 @@ void SetState(int _state) {
         }
     }
 
+    if(state == _attack_state && _state != _attack_state) {
+        aio_ground_prepared = false;
+        if(aio_bind_active && aio_watch !is null) aio_watch.InterruptAttack(false);
+    }
     state = _state;
 
     if(state == _movement_state) {
@@ -10882,6 +10898,19 @@ void StartSheathing(int slot) {
 }
 
 int GetThrowTarget() {
+    // Overhaul: an NPC brain names its target; the camera-based pick below is for the player
+    if(!this_mo.controlled && aio_throw_target_id != -1) {
+        if(MovementObjectExists(aio_throw_target_id)) {
+            MovementObject@ aio_target = ReadCharacterID(aio_throw_target_id);
+
+            if(aio_target.GetIntVar("state") != _ragdoll_state && distance_squared(this_mo.position, aio_target.position) > 4.0f) {
+                return aio_throw_target_id;
+            }
+        }
+
+        return -1;
+    }
+
     float max_throw_range = 10.0f * ThrowRangeFactor();
 
     if(weapon_slots[primary_weapon_slot] != -1 && ReadItemID(weapon_slots[primary_weapon_slot]).GetLabel() == "spear") {
@@ -11855,6 +11884,8 @@ void CheckSpecies() {
 }
 
 void SwitchCharacter(string path) {
+    ++aio_fighter_epoch;
+    if(aio_bind_active && aio_watch !is null) aio_watch.ResetAttackMemory();
     DropWeapon();
     this_mo.DetachAllItems();
     this_mo.char_path = path;
@@ -11875,6 +11906,8 @@ void SwitchCharacter(string path) {
 }
 
 bool Init(string character_path) {
+    // Local incarnation marker for observers. Never replicated or used for RNG.
+    aio_fighter_epoch = int(GetPerformanceCounter());
     Dispose();
     StartFootStance();
     this_mo.char_path = character_path;
@@ -11896,10 +11929,16 @@ bool Init(string character_path) {
 }
 
 void ScriptSwap() {
+    ++aio_fighter_epoch;
+    aio_ground_prepared = false;
+    if(aio_bind_active && aio_watch !is null) aio_watch.ResetAttackMemory();
+    aio_bind_active = false;
+    aio_sees_items = false;
     last_col_pos = this_mo.position;
 }
 
 void Reset() {
+    ++aio_fighter_epoch;
     this_mo.visible = true;
     this_mo.StopVoice();
     Dispose();
@@ -16117,6 +16156,25 @@ void SetParameters() {
 
     params.AddFloatSlider("Weapon Catch Skill", 1.0, "min:0,max:1,step:0.1,text_mult:100");
     g_weapon_catch_skill = min(1.0f, max(0.0f, params.GetFloat("Weapon Catch Skill")));
+
+    // --- Overhaul parameters
+    params.AddIntCheckbox("AI - Overhaul", true);
+    p_aio_enabled = params.GetInt("AI - Overhaul") != 0;
+    params.AddFloatSlider("AI - Jump Kicks", 0.5, "min:0,max:1,step:0.1,text_mult:100");
+    p_aio_jump_kicks = min(1.0f, max(0.0f, params.GetFloat("AI - Jump Kicks")));
+    params.AddFloatSlider("AI - Weapon Throwing", 0.5, "min:0,max:1,step:0.1,text_mult:100");
+    p_aio_throwing = min(1.0f, max(0.0f, params.GetFloat("AI - Weapon Throwing")));
+    params.AddFloatSlider("AI - Feints", 0.3, "min:0,max:1,step:0.1,text_mult:100");
+    p_aio_feints = min(1.0f, max(0.0f, params.GetFloat("AI - Feints")));
+    params.AddFloatSlider("AI - Air Combat", 0.5, "min:0,max:1,step:0.1,text_mult:100");
+    p_aio_air_combat = min(1.0f, max(0.0f, params.GetFloat("AI - Air Combat")));
+    params.AddIntCheckbox("AI - Group Tactics", true);
+    p_aio_group_tactics = params.GetInt("AI - Group Tactics") != 0;
+    params.AddIntCheckbox("AI - Team Tactics", true);
+    p_aio_team_tactics = params.GetInt("AI - Team Tactics") != 0;
+    params.AddString("AI - Style", "auto");  // auto, balanced, kicker, boxer, trickster, brawler, skirmisher
+    p_aio_style = params.GetString("AI - Style");
+    // --- End Overhaul parameters
 
     ApplyBoneInflation();
     CampaignRememberAuthoredParameters();

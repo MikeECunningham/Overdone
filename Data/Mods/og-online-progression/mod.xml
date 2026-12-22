@@ -47,6 +47,8 @@
         <Rule key="weapon_broadsword" value="2300"/>
         <Rule key="ai_hardcore" value="1800"/>
         <Rule key="ai_expert" value="3400"/>
+        <Rule key="ai_insane" value="5600"/>
+        <!-- Existing price key for the self-training Scaling tier. -->
         <Rule key="ai_nightmare" value="8600"/>
         <Rule key="recruit_base" value="2400"/>
         <Rule key="recruit_growth" value="2.25"/>

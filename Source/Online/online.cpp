@@ -499,6 +499,7 @@ ObjectID Online::CreateLobbyBot(PlayerID id) {
         bot->SetName(player->second.playername);
         bot->ChangeControlScript(graph->level->GetNPCScript(bot));
         if (bot->ASHasVar("lobby_pvp_ai")) bot->ASSetBoolVar("lobby_pvp_ai", LobbyBotUsesPvP(id));
+        if (bot->ASHasVar("aio_bot_rank")) bot->ASSetIntVar("aio_bot_rank", LobbyBotStartingRank(id));
         if (bot->ASHasVar("lobby_bot_difficulty")) bot->ASSetFloatVar("lobby_bot_difficulty", LobbyBotBaseDifficulty(id));
         // The ordinary host NPC stream owns its AI, combat, ragdolls and sound.
         Send<OnlineMessages::CreateEntity>(path, position, bot->GetID());

@@ -286,7 +286,7 @@ void SwitchSettingsScreen(string screen_name){
     }
 
     RestoreCategoryButtons();
-    SetActiveCategory(screen_name == "Difficulty" ? "Game" : screen_name);
+    SetActiveCategory((screen_name == "Difficulty" || screen_name == "Insane AI") ? "Game" : screen_name);
 
     if(screen_name == "Profiles") AddProfilesScreen();
     else if(screen_name == "Mod settings") AddModSettingsScreen();
@@ -307,6 +307,9 @@ void SwitchSettingsScreen(string screen_name){
     }
     else if(screen_name == "Difficulty"){
         AddDifficultyScreen();
+    }
+    else if(screen_name == "Insane AI"){
+        AddInsaneScreen();
     }
     else if(screen_name == "Controls"){
         AddInputScreen();
@@ -699,6 +702,25 @@ void AddDifficultyRate(const string &in key, const string &in title, bool ai = f
     settings_content.append(row); settings_content.appendSpacer(5.0f);
 }
 
+#include "ai/options.as"
+
+void AddInsaneScreen() {
+    current_screen = "Insane AI";
+    if(!CanEditCampaignSettings()) {
+        settings_content.append(IMText("The host controls match difficulty.", button_font_small));
+        return;
+    }
+    AddNote("Zero variation gives everyone full skill.", settings_content);
+    for(uint i = 0; i < kInsaneScales.length(); ++i) {
+        float cap = i == 0 ? 1.0f : 2.0f;
+        AddSlider(kInsaneScaleNames[i], settings_content, kInsaneScales[i], cap, cap * 100.0f);
+    }
+    for(uint i = 0; i < kInsaneToggles.length(); ++i) {
+        AddCheckBox(kInsaneToggleNames[i], settings_content, kInsaneToggles[i]);
+    }
+    AddBasicButton("Back to Difficulty", "open_difficulty_settings", 600, settings_content);
+}
+
 void AddDifficultyScreen() {
     current_screen = "Difficulty";
     if(!CanEditCampaignSettings()) {
@@ -708,6 +730,7 @@ void AddDifficultyScreen() {
     if(ModSessionFeature("scaling")) AddDropDown("Difficulty mode", settings_content, DropdownConfiguration(DifficultyModeConfiguration()));
     array<string> presets = GetConfigValueOptions("difficulty_preset");
     AddDropDown("Starting preset", settings_content, DropdownConfiguration(presets, presets, "difficulty_preset"));
+    AddBasicButton("Insane AI", "open_insane_settings", 500, settings_content);
     AddSlider("Game Speed", settings_content, "global_time_scale_mult", 1.0f, 100.0f, 0.5f, 50.0f);
     AddSlider("Game Difficulty", settings_content, "game_difficulty", 1.0f);
     AddCheckBox("Tutorials", settings_content, "tutorials");
@@ -923,6 +946,7 @@ void ProcessSettingsMessage(IMMessage@ message){
             else LobbySetModeSetting(key,rate);
             SwitchSettingsScreen("Difficulty");
         }
+        else if(message.name == "open_insane_settings") { SwitchSettingsScreen("Insane AI"); }
         else if(message.name == "open_difficulty_settings") { SwitchSettingsScreen("Difficulty"); }
         else if(message.name == "close_difficulty_settings") { SwitchSettingsScreen("Game"); }
         else if( message.name == "option_changed" ){
@@ -933,7 +957,7 @@ void ProcessSettingsMessage(IMMessage@ message){
             }
             // Only these pages have sections whose presence depends on other
             // options. RefreshAllOptions already updates the remaining widgets.
-            if(current_screen == "Screen" || current_screen == "Ray Tracing" || current_screen == "Game" || current_screen == "Difficulty" || current_screen == "Profiles" || current_screen == "Mod settings") SwitchSettingsScreen(current_screen);
+            if(current_screen == "Screen" || current_screen == "Ray Tracing" || current_screen == "Game" || current_screen == "Difficulty" || current_screen == "Insane AI" || current_screen == "Profiles" || current_screen == "Mod settings") SwitchSettingsScreen(current_screen);
         }
         else if( message.name == "close_all_open_menus" ){
             CloseAllOptionMenus();
@@ -1001,6 +1025,8 @@ void ProcessSettingsMessage(IMMessage@ message){
                 DiscardUnsavedChanges();
             } else if(OptionMenuOpen()){
                 CloseAllOptionMenus();
+            }else if(current_screen == "Insane AI") {
+                SwitchSettingsScreen("Difficulty");
             }else if(current_screen == "Difficulty") {
                 SwitchSettingsScreen("Game");
             }else{
@@ -1111,7 +1137,7 @@ void UpdateSettings(bool auto_exit_rebind = false){
         bool editing = false;
         for(uint i = 0; i < gui_elements.size(); ++i) editing = editing || gui_elements[i].unsaved_values;
         if(!editing) {
-            if(current_screen == "Screen" || current_screen == "Ray Tracing" || current_screen == "Game" || current_screen == "Difficulty") SwitchSettingsScreen(current_screen);
+            if(current_screen == "Screen" || current_screen == "Ray Tracing" || current_screen == "Game" || current_screen == "Difficulty" || current_screen == "Insane AI") SwitchSettingsScreen(current_screen);
             else RefreshAllOptions();
             settings_revision = GetSettingsRevision();
         }

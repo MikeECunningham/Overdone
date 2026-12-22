@@ -7051,9 +7051,10 @@ uint32_t AS_GetSettingsRevision() {
     // client's old choices back to the host or rebuilding any render targets.
     static std::string previous_match_settings;
     std::string current;
-    for (const char* key : {"game_difficulty", "global_time_scale_mult", "tutorials", "auto_ledge_grab",
+    static const auto observed = InsaneControls::WithControls({"game_difficulty", "global_time_scale_mult", "tutorials", "auto_ledge_grab",
                             "campaign_mp_scaling", "campaign_mp_nightmare", "difficulty_scaling", "campaign_ai_scaling", "campaign_ai_scaling_rate",
-                            "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized"}) {
+                            "campaign_armor_scaling", "campaign_weapon_scaling", "armor_localized"});
+    for (const char* key : observed) {
         current += config[key].str(); current += '\n';
     }
     if (current != previous_match_settings) {
