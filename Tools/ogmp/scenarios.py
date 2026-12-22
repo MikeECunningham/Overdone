@@ -2170,6 +2170,6 @@ def _party_test(name):
     return run
 
 
-SUITES["party"] = ["party_ready", "party_late", "party_rematch", "automatic_revival", "weapon_floor"]
+SUITES["party"] = ["party_cards", "party_ready", "party_late", "party_rematch", "automatic_revival", "weapon_floor"]
 for _party_case in SUITES["party"]:
     SCENARIOS[_party_case] = _party_test(_party_case)

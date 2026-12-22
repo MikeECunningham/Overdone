@@ -348,13 +348,15 @@ void LobbyTopCards(vec2 position, vec2 size, float scale) {
                   mine ? "Withdraw your party's vote and stop the countdown." :
                          "Ready everyone on this computer. The game starts five seconds after the last party is ready.");
     } else {
-        if(LobbyCard("start",continuing ? "Continue Game" : "Start Game","","",card,false,
-                     editing && (launcher ? LobbyCanLaunchMod() : LobbyCanStart()),focus && lobby_focus_card == card_start)) {
+        bool start = LobbyCard("start",continuing ? "Continue Game" : "Start Game","","",card,false,
+                               editing && (launcher ? LobbyCanLaunchMod() : LobbyCanStart()),focus && lobby_focus_card == card_start);
+        // Starting a mod consumes the selection. Finish drawing its hint first.
+        LobbyHint(launcher ? "Open " + selected_launcher.name + "." : single_player ? "Start the selected game on this computer." :
+                  continuing ? "Resume the selected save with this roster." : "Start the selected mode and map with this roster.");
+        if(start) {
             if(!StartSelectedLobbyMap()) notice = single_player ? "Could not open the selected level." :
                                                                  "Could not start. Check the selection and connected players.";
         }
-        LobbyHint(launcher ? "Open " + selected_launcher.name + "." : single_player ? "Start the selected game on this computer." :
-                  continuing ? "Resume the selected save with this roster." : "Start the selected mode and map with this roster.");
     }
     LobbyEndForm();
 }

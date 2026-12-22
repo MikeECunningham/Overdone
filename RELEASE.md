@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current version is **0.42.0-alpha.24**, a testing prerelease. See [VERSION](VERSION)
+The current version is **0.42.0-alpha.25**, a testing prerelease. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -57,6 +57,9 @@ Alpha.24 adds a party ready check, spectators, a match recap and configurable
 revival. The scaling director can buy individual ranks in five combat skills.
 Players need matching builds with protocol **21**.
 
+Alpha.25 fixes a script error when pressing **Start Game** to open a mod's
+menu. It uses protocol **21**.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -80,7 +83,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.42.0-alpha.24`. Create a GitHub **prerelease** from that tag and
+tag, such as `v0.42.0-alpha.25`. Create a GitHub **prerelease** from that tag and
 attach the tested artifacts.
 Do not move a published tag to different code; publish another version instead.
 

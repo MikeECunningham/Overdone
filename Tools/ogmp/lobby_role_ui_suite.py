@@ -93,7 +93,7 @@ def lobby_role_ui(ctx):
                         ('ui_nav_id', 'ui_nav_window_id', 'ui_nav_window', 'menu_owner', 'current_menu_player')})
                     if focused(label, row, current):
                         return
-                    if device == 'pad' and row is not None and not current['ui_nav_window'].startswith('Players'):
+                    if device == 'pad' and row is not None and not current['ui_nav_window'].startswith(('Players', 'Player options')):
                         focus_window('Players')
                         break
                     point = current['ui_nav_window_id'], current['ui_nav_id']
@@ -146,6 +146,9 @@ def lobby_role_ui(ctx):
                     break
                 key('Right')
             assert state()['ui_nav_window'].startswith('Players')
+            seek('...', second['id'], directions=('right', 'down', 'right', 'up'))
+            activate('keyboard')
+            wait(lambda: state()['ui_nav_window'].startswith('Player options'), 'open player settings')
             if transfer in ('host_only', 'host_and_leader'):
                 seek('Make host', second['id'])
                 activate('keyboard')
@@ -168,31 +171,26 @@ def lobby_role_ui(ctx):
             assert list(map(int, claimed[:3])) == [second['id'], actual, actual], claimed
             record['new_owner'] = {'state': state(), 'ownership': claimed}
 
-            focus_window('Players')
-            if transfer != 'host_only':
-                # The connected human's profile, team and screen are aligned.
-                # A right press skips the disabled Team for a non-host leader.
-                seek('##profile', second['id'], device='pad', directions=('up','left','down'))
-                seek('##screen', second['id'], device='pad', directions=('right',))
+            # Changing local leader can rebuild the menu. Reopen the same
+            # player's settings if that closed the modal.
+            if not state()['ui_nav_window'].startswith('Player options'):
+                seek('...', second['id'], device='pad', directions=('right', 'down', 'right', 'up'))
                 activate('pad')
-                pad(11)  # Screen2 -> Screen1, through the rendered dropdown.
+                wait(lambda: state()['ui_nav_window'].startswith('Player options'), 'reopen settings as new owner')
+            if transfer != 'host_only':
+                seek('##screen', second['id'], device='pad', directions=('up', 'down'))
+                activate('pad')
+                pad(11)
                 activate('pad')
                 wait(lambda: next(p for p in rows() if p['id'] == second['id'])['screen'] == 1,
                      'new local leader changes screen through dropdown')
                 record['leader_screen_swap'] = rows()
+            seek('Done', second['id'], device='pad', directions=('down', 'up'))
+            activate('pad')
+            wait(lambda: not state()['ui_nav_window'].startswith('Player options'), 'close player settings')
+
             if transfer != 'leader_only':
-                # Host-controls-teams is on. Changing the other human's team
-                # therefore proves P2 gained host authority, independently of
-                # whether P2 is also the local leader.
-                if transfer == 'host_and_leader':
-                    move('left', 'pad')
-                    move('left', 'pad')
-                seek('Make host', first['id'], device='pad', directions=('up', 'down'))
-                if transfer == 'host_and_leader':
-                    seek('##profile', first['id'], device='pad', directions=('up',))
-                    seek('##team', first['id'], device='pad', directions=('right',))
-                else:
-                    seek('##team', first['id'], device='pad', directions=('up', 'right', 'down', 'left'), steps=3)
+                seek('##team', first['id'], device='pad', directions=('left', 'up', 'left', 'down'), steps=3)
                 activate('pad')
                 pad(12)
                 activate('pad')

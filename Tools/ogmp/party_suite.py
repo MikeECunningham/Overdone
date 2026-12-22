@@ -200,3 +200,56 @@ def automatic_revival(ctx):
     host.bridge.wait(lambda: _probe(host, "knocked_out==_awake", bot) == "true",
                      75, what="automatic revival")
     assert not script_errors(host), script_errors(host)
+
+
+def party_cards(ctx):
+    """Scroll a short row and start a scripted menu through the rendered cards."""
+    import time
+    from .gui_navigation_suite import GUI
+
+    ui = GUI(ctx, 'party_cards')
+    host = ui.inst
+    _main_play(host)
+
+    def window(prefix):
+        return next((w for w in ui.ui()['windows'] if w['name'].startswith(prefix)), None)
+
+    def click(prefix, x):
+        ui.wait(lambda: window(prefix), prefix)
+        left, top, right, bottom = window(prefix)['rect']
+        x = left + (right - left) * x
+        y = (top + bottom) / 2
+        ui.pointer((x, y, x, y))
+        ui.click((x, y, x, y))
+
+    ui.code(f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
+    ui.wait(lambda: ui.probe('LobbySelectedMode() >= 0') == 'true', 'selected Survival')
+    click('##lobby_cards', .3)
+    modes = '##lobby_browser/##archetypes_'
+    ui.wait(lambda: window(modes), 'single mode row')
+    time.sleep(.35)
+    row = window(modes)
+    assert row['max_scroll_x'] == 0, row
+    left, top, right, bottom = row['rect']
+    for delta in (-2, -4, 3, 2):
+        host.bridge.call('pointer', x=int(left + (right-left) * .1), y=int((top+bottom) * .5), wheel=delta)
+        time.sleep(.2)
+        assert window(modes)['rect'] == row['rect']
+
+    # Use an installed menu as a mod callback. No Workshop item is needed.
+    ui.code('solo_mod_menus.resize(0);'
+            'solo_mod_menus.insertLast(LevelInfo("main_menu_profiles.as","Test mod","",true,false));'
+            'LobbyOpen(lp_games);')
+    click('##lobby_browser/##mod_menus_', .15)
+    ui.wait(lambda: ui.probe('lobby_page == lp_root && selected_launcher !is null') == 'true',
+            'queue the menu until Start')
+    assert ui.status()['online']['lobby_waiting']
+    ui.code('LobbyChooseMode(LobbyDefaultMode("Campaign"));')
+    assert ui.probe('selected_launcher is null && LobbySelectedMode() >= 0') == 'true'
+    ui.code('LobbyOpen(lp_games);')
+    click('##lobby_browser/##mod_menus_', .15)
+    assert ui.probe('selected_launcher !is null') == 'true'
+    click('##lobby_cards', .9)
+    ui.wait(lambda: not ui.status()['online']['lobby_waiting'], 'Start runs the selected callback')
+    ui.wait(lambda: ui.probe('current_screen') == 'Profiles', 'destination menu')
+    assert not script_errors(host), script_errors(host)
