@@ -2715,16 +2715,13 @@ void ApplyPostEffects(std::string post_shader, Engine::DrawingViewport drawing_v
             graphics->DrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
         };
 
-        float curr_time = game_timer.game_time + game_timer.GetInterpWeight() / 120.0f;
-        if (graphics->config_.motion_blur_amount_ > 0.01f) {
+        const float frame_delta = Engine::RenderDelta();
+        if (graphics->config_.motion_blur_amount_ > 0.01f && frame_delta > 0.0f) {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Motion blur");
             {
                 mat4 temp = camera->GetViewMatrix();
-                if (curr_time != prev_view_time) {
-                    temp.SetTranslationPart(temp.GetTranslationPart() + camera->GetViewMatrix().GetRotatedvec3(ActiveCameras::Get()->GetCenterVel() * (curr_time - prev_view_time)));
-                    float rotation_blur_amount = 0.125f;
-                    temp = mix(temp, ActiveCameras::Get()->prev_view_mat, rotation_blur_amount);
-                }
+                temp.SetTranslationPart(temp.GetTranslationPart() + camera->GetViewMatrix().GetRotatedvec3(ActiveCameras::Get()->GetCenterVel() * frame_delta));
+                temp = mix(temp, ActiveCameras::Get()->prev_view_mat, 0.125f);
                 int shader_id = shaders->returnProgram(post_shader + " #CALC_MOTION_BLUR");
                 shaders->setProgram(shader_id);
                 shaders->SetUniformInt("screen_width", graphics->render_dims[0]);
@@ -2732,11 +2729,7 @@ void ApplyPostEffects(std::string post_shader, Engine::DrawingViewport drawing_v
                 shaders->SetUniformMat4("proj_mat", camera->GetProjMatrix());
                 shaders->SetUniformMat4("prev_view_mat", temp);  // ActiveCameras::Get()->prev_view_mat);
                 shaders->SetUniformMat4("view_mat", camera->GetViewMatrix());
-                if (curr_time != prev_view_time) {
-                    shaders->SetUniformFloat("time_offset", curr_time - prev_view_time);
-                } else {
-                    shaders->SetUniformFloat("time_offset", game_timer.timestep);
-                }
+                shaders->SetUniformFloat("time_offset", frame_delta);
 
                 textures->bindTexture(final_texture);
                 textures->bindTexture(graphics->screen_vel_tex, 2);
@@ -2805,7 +2798,6 @@ void ApplyPostEffects(std::string post_shader, Engine::DrawingViewport drawing_v
                 shaders->setProgram(shader_id);
                 shaders->SetUniformInt("screen_width", graphics->render_dims[0]);
                 shaders->SetUniformInt("screen_height", graphics->render_dims[1]);
-                shaders->SetUniformFloat("time_offset", curr_time - prev_view_time);
                 shaders->SetUniformFloat("motion_blur_mult", graphics->config_.motion_blur_amount_);
 
                 textures->bindTexture(final_texture);
@@ -3207,6 +3199,17 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
     PopGPUProfileRange();
 }
 
+// Never depend on the previous contents of a swap image. A single view
+// can also be clipped or skipped during a camera or scene change.
+static void BeginWindowFrame(Graphics* graphics) {
+    graphics->BindWindow();
+    graphics->setScissorTest(false);
+    graphics->setColorMask(true, true, true, true);
+    graphics->setViewport(0, 0, graphics->window_dims[0], graphics->window_dims[1]);
+    graphics->SetClearColor(vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    graphics->Clear(true);
+}
+
 void Engine::LoadScreenLoop(bool loading_in_progress) {
     {
         PROFILER_ZONE_IDLE(g_profiler_ctx, "Load screen 60hz wait");
@@ -3247,10 +3250,7 @@ void Engine::DrawLoadScreen(bool loading_in_progress) {
     Graphics* graphics = Graphics::Instance();
     Textures* textures = Textures::Instance();
     CHECK_GL_ERROR();
-    graphics->setViewport(0, 0, graphics->window_dims[0], graphics->window_dims[1]);
-
-    graphics->SetClearColor(vec4(0.0f));
-    graphics->Clear(true);
+    BeginWindowFrame(graphics);
 
     vec3 base_color = vec3(min(1.0f, (SDL_TS_GetTicks() - started_loading_time) / 1000.0f));
 
@@ -4594,9 +4594,7 @@ void Engine::Draw() {
         // No level loaded, so draw menu instead
         graphics->VulkanMenuWarmUp();  // Overgrowth Online (GL 4.6 stage 5.8)
         DrawShaderNotice(graphics);
-        graphics->setViewport(0, 0, graphics->window_dims[0], graphics->window_dims[1]);
-        graphics->SetClearColor(vec4(0.0f));
-        graphics->Clear(true);
+        BeginWindowFrame(graphics);
         if (scriptable_menu_) {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw scriptable menu", draw_frame);
             scriptable_menu_->Draw();
@@ -4835,13 +4833,7 @@ void Engine::Draw() {
             scenegraph_->light_probe_collection.UpdateTextureBuffer(*scenegraph_->bullet_world_);
         }
 
-        // Clear background if we have more than one screen, since the screens might not
-        // completely cover everything
-        if (num_screens > 1 || graphics->render_output_dims[0] != graphics->window_dims[0] || graphics->render_output_dims[1] != graphics->window_dims[1]) {
-            graphics->startDraw(vec2(0.0f, 0.0f), vec2(1.0f, 1.0f), Graphics::kWindow);
-            graphics->SetClearColor(vec4(0.0f));
-            graphics->Clear(true);
-        }
+        BeginWindowFrame(graphics);
 
         // Draw voxel spans
         static const bool kDrawSpans = false;
@@ -5215,7 +5207,7 @@ void Engine::Draw() {
     DecalTextures::Instance()->Draw();
 
     ActiveCameras::Instance()->UpdatePrevViewMats();
-    prev_view_time = game_timer.game_time + game_timer.GetInterpWeight() / 120.0f;
+    prev_view_time = game_timer.GetRenderTime();
 
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Error check");
@@ -6048,6 +6040,9 @@ void Engine::LoadLevel(Path queued_level) {
 
             Online::Instance()->edit_sync.Reset(scenegraph_);  // (Overgrowth Online: a level loaded: nothing edited)
             Online::Instance()->NoteLevelLoaded(scenegraph_);
+            // A new scene can begin close to the previous camera, even on a different map.
+            Temporal::Reset();
+            prev_view_time = game_timer.GetRenderTime();
             level_loaded_ = true;
             SessionSaves::SceneLoaded();
             UIShowCursor(0);

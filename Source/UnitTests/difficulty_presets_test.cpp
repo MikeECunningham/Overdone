@@ -86,16 +86,24 @@ void difficulty_test::test<4>() {
     sample.ai = true;
     const int all = Options(sample);
     const int training = all & ~classic;
-    ensure_equals(training, (1 << Training) | (1 << Judgment) | (1 << Pressure) | (1 << Interception));
-    ensure_equals(Buy(10, training & ~(1 << Training), 5), 0x70000000);
-    ensure_equals(Cost(0x70000000), 10);
-    const int legacy = 0x06339628;
-    ensure_equals(Cost(legacy | 0x70000000), Cost(legacy) + 10);
+    ensure_equals(training, (1 << Training) | (31 << Judgment));
+    for (int i = Judgment; i < OptionCount; ++i) {
+        for (int credits = 0; credits <= 8; ++credits) {
+            const auto plan = Buy(credits, 1 << i, 5);
+            ensure_equals(Rank(plan, Option(i)), std::min(credits, DrillLimit));
+            ensure_equals(Cost(plan), std::min(credits, DrillLimit));
+            ensure(ValidDrills(Drills(plan)));
+            ensure_equals(FromWords(0, Drills(plan)), plan);
+        }
+        ensure(!ValidDrills(6 << (3 * (i - Judgment))));
+    }
+    ensure(!ValidDrills(32768));
+    ensure_equals(Cost(Buy(40, 31 << Judgment, 5)), 25);
     for (int seed = 0; seed < 512; ++seed) {
         int budget = seed % 61;
-        int plan = Buy(budget, all, seed);
+        auto plan = Buy(budget, all, seed);
         ensure(plan >= 0 && Cost(plan) <= budget);
-        ensure_equals(Drills(Buy(budget, classic, seed)), uint8_t(0));
+        ensure_equals(Drills(Buy(budget, classic, seed)), uint16_t(0));
         for (int i = 0; i < OptionCount; ++i) ensure(Rank(plan, Option(i)) <= limits[i]);
     }
     ensure(InsaneControls::Contains("insane_ai") && InsaneControls::IsScale("aio_feints"));

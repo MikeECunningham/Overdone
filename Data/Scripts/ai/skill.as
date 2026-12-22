@@ -37,9 +37,8 @@ void AIORefreshSkill() {
 
     float own = max(aio_skill_roll, min(1.0f, (p_block_skill - 0.7f) / 0.3f));  // (0.5 is everyone's: the story raises its best)
     float skill = 1.0f - min(1.0f, AIOCfgFloat("aio_skill_spread", 1.0f)) * (1.0f - own);
-    // A paid reading drill closes half the skill gap and guarantees blade
-    // judgment. Already exceptional authored opponents retain their edge.
-    if((aio_drills & 1) != 0) skill = mix(skill, 1.0f, 0.5f);
+    // Each rank closes 10% of the original gap, up to half at rank five.
+    skill = mix(skill, 1.0f, 0.10f * AIOTraining(DrillJudgment));
     if(aio_test_skill >= 0.0f) skill = aio_test_skill;
     if(aio_test_old || !aio_on) skill = 1.0f;
 

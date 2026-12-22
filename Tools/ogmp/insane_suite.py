@@ -39,12 +39,13 @@ def insane_ai(ctx):
             assert _probe(host, 'aio_throw == 0.0f && !aio_roles && aio_skill == 1.0f', target) == 'true'
         else:
             assert _probe(host, 'aio_skill_roll < 0.0f', target) == 'true'
-    for option, price in [(7, 4), (8, 3), (9, 3)]:
+    for option in range(7,12):
         bit = 1 << option
-        bought = f'Online_BuyEnemyUpgrades({price},{bit},99)'
-        assert int(_probe(host, bought, "level")) == 1 << (option + 21)
-        assert int(_probe(host, f'Online_EnemyUpgradeCost({bought})', "level")) == price
-        assert int(_probe(host, f'Online_BuyEnemyUpgrades({price-1},{bit},99)', "level")) == 0
+        for price in [1, 3, 8]:
+            bought = f'Online_BuyEnemyUpgrades({price},{bit},99)'
+            rank = min(price, 5)
+            assert int(_probe(host, bought, "level")) == rank << (32 + 3 * (option - 7))
+            assert int(_probe(host, f'Online_EnemyUpgradeCost({bought})', "level")) == rank
     assert not script_errors(host), script_errors(host)
 
 
@@ -71,14 +72,14 @@ def insane_network(ctx):
           'o.SetTranslation(ReadCharacter(0).position+vec3(0,1,3));'
           'ScriptParams@ p=o.GetScriptParams();p.SetString("Teams","drill_enemy");'
           'p.SetInt("Survival Battery",1);p.SetInt("Survival Team",1);'
-          'p.SetInt("Survival Loadout",Online_BuyEnemyUpgrades(10,896,99));'
+          'int64 plan=Online_BuyEnemyUpgrades(32,3968,99);p.SetInt("Survival Loadout",int(plan));p.SetInt("Survival Drills",int(plan >> 32));'
           'Online_FreezeSurvivalEnemy(i,false);ReadCharacterID(i).static_char=true;'
           'level.SendMessage("drill_fixture "+i);', 'level')
     target = int(host.bridge.call("level_messages", prefix="drill_fixture")["messages"][-1].split()[-1])
     def trained(peer):
         actor = next((a for a in peer.bridge.state() if a["common_id"] == target), None)
-        return actor and _probe(peer, "aio_drills == 7", actor["id"]) == "true"
-    host.bridge.wait(lambda: trained(host) and trained(guest), 35, what="all three actor drills replicate")
+        return actor and _probe(peer, "aio_drills == 23405", actor["id"]) == "true"
+    host.bridge.wait(lambda: trained(host) and trained(guest), 35, what="all five training ranks replicate")
     # Confirm that the first fighter receives actual changes on Expert, the
     # off slider is respected and subsequent refreshes don't multiply again.
     _code(host, "AIORefreshSettings();float f=aio_feint;AIORefreshSettings();"

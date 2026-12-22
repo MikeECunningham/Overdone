@@ -210,6 +210,7 @@ void AttachASNetwork(ASContext* context) {
     context->RegisterObjectProperty("PlayerState", "string playername", asOFFSET(PlayerState, playername));
     context->RegisterObjectProperty("PlayerState", "int avatar_id", asOFFSET(PlayerState, object_id));
     context->RegisterObjectProperty("PlayerState", "int team", asOFFSET(PlayerState, team));
+    context->RegisterObjectProperty("PlayerState", "uint8 peer_id", asOFFSET(PlayerState, peer_id));
     context->RegisterObjectProperty("PlayerState", "uint id", asOFFSET(PlayerState, player_id));
     context->RegisterObjectProperty("PlayerState", "uint local_index", asOFFSET(PlayerState, local_index));
     context->RegisterObjectProperty("PlayerState", "int screen", asOFFSET(PlayerState, screen));
@@ -1871,8 +1872,16 @@ void AttachMovementObjectCamera(ASContext* context, MovementObject* mo) {
     context->DocsCloseBrace();
 }
 
+// Camera is a no-handle reference to a camera index, never a raw engine camera.
+static int* AS_LocalViewCamera(unsigned view) {
+    static std::map<unsigned, int> indices;
+    if (view >= static_cast<unsigned>(ActiveCameras::NumCameras())) return &zero_camera_id;
+    return &indices.emplace(view, int(view)).first->second;
+}
+
 void AttachActiveCamera(ASContext* context) {
     AttachMovementObjectCamera(context, NULL);
+    context->RegisterGlobalFunction("Camera &LocalViewCamera(uint)", asFUNCTION(AS_LocalViewCamera), asCALL_CDECL);
 }
 
 #include "Internal/timer.h"
@@ -6463,6 +6472,7 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("int CompetitiveRound()", asFUNCTION(MatchScore::CompetitiveRound), asCALL_CDECL);
     context->RegisterGlobalFunction("bool CompetitiveRoundLive()", asFUNCTION(MatchScore::CompetitiveRoundLive), asCALL_CDECL);
     context->RegisterGlobalFunction("bool CompetitiveTeamsReady()", asFUNCTION(MatchScore::CompetitiveTeamsReady), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveReviveSeat(int seat)", asFUNCTION(MatchScore::ReviveSeat), asCALL_CDECL);
     context->RegisterGlobalFunction("bool CompetitiveSeatAlive(int seat)", asFUNCTION(MatchScore::CompetitiveSeatAlive), asCALL_CDECL);
     context->RegisterGlobalFunction("bool CompetitiveAvatarDefeated(int avatar)", asFUNCTION(MatchScore::ConfirmedDefeat), asCALL_CDECL);
     context->RegisterGlobalFunction("void SetCTFSpawnBase(int team, const vec3 &in position, float radius)", asFUNCTION(MatchScore::SetCTFSpawnBase), asCALL_CDECL);
@@ -6502,8 +6512,8 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("string SessionArenaRestore()", asFUNCTION(SessionSaves::ArenaRestore), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_CaptureEnemyDifficulty(bool new_match = false)", asFUNCTION(AS_CaptureEnemyDifficulty), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_SurvivalDirectorOptions(int team, int &out credits)", asFUNCTION(AS_SurvivalDirectorOptions), asCALL_CDECL);
-    context->RegisterGlobalFunction("int Online_BuyEnemyUpgrades(int credits, int options, uint seed)", asFUNCTION(DifficultyDirector::Buy), asCALL_CDECL);
-    context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int plan)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);
+    context->RegisterGlobalFunction("int64 Online_BuyEnemyUpgrades(int credits, int options, uint seed)", asFUNCTION(DifficultyDirector::Buy), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int64 plan)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);
     context->RegisterGlobalFunction("float Online_EnemyTacticsBoost(int actor)", asFUNCTION(AS_EnemyTacticsBoost), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_FreezeSurvivalEnemy(int avatar, bool allow_weapons = true)", asFUNCTION(AS_FreezeSurvivalEnemy), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_PrepareSurvivalObject(const string &in path, const vec3 &in parking)", asFUNCTION(AS_PrepareSurvivalObject), asCALL_CDECL);

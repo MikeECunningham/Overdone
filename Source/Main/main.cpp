@@ -243,7 +243,7 @@ int GameMain(int argc, char* argv[]) {
         engine->Update();
         STIMING_END_COARSE(STUpdate);
 
-        bool time_to_draw = true;
+        bool time_to_draw = false;
         if (!engine->quitting_ && !disable_rendering) {
             auto& settings = Graphics::Instance()->config_;
             const bool menu = !engine->GetSceneGraph() || engine->check_save_level_changes_dialog_is_showing;

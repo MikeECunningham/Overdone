@@ -19,7 +19,7 @@
         <SubProfile id="collection" active_when="meta_progression"/>
         <SubProfile id="upgrades"/>
     </ProfileLayers>
-    <Session feature="progression" network_version="25" save_version="11">
+    <Session feature="progression" network_version="26" save_version="11">
         <Rule key="stat_base" value="16"/>
         <Rule key="stat_linear" value="5"/>
         <Rule key="stat_quadratic" value="2"/>
@@ -47,9 +47,9 @@
         <Rule key="weapon_broadsword" value="2300"/>
         <Rule key="ai_hardcore" value="1800"/>
         <Rule key="ai_expert" value="3400"/>
-        <Rule key="ai_insane" value="5600"/>
+        <Rule key="ai_insane" value="10000"/>
         <!-- Existing price key for the self-training Scaling tier. -->
-        <Rule key="ai_nightmare" value="8600"/>
+        <Rule key="ai_nightmare" value="15000"/>
         <Rule key="recruit_base" value="2400"/>
         <Rule key="recruit_growth" value="2.25"/>
         <LobbySetting key="progression" label="Progression" description="Configure XP, the shop and free upgrades for this mode." default="0" modes="campaign,arena,survival">

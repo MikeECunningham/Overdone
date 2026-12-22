@@ -175,7 +175,8 @@ void BuildUI(string landing_screen){
     header_background.scaleToSizeX(header_width);
     header_background.setColor(button_background_color);
     IMDivider header_holder("header_holder", DOHorizontal);
-    IMText header_text("Settings", button_font);
+    const bool profiles_page = landing_screen == "Profiles";
+    IMText header_text(profiles_page ? "Profiles" : "Settings", button_font);
     if(kAnimate){
         header_text.addUpdateBehavior(IMMoveIn ( move_in_time, vec2(0, move_in_distance * -1), inQuartTween ), "");
     }
@@ -193,24 +194,18 @@ void BuildUI(string landing_screen){
     buttons_holder.setAlignment(CACenter, CACenter);
 
     mainDiv.append(buttons_holder);
-    // Overgrowth Online: Screen (the display, the frame rate, the renderer, anti-aliasing and
-    // upscaling) and Graphics (the detail drawn; the old Advanced checkboxes too)
-    if(!PersonalSettingsOnly()) {
-        AddCategoryButton("Screen", buttons_holder);
-        AddCategoryButton("Graphics", buttons_holder);
-        AddCategoryButton("Ray Tracing", buttons_holder);
-        AddCategoryButton("Audio", buttons_holder);
-    }
-    if(!PersonalSettingsOnly() || CanEditCampaignSettings()) AddCategoryButton("Game", buttons_holder);
-    if((!IsPlayerMenuContext() && !PersonalSettingsOnly()) || MenuOwnsKeyboard()) AddCategoryButton("Controls", buttons_holder);
     controller_connected = ControllerSettingsAvailable();
-    if(controller_connected && (!PersonalSettingsOnly() || !MenuOwnsKeyboard())) {
-        AddCategoryButton("Gamepad", buttons_holder);
-    }
-
-    if(!PersonalSettingsOnly()) {
-        AddCategoryButton("Profiles", buttons_holder);
-        AddCategoryButton("Mod settings", buttons_holder);
+    if(!profiles_page) {
+        if(!PersonalSettingsOnly()) {
+            AddCategoryButton("Screen", buttons_holder);
+            AddCategoryButton("Graphics", buttons_holder);
+            AddCategoryButton("Ray Tracing", buttons_holder);
+            AddCategoryButton("Audio", buttons_holder);
+        }
+        if(!PersonalSettingsOnly() || CanEditCampaignSettings()) AddCategoryButton("Game", buttons_holder);
+        if((!IsPlayerMenuContext() && !PersonalSettingsOnly()) || MenuOwnsKeyboard()) AddCategoryButton("Controls", buttons_holder);
+        if(controller_connected && (!PersonalSettingsOnly() || !MenuOwnsKeyboard())) AddCategoryButton("Gamepad", buttons_holder);
+        if(!PersonalSettingsOnly()) AddCategoryButton("Mod settings", buttons_holder);
     }
     buttons_holder.append(IMSpacer(DOVertical, 40.0f));
 
@@ -233,7 +228,7 @@ void BuildUI(string landing_screen){
     if(landing_screen_override.isEmpty() && GetConfigValueString("test_settings_screen") != "") {
         landing_screen_override = GetConfigValueString("test_settings_screen");
     }
-    if(landing_screen_override.isEmpty()) {
+    if(profiles_page || landing_screen_override.isEmpty()) {
         SwitchSettingsScreen(landing_screen);
     } else {
         SwitchSettingsScreen(landing_screen_override);

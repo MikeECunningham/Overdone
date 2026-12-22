@@ -269,11 +269,11 @@ void Online::RefreshLobbyAuthorities() {
     const int main_team = CampaignMainLobbyTeam();
     const bool campaign_affiliation = lobby_force_teams_ && !CampaignTeamAffiliation(main_team).empty();
     const bool opposing_fallback = campaign_affiliation && main != online_session->player_states.end() && main->second.team != main_team;
-    if ((main == online_session->player_states.end() || main->second.is_bot || opposing_fallback) && !reserved) {
+    if ((main == online_session->player_states.end() || main->second.is_bot || IsWatcher(campaign_main_player_id_) || opposing_fallback) && !reserved) {
         const PlayerState* replacement = nullptr;
         for (const auto& entry : online_session->player_states) {
             const auto& player = entry.second;
-            if (player.is_bot || (campaign_affiliation && player.team != main_team)) continue;
+            if (player.is_bot || IsWatcher(entry.first) || (campaign_affiliation && player.team != main_team)) continue;
             if (!replacement || (player.peer_id == 255 && replacement->peer_id != 255) ||
                 (player.peer_id == replacement->peer_id && player.local_index < replacement->local_index)) replacement = &player;
         }
@@ -283,7 +283,7 @@ void Online::RefreshLobbyAuthorities() {
 }
 
 bool Online::CanPromoteLobbyHost(PlayerID target, PlayerID actor) const {
-    return lobby_waiting_ && lobby_authority_.CanPromoteHost(LobbySeats(), ResolveLobbyActor(actor), target);
+    return lobby_waiting_ && !IsWatcher(target) && lobby_authority_.CanPromoteHost(LobbySeats(), ResolveLobbyActor(actor), target);
 }
 
 bool Online::PromoteLobbyHost(PlayerID target, PlayerID actor) {
@@ -536,7 +536,7 @@ PlayerID Online::AddLocalLobbyPlayer(const std::string& name) {
         if (!available) return LobbyAuthority::InvalidPlayer;
     }
     if (IsClient() && !lobby_auto_admission_) {
-        const auto players = GetPlayerStates();
+        const auto players = GetPlayerStates(true);
         const bool available = std::any_of(lobby_slots_.begin(), lobby_slots_.end(), [&players](const std::pair<const PlayerID, LobbySlot>& slot) {
             return !slot.second.is_bot && std::none_of(players.begin(), players.end(), [&slot](const PlayerState& p) { return p.player_id == slot.first; });
         });
@@ -683,6 +683,8 @@ bool Online::EstablishPeerPlayers(PeerID peer, const std::vector<std::string>& n
             lobby_mode_ == "com-wolfire-arena" || lobby_campaign_ == "com-wolfire-arena" ?
                 static_cast<int>(lobby_slots_.size() + 1) : couch_team;
         online_session->player_states[id] = state;
+        if (!LobbyWaiting() && party_.arrivals != LobbyParty::Immediately)
+            party_.WatchSeat(id, party_.arrivals);
         if (peer == LocalPeerID()) {
             online_session->player_states[id].controller_id = Input::Instance()->GetLocalPlayerInputID(static_cast<unsigned>(index));
             online_session->player_states[id].camera_id = state.screen - 1;
@@ -697,7 +699,8 @@ bool Online::EstablishPeerPlayers(PeerID peer, const std::vector<std::string>& n
 void Online::AssignPeerAvatars(PeerID peer) {
     if (!IsHosting() || loading || lobby_waiting_ || !Engine::Instance()->IsLevelLoaded()) return;
     std::vector<PlayerID> ids;
-    for (const auto& entry : online_session->player_states) if (!entry.second.is_bot && entry.second.peer_id == peer) ids.push_back(entry.first);
+    for (const auto& entry : online_session->player_states)
+        if (!entry.second.is_bot && entry.second.peer_id == peer && !IsWatcher(entry.first)) ids.push_back(entry.first);
     std::sort(ids.begin(), ids.end(), [this](PlayerID a, PlayerID b) {
         if (a == campaign_main_player_id_) return b != campaign_main_player_id_;
         if (b == campaign_main_player_id_) return false;
@@ -768,6 +771,7 @@ Json::Value Online::SaveLobbySlots() const {
     if (lobby_ai_style_ != BotAIStyle::Mode) result["ai_style"] = int(lobby_ai_style_);
     result["auto_admit"] = lobby_auto_admission_;
     result["allow_latecomers"] = lobby_allow_latecomers_;
+    party_.SaveOptions(result);
     result["host_slot"] = lobby_authority_.host;
     result["next_slot_id"] = next_local_player_id_;
     result["slots"] = Json::Value(Json::arrayValue);
@@ -865,7 +869,14 @@ bool Online::RestoreLobbySlots(const Json::Value& saved) {
     LobbyAuthority::State authority;
     PlayerID next;
     if (!StageLobbySlots(saved, slots, players, authority, next)) return false;
-    for (const auto& entry : online_session->player_states) ReleaseMenuPause(entry.first);
+    // Save slots belong to characters. Spectating belongs to the controller,
+    // which may get a different seat when restoring an older roster.
+    std::map<std::pair<PeerID, unsigned>, int> observers;
+    for (const auto& entry : online_session->player_states) {
+        ReleaseMenuPause(entry.first);
+        if (IsWatcher(entry.first))
+            observers[{entry.second.peer_id, entry.second.local_index}] = party_.watchers.at(entry.first);
+    }
     lobby_slots_ = std::move(slots);
     LocalProfiles::LoadSlots(saved);
     online_session->player_states.clear();
@@ -875,9 +886,17 @@ bool Online::RestoreLobbySlots(const Json::Value& saved) {
     lobby_ai_style_ = static_cast<BotAIStyle>(saved.get("ai_style", int(BotAIStyle::Mode)).asInt());
     lobby_auto_admission_ = saved["auto_admit"].asBool();
     lobby_allow_latecomers_ = saved.get("allow_latecomers", true).asBool();
+    party_.ResetVotes();
+    party_.watchers.clear();
+    for (const auto& entry : players) {
+        if (entry.second.is_bot || entry.first == lobby_authority_.host) continue;
+        const auto it = observers.find({entry.second.peer_id, entry.second.local_index});
+        if (it != observers.end()) party_.watchers.emplace(entry.first, it->second);
+    }
+    party_.ReadOptions(saved);
     next_local_player_id_ = next;
     initialized_appearances.clear();
-    if (!lobby_slots_.count(campaign_main_player_id_)) campaign_main_player_id_ = lobby_authority_.host;
+    if (!lobby_slots_.count(campaign_main_player_id_) || IsWatcher(campaign_main_player_id_)) campaign_main_player_id_ = lobby_authority_.host;
     campaign_main_avatar_id_ = -1;
     ApplyLocalLobbyScreens();
     BroadcastLobby();
@@ -1013,7 +1032,11 @@ bool Online::SetLobbySlotPlayer(PlayerID id, bool player, PlayerID actor) {
 
 bool Online::SwapLobbySlots(PlayerID first, PlayerID second, PlayerID actor) {
     actor = ResolveLobbyActor(actor);
-    if (!LobbyWaiting() || LobbyMigrationBusy() || !IsLobbyHost(actor) || first == second ||
+    // Moving an unspawned viewer into an empty slot cannot strand a live
+    // character or duplicate its equipment. Live swaps still require the lobby.
+    const bool admit = !LobbyWaiting() && IsWatcher(first) && lobby_slots_.count(second) &&
+                       !lobby_slots_.at(second).is_bot && !online_session->player_states.count(second);
+    if ((!LobbyWaiting() && !admit) || LobbyMigrationBusy() || !IsLobbyHost(actor) || first == second ||
         !lobby_slots_.count(first) || !lobby_slots_.count(second)) return false;
     if (IsClient()) {
         Json::Value request; request["action"] = "slot_swap"; request["actor"] = actor; request["first"] = first; request["second"] = second;
@@ -1041,9 +1064,11 @@ bool Online::SwapLobbySlots(PlayerID first, PlayerID second, PlayerID actor) {
         }
     }
     LocalProfiles::Swap(first, second);
+    party_.Move(first, second);
     auto moved = [first, second](PlayerID id) { return id == first ? second : id == second ? first : id; };
     lobby_authority_.host = moved(lobby_authority_.host);
     for (auto& leader : lobby_authority_.leaders) leader.second = moved(leader.second);
+    if (admit) return PartyAction("admit", second, LobbyParty::Immediately, actor);
     ApplyLocalLobbyScreens();
     BroadcastLobby();
     return true;
@@ -1060,7 +1085,7 @@ int Online::LobbySaveSlot() const {
     return IsClient() ? remote_lobby_save_slot_ : SessionSaves::LobbySlot(lobby_mode_, lobby_campaign_, lobby_map_, lobby_build_);
 }
 
-std::string Online::LobbyPayload() const {
+std::string Online::LobbyPayload(LobbyParty* sync) const {
     Json::Value message;
     message["action"] = "snapshot";
     message["waiting"] = lobby_waiting_;
@@ -1112,7 +1137,144 @@ std::string Online::LobbyPayload() const {
         row["controller"] = p.controller_id; row["camera"] = p.camera_id;
         message["players"].append(row);
     }
+    if (sync) sync->Refresh(message, LobbyMigrationBusy());
+    message["party"] = party_.Snapshot();
+    if (lobby_waiting_ && party_.recap.isObject()) message["last_match"] = party_.recap;
     return Encode(message);
+}
+
+void Online::MatchResult(const std::string& summary) {
+    if (IsHosting() && !LobbyWaiting() && summary.size() <= 256) party_.result = summary;
+}
+
+std::string Online::LastMatch() const {
+    return IsActive() && party_.recap.isObject() ? Encode(party_.recap) : "";
+}
+
+void Online::CaptureLastMatch() {
+    if (!host_started_level || lobby_build_ || SessionSaves::Loading() || level_name.empty()) return;
+    const auto scores = MatchScore::Inspect();
+    Json::Value card;
+    card["mode"] = lobby_mode_;
+    card["campaign"] = lobby_campaign_;
+    card["map"] = level_name;
+    card["layout"] = int(lobby_layout_);
+    card["honour"] = lobby_honour_mode_;
+    card["summary"] = party_.result;
+    if (scores["final"].asBool() && !scores["winner"].asString().empty()) {
+        auto winner = scores["winner"].asString();
+        card["summary"] = winner == "Draw" ? winner : winner + " wins";
+    } else if (IsCompetitive()) {
+        card["summary"] = "Round " + std::to_string(scores["round"].asInt());
+    }
+    // Copy values before teardown. Never retain object IDs, feed entries,
+    // live team overrides or references into the previous game.
+    std::map<PlayerID, Json::Value> stats;
+    for (const auto& score : scores["rows"]) stats[score[0].asUInt()] = score;
+    auto seats = GetPlayerStates();
+    std::sort(seats.begin(), seats.end(), [](const PlayerState& a, const PlayerState& b) {
+        return a.player_id < b.player_id;
+    });
+    card["players"] = int(seats.size());
+    card["rows"] = Json::Value(Json::arrayValue);
+    for (const auto& p : seats) {
+        if (card["rows"].size() >= 128) break;
+        const int team = AssignedModeTeam(p.object_id);
+        const auto& score = stats[p.player_id];
+        Json::Value row;
+        row.append(p.playername);
+        row.append(team > 0 ? team : p.team);
+        for (int i : {1, 2, 3, 7}) row.append(score[i].asInt());
+        card["rows"].append(row);
+    }
+    party_.recap = std::move(card);
+    party_.rematch_rules = SaveGameRules();
+}
+
+bool Online::QueueRematch(PlayerID actor) {
+    const auto& card = party_.recap;
+    if (!IsHosting() || !LobbyWaiting() || !IsLobbyHost(actor) || LobbyMigrationBusy() ||
+        !card.isObject() || !card["mode"].isString() || !card["map"].isString() ||
+        !card["campaign"].isString() || !card["honour"].isBool() || !card["layout"].isInt() ||
+        !party_.rematch_rules.isObject()) return false;
+    if (!SetLobbySelection(card["mode"].asString(), card["campaign"].asString(), card["map"].asString(),
+                           false, actor, card["layout"].asInt())) return false;
+    SessionSaves::LeaveLobby();
+    RestoreGameRules(party_.rematch_rules);
+    lobby_honour_mode_ = card["honour"].asBool();
+    party_.ResetVotes();
+    BroadcastLobby();
+    return true;
+}
+
+std::string Online::PartyView() const {
+    if (!IsActive()) return "{}";
+    return Encode(party_.View(LocalPeerID()));
+}
+
+bool Online::PartyAction(const std::string& op, PlayerID target, int value, PlayerID actor) {
+    if (!online_session || LobbyMigrationBusy()) return false;
+    actor = ResolveLobbyActor(actor);
+    auto& players = online_session->player_states;
+    const auto source = players.find(actor);
+    if (source == players.end() || source->second.is_bot) return false;
+    const PeerID peer = source->second.peer_id;
+    const bool host = IsLobbyHost(actor);
+    if (IsClient()) {
+        if (!host && !IsLobbyLeader(actor)) return false;
+        Json::Value request;
+        request["action"] = "party";
+        request["actor"] = actor;
+        request["op"] = op;
+        request["id"] = target;
+        request["value"] = value;
+        request["generation"] = party_.revision;
+        SubmitLobbyRequest(Encode(request));
+        return true;
+    }
+    if (op == "ready") {
+        if (!LobbyWaiting() || lobby_map_.empty() || !IsLobbyLeader(actor) ||
+            !party_.Vote(peer, value != 0, party_.revision)) return false;
+    } else if (op == "check" && host && LobbyWaiting()) {
+        party_.check = value != 0;
+        party_.ResetVotes();
+    } else if (op == "arrivals" && host && value >= LobbyParty::Immediately && value <= LobbyParty::Watch) {
+        party_.arrivals = value;
+    } else if (op == "admit") {
+        const auto found = players.find(target);
+        if (found == players.end() || found->second.is_bot || IsLobbyHost(target) ||
+            value < LobbyParty::Immediately || value > LobbyParty::Watch) return false;
+        const PeerID owner = found->second.peer_id;
+        if (!host && (!LobbyWaiting() || !IsLobbyLeader(actor) || owner != peer)) return false;
+        if (!LobbyWaiting() && !IsWatcher(target)) return false;
+        party_.WatchSeat(target, value);
+        if (value == LobbyParty::Immediately && !LobbyWaiting() &&
+            (owner == LocalPeerID() || online_session->client_connection_manager.IsClientLoaded(owner)))
+            AssignPeerAvatars(owner);
+    } else {
+        return false;
+    }
+    BroadcastLobby();
+    return true;
+}
+
+void Online::AdmitNextRound() {
+    if (!IsHosting() || !online_session || LobbyWaiting() || party_.watchers.empty()) return;
+    std::set<PeerID> peers;
+    for (auto it = party_.watchers.begin(); it != party_.watchers.end();) {
+        auto found = online_session->player_states.find(it->first);
+        if (it->second != LobbyParty::NextRound || found == online_session->player_states.end()) {
+            ++it;
+            continue;
+        }
+        peers.insert(found->second.peer_id);
+        it = party_.watchers.erase(it);
+    }
+    for (auto peer : peers) {
+        if (peer == LocalPeerID() || online_session->client_connection_manager.IsClientLoaded(peer))
+            AssignPeerAvatars(peer);
+    }
+    if (!peers.empty()) BroadcastLobby();
 }
 
 void Online::BroadcastLobby() {
@@ -1130,7 +1292,7 @@ void Online::BroadcastLobby() {
     HostDirectory::Publish(humans, openings, lobby_auto_admission_ && HasSpaceForLobbySlot(), lobby_allow_latecomers_, lobby_waiting_);
     // Team IDs also own shared progression wallets and campaign affiliation.
     // Keep their identity when a removed unit leaves a gap in the roster.
-    Send<OnlineMessages::LobbyControl>(LobbyPayload());
+    Send<OnlineMessages::LobbyControl>(LobbyPayload(&party_));
 }
 
 std::string Online::ExportLobbyForMigration() const {
@@ -1141,6 +1303,7 @@ std::string Online::ExportLobbyForMigration() const {
         if (MatchSettingAvailable(key) && config.HasKey(key)) message["match_settings"][key] = config.map_.at(key).data.str();
     message["default_hot_join_character"] = default_hot_join_characte_path;
     message["saved_mods"] = SessionMods::Snapshot(SessionMods::Scope::Handoff);
+    if (party_.recap.isObject()) message["rematch_rules"] = party_.rematch_rules;
     return Encode(message);
 }
 
@@ -1209,6 +1372,9 @@ bool Online::RestoreLobbyForMigration(const std::string& payload, PeerID origin_
     lobby_ai_style_ = static_cast<BotAIStyle>(message["slot_definitions"].get("ai_style", int(BotAIStyle::Mode)).asInt());
     lobby_auto_admission_ = message.get("slot_definitions", Json::Value()).get("auto_admit", true).asBool();
     lobby_allow_latecomers_ = message["slot_definitions"].get("allow_latecomers", true).asBool();
+    party_.Receive(message);
+    party_.rematch_rules = ValidateGameRules(message["rematch_rules"]) ? message["rematch_rules"] : Json::Value();
+    party_.ResetVotes();
     next_local_player_id_ = std::max(next_local_player_id_, slot_next);
     for (const auto& row : saved) if (row.first >= next_local_player_id_ && row.first != LobbyAuthority::InvalidPlayer) next_local_player_id_ = row.first + 1;
     for (const auto& row : saved) if (row.second.is_bot) online_session->player_states[row.first] = row.second;
@@ -1476,6 +1642,7 @@ void Online::PrepareReturnToLobby() {
     // lobby's map, rules and variants when retiring the previous solo run.
     if (choose_transport_on_start_) single_player_run_ = false;
     host_started_level = false;
+    party_.ResetVotes();
     lobby_waiting_ = true; lobby_start_pending_ = false;
     menu_pausers_.clear();
     loading = false; time_frozen_ = false; build_session_ = false; build_on_load_ = false;
@@ -1527,6 +1694,8 @@ bool Online::EndLobbyGame(PlayerID actor) {
         Json::Value request; request["action"] = "end_game"; request["actor"] = actor;
         SubmitLobbyRequest(Encode(request)); return true;
     }
+    CaptureLastMatch();
+    party_.result.clear();
     SessionSaves::OnReturnToLobby();
     PrepareReturnToLobby();
     online_session->client_connection_manager.ParkConnectionsInLobby();
@@ -1932,6 +2101,7 @@ bool Online::StartLobbyGame(const std::string& level, const std::string& campaig
         Json::Value request; request["action"] = "start"; request["actor"] = actor;
         SubmitLobbyRequest(Encode(request)); return true;
     }
+    if (!party_.CanStart()) return false;
     std::string selected = level.empty() ? lobby_map_ : level;
     if (selected.find("@generate:") == 0) {
         std::set<int> teams;
@@ -2052,6 +2222,7 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
         }
         std::sort(removed_local.rbegin(), removed_local.rend());
         for (unsigned index : removed_local) RemoveLocalLobbyProfile(index);
+        party_.Receive(message);
         LocalProfiles::Receive(message["profiles"]);
         if (lobby_waiting_ && !message.get("waiting", false).asBool() && message.get("honour_mode", false).asBool())
             BeginHonourCampaignSave(Engine::Instance()->save_file_);
@@ -2163,6 +2334,12 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
     // A reliable control message may act only for a logical player owned by
     // its sending machine. No role grant or fabricated ID bypasses this gate.
     const bool valid_actor = acting_player != online_session->player_states.end() && !acting_player->second.is_bot && acting_player->second.peer_id == from;
+    if (action == "party") {
+        if (!valid_actor || !message["op"].isString() || !message["id"].isUInt() || !message["value"].isInt() ||
+            !message["generation"].isUInt() || message["generation"].asUInt() != party_.revision) return;
+        PartyAction(message["op"].asString(), message["id"].asUInt(), message["value"].asInt(), actor);
+        return;
+    }
     if (action == "profile") {
         if (!valid_actor || !message["id"].isUInt() || !message["op"].isString() ||
             !message["key"].isString() || !message["value"].isString()) return;

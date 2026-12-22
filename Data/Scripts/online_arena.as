@@ -55,6 +55,10 @@ enum ArenaPhase {
 }
 
 ArenaPhase phase = kWaiting;
+// Snapshot the outcome at the whistle. A disconnect during either banner
+// must not undo points, produce a second win or change the winner's name.
+bool match_decided = false;
+string decided_name;
 float phase_time = 0.0f;   // the_time when the phase began
 int intro_step = 0;
 
@@ -361,6 +365,8 @@ void PublishArenaState() {
     value["match_size"] = JSONValue(match_size); value["weapons"] = JSONValue(weapons_match);
     value["ffa"] = JSONValue(template_ffa); value["battle"] = JSONValue(battle_name);
     value["intro"] = JSONValue(intro);
+    value["match_decided"] = JSONValue(match_decided);
+    value["decided_name"] = JSONValue(decided_name);
     value["challenge_match"] = JSONValue(challenge_arena_match_key);
     value["challenge_round"] = JSONValue(challenge_arena_round_key);
     value["challenge_serial"] = JSONValue(challenge_arena_round_serial);
@@ -446,6 +452,14 @@ bool RestoreArenaMatch() {
         // An awarded win stays awarded. Continue its delay/shop boundary and
         // advance once, without calling challenge win/completion hooks again.
         phase = saved_phase; phase_time = the_time; intro_step = 0;
+        decided_name = value["decided_name"].isString() ? value["decided_name"].asString() : RoundWinnerName();
+        match_decided = value["match_decided"].isBool() && value["match_decided"].asBool();
+        if(saved_phase == kRoundOver && !value["match_decided"].isBool()) {
+            // Older cards paid the match bonus when the round banner ended.
+            for(uint k = 0; k < points.length(); ++k)
+                if(points[k] >= max_points) match_decided = true;
+            if(match_decided) AwardArenaMatch();
+        }
         SessionArenaRound(round_number);
         PlaceFighters(); SendScore(); PublishArenaState();
         Show(saved_phase == kShoppingNextMatch || saved_phase == kMatchOver ? "Match complete" : "Round complete");
@@ -462,16 +476,45 @@ void SetPhase(ArenaPhase p) {
         else if(p == kRoundOver) {
             ChallengeArenaRoundWin(round_winner);
             ProgressionArenaRoundComplete(round_winners, roster);
-        }
-        else if(p == kMatchOver) {
-            ChallengeArenaMatchComplete();
-            ProgressionArenaWin(round_winners, true);
+            if(match_decided) AwardArenaMatch();
         }
     }
     phase = p;
+    level.SendMessage(phase == kFighting ? "revival_open" : "revival_closed");
     phase_time = the_time;
     intro_step = 0;
     PublishArenaState();
+}
+
+void AwardArenaMatch() {
+    ChallengeArenaMatchComplete();
+    ProgressionArenaWin(round_winners, true);
+}
+
+void DecideRound(int winner, bool forfeit) {
+    if(phase != kFighting && phase != kIntro) return;
+    round_winner = winner;
+    round_winners.resize(0);
+    match_decided = false;
+    decided_name = "";
+    if(winner != -1) {
+        string team = DesiredTeamForAvatar(winner);
+        for(uint k = 0; k < roster.length(); ++k) {
+            if(DesiredTeamForAvatar(roster[k]) == team) {
+                ++points[k];
+                if(points[k] >= max_points || forfeit) match_decided = true;
+                round_winners.insertLast(roster[k]);
+            }
+        }
+        decided_name = RoundWinnerName();
+        Show(decided_name + (forfeit ? " wins by forfeit!" : " wins the round!"));
+    } else {
+        Show("Nobody wins the round!");
+    }
+    SendScore();
+    level.SendMessage("ohl arena over");
+    msh.MatchEnded();
+    SetPhase(kRoundOver);
 }
 
 void HostUpdate() {
@@ -497,8 +540,12 @@ void HostUpdate() {
                 Show(waiting);
             }
         }
-    } else if(TeamCount(roster) < 2) {
-        // A team has nobody left in the match: wait for an opponent.
+    } else if((phase == kFighting || phase == kIntro) && TeamCount(roster) < 2) {
+        if(roster.length() > 0) {
+            DecideRound(roster[0], true);
+            return;
+        }
+        // All combatants have left. A waiting lobby has no victor.
         roster.resize(0);
         points.resize(0);
         SendScore();
@@ -528,10 +575,10 @@ void HostUpdate() {
         float fight_at = round_number == 1 ? 4.0f : 2.0f;
         if(t > fight_at && (AllUp() || t > fight_at + 3.0f)) {
             Show("Fight!");
-            BotsFight();
             HealOwn();
             level.SendMessage("ohl arena fight");
             msh.StartFight();
+            BotsFight();
             SetPhase(kFighting);
         }
     } else if(phase == kFighting) {
@@ -544,41 +591,17 @@ void HostUpdate() {
                 up.insertLast(roster[k]);
             }
         }
-        if(TeamCount(up) <= 1) {
-            round_winner = up.length() > 0 ? up[0] : -1;
-            round_winners.resize(0);
-            if(round_winner != -1) {
-                string team = DesiredTeamForAvatar(round_winner);
-                for(uint k = 0; k < roster.length(); ++k) {
-                    if(DesiredTeamForAvatar(roster[k]) == team) {
-                        ++points[k];
-                        round_winners.insertLast(roster[k]);
-                    }
-                }
-                Show(RoundWinnerName() + " wins the round!");
-            } else {
-                Show("Nobody wins the round!");
-            }
-            SendScore();
-            level.SendMessage("ohl arena over");
-            msh.MatchEnded();
-            SetPhase(kRoundOver);
-        }
+        if(TeamCount(up) <= 1) DecideRound(up.length() > 0 ? up[0] : -1, false);
     } else if(phase == kRoundOver) {
         if(t > 3.0f) {
-            bool match_won = false;
-            for(uint k = 0; k < round_winners.length(); ++k) {
-                int at = roster.find(round_winners[k]);
-                if(at >= 0 && points[at] >= max_points) {
-                    match_won = true;
-                }
-            }
-            if(match_won) {
-                Show(RoundWinnerName() + " wins the match!");
+            if(match_decided) {
+                LobbyMatchResult(decided_name + " wins the match");
+                Show(decided_name + " wins the match!");
                 SetPhase(kMatchOver);
-            } else {
-                StartRound();
-            }
+            } else if(TeamCount(roster) < 2) {
+                // A later disconnect cannot reverse the announced round.
+                SetPhase(kWaiting);
+            } else StartRound();
         }
     } else if(phase == kMatchOver && t > 4.0f) {
         if(ProgressionBeginShop(false)) SetPhase(kShoppingNextMatch);
@@ -602,6 +625,14 @@ void HostUpdate() {
 bool arena_travelling = false;
 void BeginNextMatch() {
     if(arena_travelling) return;
+    array<int> seats = RosterSeats();
+    if(seats.isEmpty() || (LobbyGetForceTeams() && TeamCount(seats) < 2)) {
+        roster.resize(0);
+        points.resize(0);
+        SendScore();
+        SetPhase(kWaiting);
+        return;
+    }
     arena_travelling = AdvanceGeneratedArena();
     if(!arena_travelling) NewMatch();
 }
@@ -616,24 +647,19 @@ void NewMatch() {
 }
 
 void StartRound(bool resume = false) {
+    if(!resume) LobbyNextRound();
     // A resumed round already has its attempt and unbanked XP from the save.
     if(!resume) ProgressionResetAttempt();
     ++round_number;
     round_winner = -1;
     round_winners.resize(0);
 
+    match_decided = false;
+    decided_name = "";
     array<int> seats = RosterSeats();
-    for(uint k = 0; round_number > 1 && k < seats.length(); ++k) {
-        if(roster.find(seats[k]) < 0) {
-            // A late seat takes part at a round boundary. Pick a new match
-            // before filling its open places so nobody inherits another score.
-            round_number = 1;
-            SetUpMatch();
-            roster.resize(0);
-            points.resize(0);
-        }
-    }
-    FillOpenSpots(int(seats.length()));
+    // A late player starts at zero. Never erase the score of an active
+    // fighter, including a map-supplied bot, to free their place.
+    FillOpenSpots(int(seats.length()), round_number > 1);
     DropGonePlayers();
 
     // Everyone here plays (late joiners from the next round on), on their lobby teams.
@@ -966,13 +992,15 @@ void SyncBots() {
     }
 }
 
-void FillOpenSpots(int seats) {
+void FillOpenSpots(int seats, bool preserve_points = false) {
     int wanted = LobbyGetForceTeams() || seats == 0 ? 0 : max(0, match_size - seats);
     for(int i = int(fill_bots.length()) - 1; i >= 0; --i)
         if(!MovementObjectExists(fill_bots[i])) fill_bots.removeAt(i);
-    while(int(fill_bots.length()) > wanted) {
-        QueueDeleteObjectID(fill_bots[fill_bots.length() - 1]);
-        fill_bots.removeLast();
+    for(int i = int(fill_bots.length()) - 1; i >= 0 && int(fill_bots.length()) > wanted; --i) {
+        int at = roster.find(fill_bots[i]);
+        if(preserve_points && at >= 0 && points[at] > 0) continue;
+        QueueDeleteObjectID(fill_bots[i]);
+        fill_bots.removeAt(i);
     }
     const array<string> paths = {"char_guard", "char_raider", "char_civ"};
     while(int(fill_bots.length()) < wanted) {
@@ -1013,12 +1041,15 @@ void ConfigureBot(int id) {
 
 // "Fight!": the bots may fight, and know everyone in the match
 void BotsFight() {
+    // All fighters become valid targets before anyone selects an opponent.
+    for(uint k = 0; k < bots.length(); ++k)
+        if(MovementObjectExists(bots[k]) && roster.find(bots[k]) >= 0)
+            ReadCharacterID(bots[k]).ReceiveScriptMessage("set_combat_allowed true");
     for(uint k = 0; k < bots.length(); ++k) {
         if(!MovementObjectExists(bots[k]) || roster.find(bots[k]) < 0) {
             continue;
         }
         MovementObject@ bot = ReadCharacterID(bots[k]);
-        bot.ReceiveScriptMessage("set_combat_allowed true");
         for(uint j = 0; j < roster.length(); ++j) {
             if(roster[j] != bots[k] && MovementObjectExists(roster[j])) {
                 bot.ReceiveScriptMessage("notice " + roster[j]);

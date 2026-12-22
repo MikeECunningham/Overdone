@@ -564,6 +564,7 @@ float BulletObject::GetMomentOfInertia(const vec3 &axis) {
 }
 
 bool BulletObject::IsActive() {
+    if (!body) return false;
     int activation_state = body->getActivationState();
     return (activation_state == ACTIVE_TAG || activation_state == DISABLE_DEACTIVATION);
 }

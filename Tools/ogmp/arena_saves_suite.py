@@ -135,6 +135,9 @@ def arena_saves(ctx):
     # retain their physical inputs and their unit's score and gear template.
     legacy_rules = json.loads(json.dumps(ongoing))
     legacy_rules["session_mods"]["og-online-progression"]["version"] = "1"
+    # The old default was personal wallets. A shared-wallet v1 card
+    # necessarily stored this choice even if the current default omits it.
+    legacy_rules["rules"]["mode_settings"][ARENA]["progression_shared"] = 1
     legacy_rules["rules"]["mode_settings"][ARENA]["progression_combat"] = 1
     card(host, 1).write_text(json.dumps(legacy_rules))
     _code(host, "SessionLoad(1);")
@@ -169,6 +172,7 @@ def arena_saves(ctx):
     legacy["progression"] = mods["og-online-progression"]["runtime"]
     legacy["rules"]["challenge"] = mods["og-online-scaling"]["runtime"]
     legacy["rules"]["challenge"]["modes"] = legacy["rules"].pop("mode_settings")
+    legacy["rules"]["challenge"]["modes"][ARENA]["progression_shared"] = 1
     legacy["rules"]["challenge"]["modes"][ARENA]["progression_combat"] = 0
     legacy["world"]["arena"]["phase"] = 5
     legacy["progression"]["open"] = True

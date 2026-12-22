@@ -45,8 +45,66 @@ fn verify(version: u32) -> Result {
     drop(scene);
     unsafe { DestroyWindow(window) }.map_err(super::adapter::error)
 }
+// Simulate a driver recycling a tiled render target through a round
+// transition. The top-left quarter is the only area the new scene writes.
+// Name reuse, resizing and mip aliases must not leak an old frame or
+// overwrite a previous draw in the same target.
+fn clipped_first_frame(d: &mut dyn Device) -> Result {
+    let mut images = Images::default();
+    let mut compiler = Compiler::default();
+    let mut screen = Screen::default();
+    for size in [128, 134, 130, 128, 134, 130] {
+        images.create(7, TEXTURE_2D);
+        images.allocate(d, 7, 2, RGBA8, [size, size, 1], 1)?;
+        let (view, _) = images.get(7)?;
+        let mut poison = Surface {
+            width: size,
+            height: size,
+            count: 1,
+            samples: 1,
+            ..Default::default()
+        };
+        poison.colors[0] = View { levels: 1, ..view };
+        // Bypass the engine's knowledge of which areas have been written.
+        d.clear(&poison, Some([1., 0., 1., 1.]), false)?;
+        let mut target = Target {
+            count: 1,
+            ..Default::default()
+        };
+        target.colors[0].texture = 7;
+        let dst = images.target(d, &target)?;
+        let half = (size / 2) as i32;
+        screen.clear(
+            d,
+            &mut compiler,
+            &dst,
+            Some([0., 1., 0., 1.]),
+            false,
+            Some([0, 0, half, half]),
+        )?;
+        images.create(8, TEXTURE_2D);
+        images.alias(d, 8, 7, View { levels: 1, ..view })?;
+        images.delete(d, 7);
+        let mut pixel = [255; 4];
+        images.transfer(
+            d,
+            8,
+            0,
+            [size - 1, size - 1, 0],
+            [1; 3],
+            Transfer::Read(&mut pixel),
+        )?;
+        assert_eq!(pixel, [0; 4]);
+        images.transfer(d, 8, 0, [0; 3], [1; 3], Transfer::Read(&mut pixel))?;
+        assert_eq!(pixel, [0, 255, 0, 255]);
+        images.delete(d, 8);
+    }
+    Ok(())
+}
+
 fn check(d: &mut dyn Device) -> Result {
     compressed_mips(d)?;
+    clipped_first_frame(d)?;
     let mut compiler = Compiler::default();
     let mut images = Images::default();
     let mut screen = Screen::default();
@@ -62,8 +120,8 @@ fn check(d: &mut dyn Device) -> Result {
         }; 8],
         ..Default::default()
     };
-    let src = images.target(&target(1))?;
-    let dst = images.target(&target(2))?;
+    let src = images.target(d, &target(1))?;
+    let dst = images.target(d, &target(2))?;
     screen.clear(d, &mut compiler, &src, Some([0., 0., 1., 1.]), false, None)?;
     screen.clear(
         d,
@@ -95,7 +153,9 @@ fn check(d: &mut dyn Device) -> Result {
     assert_eq!(&data[data.len() - 4..], &[255, 0, 0, 255]);
     images.transfer(d, 3, 0, [0; 3], [64, 64, 1], Transfer::Write(&data))?;
     for (a, b, desc) in images.mipmap(3)? {
-        screen.mip(d, &mut compiler, a, b, desc)?
+        images.prepare(d, a)?;
+        screen.mip(d, &mut compiler, a, b, desc)?;
+        images.written(b);
     }
     let mut mip = vec![0; 16 * 16 * 4];
     images.transfer(d, 3, 2, [0; 3], [16, 16, 1], Transfer::Read(&mut mip))?;
@@ -156,7 +216,7 @@ fn indexed_depth(d: &mut dyn Device, compiler: &mut Compiler) -> Result {
     };
     target.colors[0].texture = 10;
     target.depth.texture = 11;
-    let dst = images.target(&target)?;
+    let dst = images.target(d, &target)?;
     d.clear(&dst, Some([0., 0., 1., 1.]), true)?;
     let mut input = Input {
         len: 1,

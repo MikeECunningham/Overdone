@@ -121,6 +121,19 @@ class LobbyModeChoice {
 
 array<LobbyModeChoice@> lobby_modes;
 array<LevelInfo@> solo_mod_menus;
+LevelInfo@ selected_launcher;
+
+bool LobbyCanLaunchMod() {
+    return single_player || (LobbyIsHost() && LobbyIsLocalOnly() && !LobbyMigrationBusy() &&
+                             lobby_players.length() == 1 && LobbyGetSaveSlot() < 0);
+}
+
+void LobbyQueueMod(LevelInfo@ menu) {
+    if(!LobbyCanLaunchMod()) return;
+    @selected_launcher = menu;
+    LobbyRoot(card_start);
+}
+
 bool lobby_maps_from_host = false;
 const array<string> kLandscapeForms = {"River valley", "Lake basin", "Rolling woods", "Lone mountain", "Dry canyons",
                                         "Long ridge", "Joined bowls", "Fen", "Coast"};
@@ -245,6 +258,7 @@ void LobbyGeneratedMaps(LobbyModeChoice@ mode, bool arena = false) {
 
 void LobbyReadModes() {
     lobby_modes.resize(0);
+    @selected_launcher = null;
     solo_mod_menus.resize(0);
     lobby_maps_from_host = Online_IsHosting();
     LobbyModeChoice@ freeplay = LobbyModeChoice();
@@ -382,6 +396,7 @@ void LobbyReadModes() {
 }
 
 int LobbySelectedMode() {
+    if(selected_launcher !is null) return -1;
     string current = LobbyGetMode();
     if(current == "team_deathmatch") current = "deathmatch";
     // Older saves of a local standalone game with multiple players have this id.
@@ -423,7 +438,9 @@ bool LobbyChooseMode(int index) {
        mode.MatchingMaps(current.substr(kRandomMapPrefix.length())).length() > 0) path = current;
     int layout = existing >= 0 || (path == current && LobbyLayoutAvailable(LobbyGetLayout())) ? LobbyGetLayout() : (LobbyGame(mode) == "PvP" && LobbyLayoutAvailable(2) ? 2 : 0);
     if(path.findFirst("@generate:land") == 0 || path == "@generate:arena") layout = 0;
-    return LobbySetSelection(mode.id, mode.campaign, path, mode.build, layout);
+    if(!LobbySetSelection(mode.id, mode.campaign, path, mode.build, layout)) return false;
+    @selected_launcher = null;
+    return true;
 }
 
 bool LobbyChooseMap(int mode_index, int map_index) {
@@ -447,6 +464,18 @@ bool LobbyChooseRandomMap(int mode_index, const string &in filter) {
 }
 
 bool StartSelectedLobbyMap() {
+    // Scripted main menus own the transition out of the local lobby. Only
+    // dispatch them here, after Start, with the current roster rechecked.
+    if(selected_launcher !is null) {
+        if(!LobbyCanLaunchMod()) return false;
+        LevelInfo@ menu = selected_launcher;
+        if(single_player) CancelSinglePlayerSetup();
+        else if(!LobbyTryLeave()) return false;
+        @selected_launcher = null;
+        if(menu.campaign_id != "") SetCampaignID(menu.campaign_id);
+        this_ui.SendCallback(menu.file);
+        return true;
+    }
     if(GetConfigValueInt("difficulty_preset_value") == 0) {
         array<string> presets = GetConfigValueOptions("difficulty_preset");
         int preset = presets.find(GetConfigValueString("difficulty_preset"));

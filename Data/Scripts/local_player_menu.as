@@ -1,5 +1,6 @@
 // Each local player owns a separate instance of this script and settings tree.
 // The native menu manager supplies that player's input and camera viewport.
+#include "lobby_party.as"
 #include "menu_common.as"
 #include "settings.as"
 #include "session_save_cards.as"
@@ -196,6 +197,35 @@ class PlayerTeamConfiguration : DropdownConfigurationBaseClass {
     }
 }
 
+class SpectatorConfiguration : DropdownConfigurationBaseClass {
+    uint seat;
+    bool queued;
+    array<uint> slots;
+    SpectatorConfiguration(uint id, bool next, const array<LobbyPlayer> &in players) {
+        seat = id;
+        queued = next;
+        @display_values = array<string>();
+        display_values.insertLast("Spectate");
+        display_values.insertLast("Join next round");
+        display_values.insertLast("Join now");
+        for(uint i=0; i<players.length(); ++i) {
+            if(!players[i].placeholder || players[i].bot) continue;
+            slots.insertLast(players[i].id);
+            display_values.insertLast("Join slot " + players[i].slot_index + " / Team " + players[i].team);
+        }
+    }
+    void SetCurrentValue(IMText@ label) {
+        current_option_index = queued ? 1 : 0;
+        label.setText(display_values[current_option_index]);
+    }
+    void SetConfigValue(string value) {
+        int index = display_values.find(value);
+        if(index < 0) return;
+        if(index < 3) LobbyPartyAction("admit",seat,2-index);
+        else LobbySwapSlots(seat,slots[index-3]);
+    }
+}
+
 class GuestProfileConfiguration : DropdownConfigurationBaseClass {
     uint seat;
     GuestProfileConfiguration(uint id, const array<string> &in available) {
@@ -290,6 +320,7 @@ void BuildPlayerTeamsMenu() {
     } else {
         PlayerTeamsNote(LobbyGetAllowLatecomers() ? "Late joining is open." : "Late joining is closed.", content);
     }
+    JSONValue party = PartySnapshot();
     array<string> occupied_profiles;
     for(uint i = 0; i < players.length(); ++i) {
         if(players[i].bot || players[i].placeholder) continue;
@@ -310,6 +341,9 @@ void BuildPlayerTeamsMenu() {
         row_content.setAlignment(CALeft, CATop);
         uint controls_before = controller_items.length();
         string name = player.placeholder ? "Waiting for a player" : player.name;
+        bool watching = PartyContains(party["watching"],player.id);
+        bool queued = PartyContains(party["next"],player.id);
+        if(watching) name += queued ? " (next round)" : " (spectator)";
         if(player.bot) name += " (bot)";
         if(player.host) name += " (host)";
         if(player.leader) name += " (local leader)";
@@ -336,7 +370,10 @@ void BuildPlayerTeamsMenu() {
                     DropdownConfiguration(GuestProfileConfiguration(player.id, available)));
             }
         }
-        if(player.placeholder || player.bot) {
+        if(watching && LobbyIsHost()) {
+            AddDropDown("Admission P" + (row+1), row_content,
+                        DropdownConfiguration(SpectatorConfiguration(player.id,queued,players)));
+        } else if(player.placeholder || player.bot) {
             if(LobbyIsHost()) {
                 IMDivider actions("bot_actions_" + player.id, DOHorizontal);
                 AddButton(player.bot ? "Vacate" : "Assign bot", actions, "null", button_background_diamond, false, 280.0f,

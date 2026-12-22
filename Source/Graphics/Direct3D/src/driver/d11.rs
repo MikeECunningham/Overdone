@@ -58,13 +58,20 @@ fn object<T>(f: impl FnOnce(*mut Option<T>) -> windows::core::Result<()>) -> Res
     f(&mut result).map_err(error)?;
     result.ok_or_else(|| "empty D3D11 object".into())
 }
-fn bounds(r: Region) -> D3D11_BOX {
+fn native_extent(image: Image, mip: u32) -> [u32; 3] {
+    image.copy_extent(0).map(|n| (n >> mip).max(1))
+}
+
+fn bounds(r: Region, image: Image) -> D3D11_BOX {
+    // A partial BC upload can reach the final block of a non-aligned mip.
+    // The pitch is block-based but the destination box is in texels.
+    let [width, height, _] = native_extent(image, r.mip);
     D3D11_BOX {
         left: r.x,
         top: r.y,
         front: r.z,
-        right: r.x + r.w,
-        bottom: r.y + r.h,
+        right: (r.x + r.w).min(width),
+        bottom: (r.y + r.h).min(height),
         back: r.z + r.d,
     }
 }
@@ -645,7 +652,7 @@ impl Device for D11 {
         self.unbind_images();
         let image = self.texture(r.id)?;
         let n = image.desc.subresource(r.mip, r.layer);
-        let area = bounds(r);
+        let area = bounds(r, image.desc);
         let region = if [r.w, r.h, r.d] == image.desc.copy_extent(r.mip) {
             None
         } else if image.desc.format.depth() {
@@ -669,14 +676,23 @@ impl Device for D11 {
         let image = self.texture(r.id)?;
         let desc = image.desc;
         let n = desc.subresource(r.mip, r.layer);
-        let [w, h, d] = desc.copy_extent(r.mip);
+        // BC subresources occupy whole blocks, but their logical dimensions
+        // can be smaller. A 2x2 mip copied to the top-left of a 4x4 texture
+        // is a partial block on the destination. Stage into an exact-size
+        // mip of the smallest legal, block-aligned resource instead.
+        let native = native_extent(desc, r.mip);
+        let shift = desc
+            .format
+            .block
+            .ilog2()
+            .saturating_sub((native[0] | native[1]).trailing_zeros());
         let staging = self.make_image(
             Image {
-                levels: 1,
+                levels: shift + 1,
                 layers: 1,
-                width: w,
-                height: h,
-                depth: d,
+                width: native[0] << shift,
+                height: native[1] << shift,
+                depth: if desc.volume() { native[2] << shift } else { 1 },
                 ..desc
             },
             true,
@@ -686,9 +702,9 @@ impl Device for D11 {
         // region on the CPU. The driver can pad rows and depth slices.
         unsafe {
             self.ctx
-                .CopySubresourceRegion(&staging, 0, 0, 0, 0, &image.raw, n, None);
+                .CopySubresourceRegion(&staging, shift, 0, 0, 0, &image.raw, n, None);
             self.ctx
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .Map(&staging, shift, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(error)?;
             for (i, out) in data.chunks_exact_mut(r.pitch as usize).enumerate() {
                 let z = r.z + i as u32 / r.rows;
@@ -702,7 +718,7 @@ impl Device for D11 {
                     out.len(),
                 );
             }
-            self.ctx.Unmap(&staging, 0);
+            self.ctx.Unmap(&staging, shift);
         }
         Ok(())
     }

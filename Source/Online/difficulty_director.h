@@ -4,8 +4,10 @@
 #include <Online/campaign_equipment.h>
 
 namespace DifficultyDirector {
-// Seven rank nibbles followed by three independent single-purchase drills.
-// Leave the sign bit free for script and JSON round trips.
+// Keep the seven ordinary rank nibbles in the low word, including the
+// old save format's three one-off purchases. Each tactical skill now has
+// a separate three-bit rank in the high word. Both words fit script ints.
+using Plan = int64_t;
 enum Option { Endurance,
               Power,
               Training,
@@ -14,21 +16,32 @@ enum Option { Endurance,
               ThrowDistance,
               ThrowSpeed,
               Judgment,
-              Pressure,
-              Interception,
+              Feints,
+              JumpKicks,
+              Aerial,
+              Throws,
               OptionCount };
-constexpr int limits[] = {12, 8, 6, 9, 3, 6, 6, 1, 1, 1};
-constexpr int Shift(Option option) { return option < Judgment ? 4 * option : 28 + option - Judgment; }
-inline int Rank(int plan, Option option) { return (plan >> Shift(option)) & (option < Judgment ? 15 : 1); }
-inline uint8_t Drills(int plan) { return (plan >> 28) & 7; }
+constexpr int DrillLimit = 5;
+constexpr int limits[] = {12, 8, 6, 9, 3, 6, 6, DrillLimit, DrillLimit, DrillLimit, DrillLimit, DrillLimit};
+constexpr int Shift(Option option) { return option < Judgment ? 4 * option : 32 + 3 * (option - Judgment); }
+inline int Rank(Plan plan, Option option) { return (plan >> Shift(option)) & (option < Judgment ? 15 : 7); }
+inline uint16_t Drills(Plan plan) { return uint16_t(plan >> 32); }
+inline bool ValidDrills(int drills) {
+    if (drills < 0 || drills >= (1 << (3 * (OptionCount - Judgment)))) return false;
+    for (int rank = drills; rank; rank >>= 3)
+        if ((rank & 7) > DrillLimit) return false;
+    return true;
+}
+inline Plan FromWords(int base, int drills) {
+    return (base & 0x0fffffff) | (Plan(ValidDrills(drills) ? drills : 0) << 32);
+}
 // A dagger costs one point. Replacing it with a sword, then a spear,
 // costs four more points at each step.
 constexpr int RankPrice(Option option, int rank) {
-    if (option >= Judgment) return option == Judgment ? 4 : 3;
     if (option == Armament) return rank == 1 ? 1 : 4;
     return option == Training || option == Protection ? 2 : 1;
 }
-inline int Cost(int plan) {
+inline int Cost(Plan plan) {
     int total = 0;
     for (int i = 0; i < OptionCount; ++i) {
         const Option option = Option(i);
@@ -38,7 +51,10 @@ inline int Cost(int plan) {
 }
 inline int Options(const CampaignDifficulty::Sample& s) {
     int mask = (s.stats || s.pressure > 0) ? (1 << Endurance) | (1 << Power) | (1 << ThrowDistance) | (1 << ThrowSpeed) : 0;
-    if (s.ai) mask |= (1 << Training) | (1 << Judgment) | (1 << Pressure) | (1 << Interception);
+    if (s.ai) {
+        mask |= 1 << Training;
+        for (int i = Judgment; i < OptionCount; ++i) mask |= 1 << i;
+    }
     if (s.armor) mask |= 1 << Protection;
     if (s.weapons) mask |= 1 << Armament;
     return mask;
@@ -49,8 +65,8 @@ inline int Credits(const CampaignDifficulty::Sample& s) {
     if (s.ai) party = std::max(party, 200.f * CampaignDifficulty::HumanAIAmount(s.humans));
     return std::max(-4, std::min(60, int(std::lround(s.pressure * 10.f + party))));
 }
-inline int Buy(int credits, int options, uint32_t seed) {
-    int plan = 0;
+inline Plan Buy(int credits, int options, uint32_t seed) {
+    Plan plan = 0;
     while (credits > 0) {
         int choices[OptionCount], n = 0;
         for (int i = 0; i < OptionCount; ++i) {
@@ -61,12 +77,12 @@ inline int Buy(int credits, int options, uint32_t seed) {
         if (!n) break;
         seed = CampaignEquipment::Mix(seed + 1);
         const Option choice = Option(choices[seed % n]);
-        plan += 1 << Shift(choice);
+        plan += Plan(1) << Shift(choice);
         credits -= RankPrice(choice, Rank(plan, choice));
     }
     return plan;
 }
-inline CampaignDifficulty::Factors Factors(int plan, float pressure, int ai_rate) {
+inline CampaignDifficulty::Factors Factors(Plan plan, float pressure, int ai_rate) {
     CampaignDifficulty::Factors out;
     const float relief = std::min(0.f, pressure);
     out.vitality = std::max(.75f, 1.f + relief + .22f * Rank(plan, Endurance));
@@ -74,7 +90,7 @@ inline CampaignDifficulty::Factors Factors(int plan, float pressure, int ai_rate
     out.ai = std::min(.06f, .006f * ai_rate * Rank(plan, Training));
     return out;
 }
-inline CampaignEquipment::Plan Equipment(int plan, uint32_t seed, int reserved) {
+inline CampaignEquipment::Plan Equipment(Plan plan, uint32_t seed, int reserved) {
     CampaignEquipment::Plan out;
     int pieces = Rank(plan, Protection);
     unsigned slot = CampaignEquipment::Mix(seed) % 9;

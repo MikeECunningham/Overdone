@@ -26,7 +26,7 @@ Use the same build and gameplay mods on every computer.
 
 ## Engine improvements
 
-- **Split-screen and lobbies** — Both hosts and guests can bring local players into the same online game. Each player gets a separate lobby slot. Hosts can assign teams, fill slots with bots, reserve places for friends and allow players to join mid-game.
+- **Split-screen and lobbies** — Both hosts and guests can bring local players into the same online game. Each local leader can ready up for their whole party. Hosts can reserve seats, add bots and let late arrivals play immediately, wait for the next round or spectate. The last match card shows the results and lets the host queue a rematch.
 - **[Netcode](Docs/Markdown/Multiplayer%20Networking.md#traffic-policy)** — Overdone smooths movement after packet loss and uses recent positions to check melee reach at the time of a swing. On busy connections, the host prioritizes combat and inventory updates and accounts for every split-screen player’s view.
 - **Windows graphics** — Overdone starts with DirectX 12 and falls back to DirectX 11. You can also choose Vulkan or OpenGL in **Settings → Screen → Renderer**.
 - **Game saves** — Choose **Continue** for the autosave or **Load game** to pick a save by screenshot. Multiplayer saves live on the host’s computer and restore the lobby rules and roster. Equipment and upgrades stay with each slot, so a friend can take over a missing player’s character.

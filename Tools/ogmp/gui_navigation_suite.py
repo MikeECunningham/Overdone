@@ -132,7 +132,10 @@ def _native_draft(ctx):
             if g.ui()['nav_window'].startswith('Players'): break
             g.key('Right')
         assert g.ui()['nav_window'].startswith('Players')
-        g.key('Space')  # Open the profile selector from the card row.
+        g.key('Right')  # Team picker to the slot options button.
+        g.key('Space')
+        g.wait(lambda: g.probe('seat_options') != '-1', 'open player options')
+        g.key('Space')  # Open the profile selector inside the modal.
         g.key('Down')
         g.key('Space')
         g.wait(lambda: g.probe('new_profile_seat') != '-1', 'inline New Profile editor')

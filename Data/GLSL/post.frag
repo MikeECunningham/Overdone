@@ -343,16 +343,17 @@ void main(void)
     vel_3d.y += vel_3d.z * screen_coord.y;
     vel_3d.z = 0.0;
     vel_3d *= 0.002;
-    color.xyz = vel_3d;
+    // No usable motion at a camera cut or an invalid depth sample. Keep
+    // non-finite values out of the half-float reduction chain.
+    color.xyz = (any(isnan(vel_3d)) || any(isinf(vel_3d))) ? vec3(0.0) : clamp(vel_3d, vec3(-1.0), vec3(1.0));
 #elif defined(APPLY_MOTION_BLUR)
     vec3 vel = texture( tex2, tex).rgb * motion_blur_mult;
     float depth = DistFromDepth(texture( tex1, tex).r);
     vec4 noise = textureLod( tex3, gl_FragCoord.xy / 256.0, 0.0 );
     float dist;
-    vec2 dominant_dir = normalize(textureLod( tex2, tex, 4.0).xy);
-    if(isnan(dominant_dir[0])){
-        dominant_dir = vec2(0.0);
-    }
+    vec2 axis = textureLod(tex2, tex, 4.0).xy;
+    float axis_length = dot(axis, axis);
+    vec2 dominant_dir = (axis_length > 0.0 && !isinf(axis_length)) ? axis * inversesqrt(axis_length) : vec2(0.0);
     color = vec4(0.0);
     vec4 base_color = textureLod( tex0, tex, 0.0);
     float total = 0.0001;

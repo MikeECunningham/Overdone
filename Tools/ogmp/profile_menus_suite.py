@@ -1,4 +1,4 @@
-"""Exercise the actual Settings cards/checkboxes and the second couch seat's four shortcuts."""
+"""Exercise the actual Profiles cards and checkboxes and the second couch seat's four shortcuts."""
 import json
 import shutil
 import time
@@ -39,9 +39,10 @@ def profile_menus(ctx):
             time.sleep(.14)
 
     try:
-        g.inst.bridge.call('menu', script='main_menu_settings.as')
+        g.code('imGUI.receiveMessage(IMMessage("Profiles"));')
         time.sleep(.5)
-        click('Category_Profiles')
+        assert g.probe('current_screen') == 'Profiles' and g.probe('category_elements.length()') == '0'
+        time.sleep(.5)
         click('profile_action_New profile')
         for char in ('P','I','P','Keypad 1'):
             g.key(char)
@@ -61,13 +62,19 @@ def profile_menus(ctx):
         click('profile_checkbox_primary_' + name, 'sub_controller_items')
         assert not primary()
         click('profile_checkbox_primary')
+        g.inst.bridge.call('menu', script='main_menu_settings.as')
+        time.sleep(.5)
         click('Category_Mod settings')
         click('profile_action_Friendly Progression')
         click('profile_checkbox_meta_progression')
-        click('Category_Profiles')
+        g.inst.bridge.call('menu', script='main_menu_profiles.as')
+        time.sleep(.5)
         assert profile()['meta'] and profile()['selected'].get('outfit.rabbit','turner') == 'turner'
         g.shot('profile_locked_cosmetics')
+        g.inst.bridge.call('menu', script='main_menu_settings.as')
+        time.sleep(.5)
         click('Category_Mod settings')
+        click('profile_action_Friendly Progression')
         click('profile_checkbox_meta_progression')
         click('profile_action_Session rules test')
         click('profile_action_More choices')
@@ -76,7 +83,8 @@ def profile_menus(ctx):
         mods = json.loads(g.probe('ProfileSettingsView()'))['mods']
         rules = next(mod for mod in mods if mod['id']=='session-rules')
         assert rules['settings'][0]['value']==7, rules
-        click('Category_Profiles')
+        g.inst.bridge.call('menu', script='main_menu_profiles.as')
+        time.sleep(.5)
         assert not profile()['meta'] and profile()['selected']['outfit.rabbit'] == 'guard'
         mod = 'og-online-progression'
         g.code(f'ProfileSetModSetting("{mod}","meta_progression",1); ProfileSetModSetting("{mod}","upgrade_progression",1);')
@@ -88,9 +96,10 @@ def profile_menus(ctx):
         saved['profiles'][name]['mods'][mod]['collection']['tokens'] = 4
         archive.write_text(json.dumps(saved))
         g.inst.start(reuse_profile=True)
-        g.inst.bridge.call('menu', script='main_menu_settings.as')
+        g.code('imGUI.receiveMessage(IMMessage("Profiles"));')
         time.sleep(.5)
-        click('Category_Profiles')
+        assert g.probe('current_screen') == 'Profiles' and g.probe('category_elements.length()') == '0'
+        time.sleep(.5)
         for kind in ('cosmetic', 'upgrade'):
             balance = profile()['tokens']
             click(f'profile_action_Roll {kind} (1)')
@@ -108,6 +117,10 @@ def profile_menus(ctx):
         g.wait(lambda: g.status()['online']['lobby_waiting'], 'host lobby')
         g.wait(lambda:any(w['name'].startswith('Players/') for w in g.ui()['windows']), 'lobby roster drawn')
         seat = next(r['id'] for r in g.status()['online']['players'] if r['host'])
+        def open_options(player):
+            g.code(f'LobbySeatOpen({player});')
+            g.wait(lambda: any(w['name']=='Player options' for w in g.ui()['windows']), 'slot options modal')
+        open_options(seat)
         def row():
             return json.loads(g.probe(f'LobbyProfileView({seat})'))
         def button_rect(kind):
@@ -116,7 +129,7 @@ def profile_menus(ctx):
             x,y,x2,y2 = map(float,box.split('|'))
             return (x,y,x2,y2) if x2 > x and y2 > y else None
         def visible_button(kind):
-            child = next(w for w in g.ui()['windows'] if w['name'].startswith('Players/'))
+            child = next(w for w in g.ui()['windows'] if w['name']=='Player options')
             left, top, right, bottom = child['rect']
             box = button_rect(kind)
             if box[3] > bottom - 1 and child['max_scroll_y'] > 0:
@@ -157,17 +170,23 @@ def profile_menus(ctx):
         assert g.probe(f'LobbyProfileEdit({seat},"select","","")') == 'true'
         g.code(f'ProfileSetModSetting("{mod}","meta_progression",0); ProfileSetModSetting("{mod}","upgrade_progression",0);')
         g.inst.bridge.call('pointer', enabled=False)
+        g.code('close_seat_options=true;')
+        g.wait(lambda: g.probe('seat_options')=='-1', 'close options before adding controller')
         g.inst.bridge.call('virtual_pad',action='attach',slot=0)
         time.sleep(.2)
         g.pad(0)
         g.wait(lambda: len(g.status()['online']['players'])==2,'second couch seat joins')
         other = next(r['id'] for r in g.status()['online']['players'] if r['local_index']==1)
+        open_options(other)
         # The slot owner can select a host-local profile.
         assert g.probe(f'LobbyProfileEdit({other},"select","","{name}")') == 'true'
         axis(5)
         assert g.probe(f'LobbyProfile({other}).category') == '0', 'an ordinary couch pad changed a profile'
         assert g.status()['menu_owner'] == 0
         assert g.probe(f'LobbyPromoteLeader({other})') == 'true'
+        # Handing off the device closes the previous controller's modal.
+        g.wait(lambda: g.status()['menu_owner']==1, 'new local leader owns input')
+        open_options(other)
         axis(5)
         g.wait(lambda: g.probe(f'LobbyProfile({other}).category')=='1', 'R2 opens mouse outfits')
         other_view = lambda: json.loads(g.probe(f'LobbyProfileView({other})'))

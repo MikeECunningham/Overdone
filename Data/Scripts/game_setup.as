@@ -6,6 +6,7 @@
 #include "multiplayer_lobby_modes.as"
 #include "lobby_difficulty.as"
 #include "lobby_profiles.as"
+#include "lobby_party.as"
 #include "lobby_cards.as"
 #include "lobby_rules.as"
 
@@ -21,12 +22,40 @@ string map_filter;
 string notice;
 bool leave_denied = false;
 int editing_name = -1;
+int seat_options = -1;
+string seat_options_uid;
+bool open_seat_options = false;
+bool close_seat_options = false;
+bool focus_name = false;
 string name_buffer;
 bool name_keyboard_open = false;
 bool focus_lobby_form = true;
 int lobby_leader_input = -1;
 string lobby_visible_hint;
 bool lobby_add_as_bot = true;
+JSONValue lobby_party;
+bool lobby_voting = false, auto_start_tried = false;
+
+#include "lobby_recap.as"
+
+// Lichenthrope supplies a local recording action here.
+void LobbyReplayAction(float height, float scale) {}
+
+void UpdatePartyReady() {
+    lobby_party = PartySnapshot();
+    lobby_voting = lobby_party["voting"].asBool() && selected_launcher is null;
+    if(!lobby_voting || lobby_party["remaining"].asInt() != 0) {
+        auto_start_tried = false;
+        return;
+    }
+    if(!auto_start_tried && Online_IsHosting() && LobbyCanStart()) {
+        auto_start_tried = true;
+        if(!StartSelectedLobbyMap()) {
+            notice = "Could not start. Check the selected map, then ready up again.";
+            LobbyPartyAction("ready",0,0);
+        }
+    }
+}
 
 bool HasFocus() { return false; }
 
@@ -40,6 +69,7 @@ bool CanGoBack() {
         editing_name = -1;
         return false;
     }
+    if(seat_options >= 0) { close_seat_options = true; return false; }
     if(LobbyBack()) return false;
     if(single_player || LobbyTryLeave()) return true;
     notice = "Use the lobby host's or local leader's controller to leave.";
@@ -68,7 +98,7 @@ void Initialize() {
     PlaySong("overgrowth_main");
     LobbyReadModes();
     LobbyRoot(0);
-    if(!single_player) lobby_players = LobbyPlayers();
+    if(!single_player) { lobby_players = LobbyPlayers(); lobby_party = PartySnapshot(); ReadLastMatch(); }
     lobby_revision = LobbySnapshotRevision();
     lobby_displayed_mode = LobbyGetMode();
     focus_lobby_form = true;
@@ -116,6 +146,7 @@ void Update() {
     if(GetInputPressed(controller_player, "menu_cancel")) {
         if(new_profile_seat >= 0) new_profile_seat = -1;
         else if(editing_name >= 0) editing_name = -1;
+        else if(seat_options >= 0) close_seat_options = true;
         else if(!ImGui_IsAnyPopupOpen()) this_ui.SendCallback("back");
     }
     uint revision = LobbySnapshotRevision();
@@ -129,6 +160,7 @@ void Update() {
         if(rebuild) LobbyReadModes();
         lobby_players = LobbyPlayers();
         lobby_revision = revision;
+        ReadLastMatch();
         string mode = LobbyGetMode();
         if(rebuild || mode != lobby_displayed_mode) {
             // Host migration can replace the map catalog, invalidating a pending selection.
@@ -136,7 +168,8 @@ void Update() {
             lobby_displayed_mode = mode;
         }
     }
-    LobbySetJoinInputEnabled(!LobbyMigrationBusy() && editing_name < 0 && new_profile_seat < 0 && !ImGui_IsAnyItemActive() && !ImGui_IsAnyPopupOpen());
+    UpdatePartyReady();
+    LobbySetJoinInputEnabled(!LobbyMigrationBusy() && seat_options < 0 && editing_name < 0 && new_profile_seat < 0 && !ImGui_IsAnyItemActive() && !ImGui_IsAnyPopupOpen());
 }
 
 void Resize() { imGUI.doScreenResize(); setBackGround(); }
@@ -245,11 +278,217 @@ void DrawLobbyHint(vec2 a, vec2 size, float scale) {
 }
 
 string LobbyInitialForm() {
-    return lobby_page == lp_players || (!LobbyIsHost() && lobby_page == lp_root) ? "Players" : "##lobby_cards";
+    return lobby_page == lp_players || (!LobbyIsHost() && lobby_page == lp_root && (!lobby_voting || lobby_compact)) ? "Players" : "##lobby_cards";
+}
+
+string LobbySeatRole(const LobbyPlayer &in player) {
+    if(PartyContains(lobby_party["watching"],player.id)) return "Spectator";
+    if(player.placeholder) return "Available player slot";
+    if(player.bot) return "Computer-controlled player";
+    string label = (player.local ? "Couch P" : "Remote P") + (player.local_index+1);
+    if(player.host) label += "   /   Host";
+    if(player.leader) label += "   /   Local leader";
+    if(!player.connected) label += "   /   Disconnected";
+    return label;
+}
+
+void LobbySeatOpen(uint id) {
+    for(uint i=0; i<lobby_players.length(); ++i) {
+        if(lobby_players[i].id != id) continue;
+        seat_options = int(id);
+        seat_options_uid = lobby_players[i].slot_uid;
+        open_seat_options = true;
+        close_seat_options = false;
+        return;
+    }
+}
+
+void DrawSeatControls(const LobbyPlayer &in player, float scale) {
+    int locals = LocalPlayers();
+    bool show_handicaps = LobbyHasProgression() && LobbyGetModeSetting("progression") != 0;
+    float width = ImGui_GetContentRegionAvailWidth();
+    vec2 row_top = ImGui_GetCursorScreenPos();
+    LobbyProfileRow@ profile;
+    if(!player.bot && !player.placeholder && player.connected) {
+        @profile = LobbyProfile(player.id);
+        DrawProfileSelector(profile, scale);
+    } else {
+        array<string> slot_types = {"Bot", "Open slot"};
+        int slot_type = player.bot ? 0 : 1;
+        ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy() || (!player.bot && !player.placeholder));
+        ImGui_PushItemWidth(-1.0f);
+        if(MPCombo("##slot_type", slot_type, slot_types)) LobbySetSlotPlayer(player.id, slot_type == 1);
+        ImGui_PopItemWidth();
+        ImGui_EndDisabled();
+        LobbyHint("A player placeholder waits for a joining human. The slot keeps its unit and upgrades.");
+    }
+    if(!player.host && !player.bot && !player.placeholder) {
+        bool watching = PartyContains(lobby_party["watching"],player.id);
+        ImGui_BeginDisabled(LobbyMigrationBusy() || !(LobbyIsHost() || (player.local && LobbyCanManageLocal())));
+        if(MPCheckbox("Spectate",watching)) LobbyPartyAction("admit",player.id,watching ? 2 : 0);
+        ImGui_EndDisabled();
+        LobbyHint("Watch from this screen without joining the fight. The host can bring you in from Players.");
+    }
+    if(player.local && !player.bot && locals > 1) {
+        array<string> screens;
+        for(int i=1; i<=locals; ++i) screens.insertLast("Screen " + i);
+        int screen = min(locals - 1, max(0, player.screen - 1));
+        ImGui_BeginDisabled(LobbyMigrationBusy() || !LobbyCanManageLocal());
+        ImGui_PushItemWidth(-1);
+        if(MPCombo("##screen", screen, screens)) LobbySetPlayerScreen(player.id, screen + 1);
+        ImGui_PopItemWidth();
+        ImGui_EndDisabled();
+        LobbyHint("Choose a split screen. Occupants swap places.");
+    }
+    if(player.bot) {
+        float row_width = ImGui_GetContentRegionAvailWidth();
+        float label_width = ImGui_CalcTextSize("Skill").x + ImGui_CalcTextSize("AI").x;
+        float skill_width = floor((row_width - label_width - 16) * .56f);
+        ImGui_AlignTextToFramePadding();
+        ImGui_TextColored(kLobbyDim, "Skill");
+        ImGui_SameLine(0,4);
+        array<string> presets = {"Lobby", "Mode", "Casual", "Hardcore", "Expert", "Insane"};
+        int choice = player.bot_difficulty;
+        ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
+        ImGui_PushItemWidth(skill_width);
+        if(MPCombo("##bot_difficulty", choice, presets)) LobbySetBotDifficulty(player.id, choice);
+        ImGui_PopItemWidth();
+        ImGui_EndDisabled();
+        LobbyHint("Bot difficulty. Lobby follows the base difficulty. Mode uses the mode's starting difficulty (Casual in Survival).");
+        ImGui_SameLine(0,8);
+        ImGui_AlignTextToFramePadding();
+        ImGui_TextColored(kLobbyDim, "AI");
+        ImGui_SameLine(0,4);
+        array<string> styles = {"Lobby", "Mode", "PvE", "PvP"};
+        int style = player.bot_ai;
+        ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
+        ImGui_PushItemWidth(-1.0f);
+        if(MPCombo("##bot_ai", style, styles)) LobbySetBotAIStyle(player.id, style);
+        ImGui_PopItemWidth();
+        ImGui_EndDisabled();
+        LobbyHint("Bot AI style. Lobby uses the host selection. Mode uses the game mode's AI style.");
+    }
+    if(profile !is null) {
+        DrawLobbyCosmetics(profile, scale);
+        if(profile.problem != "") ImGui_TextColored(kLobbyWarn, profile.problem);
+    }
+    array<string> assign_names = {"Assign player"};
+    array<uint> assign_ids;
+    for(uint who = 0; who < lobby_players.length(); ++who) {
+        if(!lobby_players[who].bot && !lobby_players[who].placeholder && lobby_players[who].id != player.id) {
+            assign_names.insertLast(lobby_players[who].name + " / slot " + lobby_players[who].slot_index);
+            assign_ids.insertLast(lobby_players[who].id);
+        }
+    }
+    if(show_handicaps && !player.bot) {
+        bool handicap = LobbyGetPlayerHandicap(player.id);
+        ImGui_BeginDisabled(!LobbyCanSetPlayerHandicap(player.id));
+        if(MPCheckbox("XP handicap", handicap)) LobbySetPlayerHandicap(player.id, handicap);
+        ImGui_EndDisabled();
+        LobbyHint("Defeat awards committed XP to " + LobbyShortName(player.name) + " (slot " + player.slot_index + "). Shared upgrades credit their team's wallet.");
+    }
+    // Size the actions as a single row, reclaiming space for unavailable actions.
+    bool can_assign = assign_ids.length() > 0;
+    bool rename_slot = player.bot || player.placeholder;
+    bool remove_slot = !LobbyMigrationBusy() && LobbyCanRemovePlayer(player.id);
+    float actions = ImGui_GetContentRegionAvailWidth();
+    float gap = 4;
+    float height = ImGui_GetFrameHeight();
+    float unit = (actions - gap * max(0, (can_assign ? 1 : 0) + (rename_slot ? 1 : 0) + (remove_slot ? 1 : 0) - 1)) /
+                 max(1.0f, (can_assign ? 1.55f : 0) + (rename_slot ? .85f : 0) + (remove_slot ? 1.25f : 0));
+    if(can_assign) {
+        int assignment = 0;
+        ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
+        ImGui_PushItemWidth(floor(unit * 1.55f));
+        if(MPCombo("##slot_player", assignment, assign_names) && assignment > 0) LobbySwapSlots(assign_ids[assignment - 1], player.id);
+        ImGui_PopItemWidth();
+        ImGui_EndDisabled();
+        LobbyHint("Assign a player to this slot. Occupants swap and upgrades stay with their slots.");
+    }
+    if(rename_slot) {
+        if(can_assign) ImGui_SameLine(0,gap);
+        ImGui_BeginDisabled(!LobbyCanRenamePlayer(player.id) || LobbyMigrationBusy());
+        if(MPButton("Rename", vec2(remove_slot ? floor(unit * .85f) : -1, height))) {
+            editing_name = int(player.id);
+            focus_name = true;
+            name_buffer = player.name;
+            name_keyboard_open = LobbyCurrentLocalPlayerIndex() != GetLocalKeyboardPlayerIndex();
+        }
+        ImGui_EndDisabled();
+        LobbyHint("Rename this slot.");
+    }
+    if(remove_slot) {
+        if(can_assign || rename_slot) ImGui_SameLine(0,gap);
+        string label = !rename_slot && !player.local && player.leader ? "Kick client" : "Remove";
+        if(MPButton(label, vec2(-1, height)) && LobbyRemovePlayer(player.id)) close_seat_options = true;
+        if(rename_slot) LobbyHint("Remove this slot from the lobby.");
+    }
+    if(!player.bot && !LobbyMigrationBusy() && LobbyCanPromoteHost(player.id)) {
+        if(MPButton("Make host", vec2(-1.0f, 30.0f * scale))) LobbyPromoteHost(player.id);
+        LobbyHint("Transfer match control to this player. Choosing a remote player also transfers network hosting.");
+    }
+    if(!player.bot && !LobbyMigrationBusy() && LobbyCanPromoteLeader(player.id)) {
+        if(MPButton("Make local leader", vec2(-1.0f, 30.0f * scale))) LobbyPromoteLeader(player.id);
+        LobbyHint("Let this player manage this computer's screens, names, and local players.");
+    }
+    if(profile !is null) {
+        vec2 bottom = ImGui_GetCursorScreenPos();
+        DrawProfileReveal(profile, row_top, vec2(row_top.x + width, bottom.y), scale);
+    }
+}
+
+// The modal belongs to the parent form, outside the scrolling child. It
+// follows a slot by identity and closes if its occupant or slot disappears.
+void DrawSeatModal(float scale) {
+    if(seat_options < 0) return;
+    int index = -1;
+    for(uint i=0; i<lobby_players.length(); ++i) {
+        if(lobby_players[i].id == uint(seat_options) && lobby_players[i].slot_uid == seat_options_uid) index = i;
+    }
+    if(open_seat_options) {
+        ImGui_OpenPopup("Player options");
+        open_seat_options = false;
+    }
+    vec2 screen = ImGui_GetDisplaySize();
+    bool keyboard = (editing_name >= 0 && name_keyboard_open) || (new_profile_seat >= 0 && profile_keyboard);
+    float height = keyboard ? 650 : index >= 0 && (lobby_players[index].bot || lobby_players[index].placeholder) ? 338 : 520;
+    vec2 size(min(screen.x-30, max(455.0f,620*scale)),min(screen.y-30,height*scale));
+    ImGui_SetNextWindowPos((screen-size)*.5f,ImGuiSetCond_Always);
+    ImGui_SetNextWindowSize(size,ImGuiSetCond_Always);
+    if(ImGui_BeginPopupModal("Player options", ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar |
+                            ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        MPWindowScale(scale);
+        MPPanelBackground();
+        bool nested = ImGui_IsAnyPopupOpen();
+        if(index >= 0) {
+            LobbyPlayer player = lobby_players[index];
+            ImGui_PushID(seat_options);
+            ImGui_PushMenuFont(true);
+            ImGui_TextColored(vec4(LobbyTeamColor(player.team)*.7f+vec3(.3f),1),player.name);
+            ImGui_PopFont();
+            ImGui_TextColored(kLobbyDim,"Slot " + player.slot_index + "   /   " + LobbySeatRole(player));
+            ImGui_Separator();
+            if(editing_name >= 0) DrawNameForm(scale);
+            else {
+                DrawSeatControls(player,scale);
+                if(MPButton("Done",vec2(-1,38*scale))) close_seat_options = true;
+                LobbyHint("Return to the roster.");
+            }
+            ImGui_PopID();
+            if(lobby_visible_hint != "") ImGui_TextWrapped(lobby_visible_hint);
+        }
+        if(index < 0 || (close_seat_options && !nested)) ImGui_CloseCurrentPopup();
+        ImGui_EndPopup();
+    }
+    close_seat_options = false;
+    if(!ImGui_IsPopupOpen("Player options")) {
+        seat_options = editing_name = new_profile_seat = -1;
+        seat_options_uid = "";
+    }
 }
 
 void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) {
-    bool compact_players = size.y < 400.0f;
+
     float footer_height = 76.0f*scale + 30;
     bool fixed_footer = size.y >= footer_height + 120.0f * scale;
     float roster_height = fixed_footer ? size.y - footer_height : size.y;
@@ -257,225 +496,81 @@ void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) 
     ImGui_PushMenuFont(true);
     ImGui_TextColored(kLobbyTitle,"PLAYERS    /    " + lobby_players.length() + (lobby_players.length() == 1 ? " slot" : " slots"));
     ImGui_PopFont();
-    ImGui_TextColored(kLobbyDim, compact_players ? "Controllers: press any button. Keyboard: Enter." :
-        "Unassigned controllers: press any button. Keyboard: press Enter to join.");
+    if(lobby_voting) {
+        int remaining = lobby_party["remaining"].asInt();
+        string summary = lobby_party["ready"].size() + " / " + lobby_party["parties"].size() + " parties ready";
+        ImGui_TextColored(kLobbyTitle, summary + (remaining < 0 ? "" : "   /   Starting in " + ((remaining+999)/1000) + "s"));
+        LobbyHint("Each local leader readies their party. Choose Unready during the countdown to stop it.");
+    }
+    ImGui_TextColored(kLobbyDim, "Join with Enter or a controller button.");
     LobbyHint("Press any button on an unassigned controller to join. Keyboard users press Enter.");
     ImGui_Spacing();
-    int locals = LocalPlayers();
-    bool show_handicaps = LobbyHasProgression() && LobbyGetModeSetting("progression") != 0;
     if(fixed_footer) ImGui_BeginChild("player_list", vec2(0), true, ImGuiWindowFlags_NavFlattened);
-    MPWindowScale(1.0f);
-    ImGui_PushStyleVar(ImGuiStyleVar_ItemSpacing, vec2(10.0f, 5.0f));
-    if(focus_lobby_form && LobbyInitialForm() == "Players") {
-        ImGui_SetWindowFocus();
+    MPWindowScale(min(1.25f, max(.8f,scale)));
+    ImGui_PushStyleVar(ImGuiStyleVar_ItemSpacing, vec2(5.0f, 3.0f));
+    bool focus = focus_lobby_form && LobbyInitialForm() == "Players";
+    if(focus) ImGui_SetWindowFocus();
+    // Sort only the display indices. Slots, screens and input ownership
+    // must keep their order when a player changes team.
+    array<uint> rows;
+    int teams = int(lobby_players.length());
+    for(uint i = 0; i < lobby_players.length(); ++i) {
+        int team = lobby_players[i].team;
+        teams = max(teams, team);
+        uint pos = rows.length();
+        while(pos > 0 && lobby_players[rows[pos-1]].team > team) --pos;
+        rows.insertAt(pos,i);
     }
     float width = ImGui_GetContentRegionAvailWidth();
-    ImGui_Columns(3, false);
-    float team_width = min(width * 0.26f, 120.0f * scale);
-    float screen_width = min(width * 0.25f, 110.0f * scale);
-    ImGui_SetColumnWidth(0, width - team_width - screen_width);
-    ImGui_SetColumnWidth(1, team_width);
-    ImGui_TextColored(kLobbyDim, "Slot / Player");
-    ImGui_NextColumn();
-    ImGui_TextColored(kLobbyDim, "Team");
-    ImGui_NextColumn();
-    ImGui_TextColored(kLobbyDim, "Screen");
-    ImGui_NextColumn();
-    ImGui_Separator();
-    array<string> teams;
-    int team_choices = int(lobby_players.length());
-    for(uint i = 0; i < lobby_players.length(); ++i) team_choices = max(team_choices, lobby_players[i].team);
-    for(int i = 0; i < team_choices; ++i) {
-        teams.insertLast("" + (i + 1));
-    }
-    array<string> screens;
-    for(int i = 0; i < locals; ++i) {
-        screens.insertLast("" + (i + 1));
-    }
-    for(uint i = 0; i < lobby_players.length(); ++i) {
-        LobbyPlayer player = lobby_players[i];
+    ImGui_PushMenuFont(true);
+    float h = ImGui_GetFrameHeight();
+    ImGui_PopFont();
+    float more = max(38.0f,h*1.25f);
+    float team_width = min(width*.34f,max(87.0f,mp_window_scale*100));
+    float label = width-team_width-more-10;
+    float role = min(label*.46f, ImGui_CalcTextSize("Player").x+24);
+    for(uint i = 0; i < rows.length(); ++i) {
+        LobbyPlayer player = lobby_players[rows[i]];
         ImGui_PushID(int(player.id));
-        vec2 row_top = ImGui_GetCursorScreenPos();
-        vec3 team_color = LobbyTeamColor(player.team);
-        vec4 accent(team_color * (player.bot ? 0.42f : 0.8f) + vec3(player.bot ? 0.28f : 0.2f), 1.0f);
-        ImDrawList_AddRectFilled(row_top-vec2(3,2), row_top+vec2(ImGui_GetContentRegionAvailWidth()+3, ImGui_GetTextLineHeight()+2),
-                                 ImGui_GetColorU32(vec4(accent.x, accent.y, accent.z, player.bot ? 0.10f : 0.20f)));
-        ImGui_PushTextWrapPos(0.0f);
-        ImGui_TextColored(accent, player.slot_index + " / " + player.name);
-        ImGui_PopTextWrapPos();
-        LobbyHint(player.placeholder ? "Available player slot." : player.bot ? "Computer-controlled teammate." : "Connected player.");
-        string association = player.placeholder ? "Available player slot" : player.bot ? "Bot" : (player.local ? "Couch P" : "Remote P") + (player.local_index + 1);
-        if(player.host || player.leader) {
-            association += "\n" + (player.host && player.leader ? "Host / Leader" : player.host ? "Host" : "Local leader");
-        }
-        if(!player.bot && !player.placeholder && !player.connected) {
-            association += "\nDisconnected";
-        }
-        if(!player.bot && !player.placeholder) {
-            ImGui_TextColored(accent, association);
-            LobbyHint("The host controls the match. The local leader manages this computer’s players and screens.");
-        }
-        float selector_y = ImGui_GetCursorScreenPos().y;
-        LobbyProfileRow@ profile;
-        if(!player.bot && !player.placeholder && player.connected) {
-            @profile = LobbyProfile(player.id);
-            DrawProfileSelector(profile, scale);
-        } else {
-            array<string> slot_types = {"Bot", "Open slot"};
-            int slot_type = player.bot ? 0 : 1;
-            ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy() || (!player.bot && !player.placeholder));
-            ImGui_PushItemWidth(-1.0f);
-            if(MPCombo("##slot_type", slot_type, slot_types)) LobbySetSlotPlayer(player.id, slot_type == 1);
-            ImGui_PopItemWidth();
-            ImGui_EndDisabled();
-            LobbyHint("A player placeholder waits for a joining human. The slot keeps its unit and upgrades.");
-        }
-        ImGui_NextColumn();
-        // Align the Team and Screen selectors so Left/Right stays on this row.
-        ImGui_Dummy(vec2(0.0f, max(0.0f, selector_y - ImGui_GetCursorScreenPos().y - 5.0f)));
-        int team = min(int(teams.length()) - 1, max(0, player.team - 1));
+        vec3 color = LobbyTeamColor(player.team);
+        vec4 accent(color * (player.bot ? .40f : .70f) + vec3(player.bot ? .49f : .30f),1);
+        vec2 a = ImGui_GetCursorScreenPos();
+        ImDrawList_AddRectFilled(a,a+vec2(width,h),ImGui_GetColorU32(vec4(color,player.bot ? .09f : .18f)));
+        bool next = i+1 < rows.length() && lobby_players[rows[i+1]].team == player.team;
+        ImDrawList_AddRectFilled(a,a+vec2(4,h+(next ? 3 : 0)),ImGui_GetColorU32(vec4(color,1)));
+        if(player.host || player.leader)
+            ImDrawList_AddCircleFilled(a+vec2(11,h*.5f),3.6f,
+                ImGui_GetColorU32(player.host ? vec4(1,.77f,.3f,1) : kLobbyTitle));
+        bool watching = PartyContains(lobby_party["watching"],player.id);
+        bool ready = lobby_voting && PartyContains(lobby_party["ready_players"],player.id);
+        string status = player.bot ? "Bot" : player.placeholder ? "Open" : watching ? "Watch" : "Player";
+        if(ready) ImDrawList_AddRectFilled(a+vec2(role+5,h-3),a+vec2(label,h-1),ImGui_GetColorU32(vec4(.47f,1,.63f,1)));
+        LobbyCaption(status,a+vec2(18,0),a+vec2(role,h),player.connected || player.bot ? accent : kLobbyDim);
+        LobbyCaption(player.name,a+vec2(role+6,0),a+vec2(label,h),player.bot || player.placeholder ? accent : vec4(1));
+        ImGui_Dummy(vec2(label,h));
+        LobbyHint("Slot " + player.slot_index + "   /   " + player.name + "   /   " + LobbySeatRole(player));
+        ImGui_SameLine(0,5);
+        int team = min(teams-1,max(0,player.team-1));
         ImGui_BeginDisabled(LobbyMigrationBusy() || !LobbyCanSetPlayerTeam(player.id));
-        ImGui_PushItemWidth(-1.0f);
-        if(MPTeamCombo(team, int(teams.length()))) {
-            LobbySetPlayerTeam(player.id, team + 1);
-        }
-        LobbyHint("Choose a team and its color. Host permissions determine who can edit.");
+        ImGui_PushItemWidth(team_width);
+        if(MPTeamCombo(team,teams)) LobbySetPlayerTeam(player.id, team+1);
         ImGui_PopItemWidth();
         ImGui_EndDisabled();
-        ImGui_NextColumn();
-        ImGui_Dummy(vec2(0.0f, max(0.0f, selector_y - ImGui_GetCursorScreenPos().y - 5.0f)));
-        if(player.bot || player.placeholder) {
-            ImGui_TextColored(kLobbyDim, "None");
-            LobbyHint("Bots do not need screens.");
-        } else if(player.local) {
-            int screen = min(locals - 1, max(0, player.screen - 1));
-            ImGui_BeginDisabled(LobbyMigrationBusy() || !LobbyCanManageLocal());
-            ImGui_PushItemWidth(-1.0f);
-            if(MPCombo("##screen", screen, screens)) {
-                LobbySetPlayerScreen(player.id, screen + 1);
-            }
-            LobbyHint("Choose a screen; occupied positions swap players. Local leader only.");
-            ImGui_PopItemWidth();
-            ImGui_EndDisabled();
-        } else {
-            array<string> remote_screen = {"None"};
-            int none = 0;
-            ImGui_BeginDisabled(true);
-            ImGui_PushItemWidth(-1.0f);
-            MPCombo("##screen", none, remote_screen);
-            LobbyHint("This player's local leader assigns screens on their computer.");
-            ImGui_PopItemWidth();
-            ImGui_EndDisabled();
+        LobbyHint("Change team for " + player.name + ". Slots and upgrades stay together.");
+        ImGui_SameLine(0,5);
+        if(ImGui_Button("...",vec2(more,h))) LobbySeatOpen(player.id);
+        if(focus && i == 0) {
+            ImGui_SetItemDefaultFocus();
+            ImGui_SetKeyboardFocusHere(-1);
+            focus_lobby_form = false;
         }
-        ImGui_NextColumn();
-        ImGui_Columns(1);
-        if(player.bot) {
-            float row_width = ImGui_GetContentRegionAvailWidth();
-            float label_width = ImGui_CalcTextSize("Skill").x + ImGui_CalcTextSize("AI").x;
-            float skill_width = floor((row_width - label_width - 16) * .56f);
-            ImGui_AlignTextToFramePadding();
-            ImGui_TextColored(kLobbyDim, "Skill");
-            ImGui_SameLine(0,4);
-            array<string> presets = {"Lobby", "Mode", "Casual", "Hardcore", "Expert", "Insane"};
-            int choice = player.bot_difficulty;
-            ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
-            ImGui_PushItemWidth(skill_width);
-            if(MPCombo("##bot_difficulty", choice, presets)) LobbySetBotDifficulty(player.id, choice);
-            ImGui_PopItemWidth();
-            ImGui_EndDisabled();
-            LobbyHint("Bot difficulty. Lobby follows the base difficulty. Mode uses the mode's starting difficulty (Casual in Survival).");
-            ImGui_SameLine(0,8);
-            ImGui_AlignTextToFramePadding();
-            ImGui_TextColored(kLobbyDim, "AI");
-            ImGui_SameLine(0,4);
-            array<string> styles = {"Lobby", "Mode", "PvE", "PvP"};
-            int style = player.bot_ai;
-            ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
-            ImGui_PushItemWidth(-1.0f);
-            if(MPCombo("##bot_ai", style, styles)) LobbySetBotAIStyle(player.id, style);
-            ImGui_PopItemWidth();
-            ImGui_EndDisabled();
-            LobbyHint("Bot AI style. Lobby uses the host selection. Mode uses the game mode's AI style.");
-        }
-        if(profile !is null) {
-            DrawLobbyCosmetics(profile, scale);
-            if(profile.problem != "") ImGui_TextColored(kLobbyWarn, profile.problem);
-            vec2 bottom = ImGui_GetCursorScreenPos();
-            DrawProfileReveal(profile, row_top, vec2(row_top.x + width, bottom.y), scale);
-        }
-        array<string> assign_names = {"Assign player"};
-        array<uint> assign_ids;
-        for(uint who = 0; who < lobby_players.length(); ++who) {
-            if(!lobby_players[who].bot && !lobby_players[who].placeholder && lobby_players[who].id != player.id) {
-                assign_names.insertLast(lobby_players[who].name + " / slot " + lobby_players[who].slot_index);
-                assign_ids.insertLast(lobby_players[who].id);
-            }
-        }
-        if(show_handicaps && !player.bot) {
-            bool handicap = LobbyGetPlayerHandicap(player.id);
-            ImGui_BeginDisabled(!LobbyCanSetPlayerHandicap(player.id));
-            if(MPCheckbox("XP handicap", handicap)) LobbySetPlayerHandicap(player.id, handicap);
-            ImGui_EndDisabled();
-            LobbyHint("Defeat awards committed XP to " + LobbyShortName(player.name) + " (slot " + player.slot_index + "). Shared upgrades credit their team's wallet.");
-        }
-        // Size the actions as a single row, reclaiming space for unavailable actions.
-        bool can_assign = assign_ids.length() > 0;
-        bool rename_slot = player.bot || player.placeholder;
-        bool remove_slot = !LobbyMigrationBusy() && LobbyCanRemovePlayer(player.id);
-        float actions = ImGui_GetContentRegionAvailWidth();
-        float gap = 4;
-        float height = ImGui_GetFrameHeight();
-        float unit = (actions - gap * max(0, (can_assign ? 1 : 0) + (rename_slot ? 1 : 0) + (remove_slot ? 1 : 0) - 1)) /
-                     max(1.0f, (can_assign ? 1.55f : 0) + (rename_slot ? .85f : 0) + (remove_slot ? 1.25f : 0));
-        if(can_assign) {
-            int assignment = 0;
-            ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
-            ImGui_PushItemWidth(floor(unit * 1.55f));
-            if(MPCombo("##slot_player", assignment, assign_names) && assignment > 0) LobbySwapSlots(assign_ids[assignment - 1], player.id);
-            ImGui_PopItemWidth();
-            ImGui_EndDisabled();
-            LobbyHint("Assign a player to this slot. Occupants swap and upgrades stay with their slots.");
-        }
-        if(rename_slot) {
-            if(can_assign) ImGui_SameLine(0,gap);
-            ImGui_BeginDisabled(!LobbyCanRenamePlayer(player.id) || LobbyMigrationBusy());
-            if(MPButton("Rename", vec2(remove_slot ? floor(unit * .85f) : -1, height))) {
-                editing_name = int(player.id);
-                name_buffer = player.name;
-                name_keyboard_open = LobbyCurrentLocalPlayerIndex() != GetLocalKeyboardPlayerIndex();
-            }
-            ImGui_EndDisabled();
-            LobbyHint("Rename this slot.");
-        }
-        if(remove_slot) {
-            if(can_assign || rename_slot) ImGui_SameLine(0,gap);
-            string label = !rename_slot && !player.local && player.leader ? "Kick client" : "Remove";
-            if(MPButton(label, vec2(-1, height))) LobbyRemovePlayer(player.id);
-            if(rename_slot) LobbyHint("Remove this slot from the lobby.");
-        }
-        if(!player.bot && !LobbyMigrationBusy() && LobbyCanPromoteHost(player.id)) {
-            if(MPButton("Make host", vec2(-1.0f, 30.0f * scale))) LobbyPromoteHost(player.id);
-            LobbyHint("Transfer match control to this player. Choosing a remote player also transfers network hosting.");
-        }
-        if(!player.bot && !LobbyMigrationBusy() && LobbyCanPromoteLeader(player.id)) {
-            if(MPButton("Make local leader", vec2(-1.0f, 30.0f * scale))) LobbyPromoteLeader(player.id);
-            LobbyHint("Let this player manage this computer's screens, names, and local players.");
-        }
-        vec2 row_end = ImGui_GetCursorScreenPos();
-        ImDrawList_AddRectFilled(vec2(row_top.x-4, row_top.y-2), vec2(row_top.x-2, row_end.y),
-                                 ImGui_GetColorU32(accent));
-        ImGui_Separator();
+        LobbyHint("Manage slot " + player.slot_index + "   /   " + player.name);
         ImGui_PopID();
-        if(i + 1 < lobby_players.length()) {
-            ImGui_Columns(3, false);
-            ImGui_SetColumnWidth(0, width - team_width - screen_width);
-            ImGui_SetColumnWidth(1, team_width);
-        }
     }
-    ImGui_Columns(1);
     ImGui_PopStyleVar();
+    if(fixed_footer) ImGui_EndChild();
+    DrawSeatModal(scale);
     if(fixed_footer) {
-        ImGui_EndChild();
         LobbyEndForm();
         // Keep actions visible while the roster scrolls and independently
         // accessible to the gamepad/keyboard window switcher.
@@ -547,13 +642,36 @@ void LobbyHostingItems(float scale, bool show_mode_settings) {
         ImGui_PopItemWidth();
         LobbyHint("PvE bots use individual guard awareness. PvP bots share sightings and coordinate nearby fights.");
         LobbyArmorOptions();
+        if(!LobbyGetBuildMode()) {
+            array<string> revival = {"Mode default", "Manual", "Auto after combat", "Off"};
+            int choice = LobbyGetModeSetting("teammate_revival");
+            ImGui_TextColored(kLobbyDim, "Teammate revival");
+            ImGui_PushItemWidth(-1.0f);
+            if(MPCombo("##party_revive", choice, revival)) LobbySetModeSetting("teammate_revival", choice);
+            ImGui_PopItemWidth();
+            LobbyHint("Manual requires dragging a downed ally for 3 seconds. Auto revives after 6 seconds out of combat. Normal round, lives and respawn rules still apply.");
+            ImGui_Spacing();
+        }
     }
     bool honour = LobbyGetHonourMode();
     if(MPCheckbox("Honour mode", honour)) LobbySetHonourMode(honour);
     LobbyHint("Disable manual saves and autosaves for this session.");
+    bool check = lobby_party["check"].asBool();
+    if(MPCheckbox("Ready check",check)) LobbyPartyAction("check",0,check ? 1 : 0);
+    LobbyHint("One vote per connection. Local leaders ready their whole party. A solo party can always start immediately.");
     bool late = LobbyGetAllowLatecomers();
     if(MPCheckbox("Allow latecomers", late)) LobbySetAllowLatecomers(late);
     LobbyHint("Allow new network players and split-screen controllers to join after the game starts.");
+    if(late) {
+        int choice = lobby_party["arrivals"].asInt();
+        array<string> policies = {"Join immediately","Join next round","Spectate until admitted"};
+        ImGui_TextColored(kLobbyDim,"Late arrivals");
+        ImGui_PushItemWidth(-1);
+        if(MPCombo("##arrival", choice, policies)) LobbyPartyAction("arrivals",0,choice);
+        ImGui_PopItemWidth();
+        LobbyHint("Wait for a new round, battery, checkpoint or map. The host can bring people in sooner from Players.");
+        ImGui_Spacing();
+    }
     bool all_pause = LobbyGetAllowAllPause();
     if(MPCheckbox("Everyone may pause", all_pause)) {
         LobbySetAllowAllPause(all_pause);
@@ -672,20 +790,11 @@ void DrawNameForm(float scale) {
     if(editing_name < 0) {
         return;
     }
-    vec2 display = ImGui_GetDisplaySize();
-    float width = min(440.0f * scale, display.x - 48.0f);
-    ImGui_SetNextWindowPos(vec2((display.x - width) * 0.5f, display.y * 0.30f), ImGuiSetCond_Always);
-    ImGui_SetNextWindowSize(vec2(width, 0.0f), ImGuiSetCond_Always);
-    string heading = "Edit slot name";
-    for(uint i = 0; i < lobby_players.length(); ++i) if(lobby_players[i].id == uint(editing_name) && lobby_players[i].bot) heading = "Edit bot name";
-    ImGui_Begin("Edit player name", ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoTitleBar);
-    MPWindowScale(scale);
-    MPPanelBackground();
-    MPHeading(heading, 44.0f);
+    ImGui_TextColored(kLobbyTitle, "Edit slot name");
     ImGui_BeginDisabled(LobbyMigrationBusy() || !LobbyCanRenamePlayer(uint(editing_name)));
     ImGui_PushItemWidth(-1.0f);
-    bool appearing = ImGui_IsWindowAppearing();
+    bool appearing = focus_name;
+    focus_name = false;
     if(appearing && !name_keyboard_open) {
         ImGui_SetKeyboardFocusHere();
     }
@@ -727,7 +836,6 @@ void DrawNameForm(float scale) {
     if(notice != "") {
         ImGui_TextWrapped(notice);
     }
-    ImGui_End();
 }
 
 void DrawLobbyHeader(vec2 position, vec2 size, float scale) {
@@ -803,6 +911,11 @@ void DrawGUI() {
     if(lobby_page == lp_difficulty && (!LobbyHasProgression() || selected < 0)) LobbyRoot(0);
     if((!lobby_compact && lobby_page == lp_players) ||
        (single_player && (lobby_page == lp_players || lobby_page == lp_host || lobby_page == lp_teams))) LobbyRoot(0);
+    if(selected_launcher !is null && !LobbyCanLaunchMod()) {
+        @selected_launcher = null;
+        LobbyRoot(card_game);
+        notice = "Mod launchers need a solo lobby.";
+    }
     if(selected < 0 && (lobby_page == lp_maps || lobby_page == lp_modes)) LobbyRoot(0);
     ImGui_PushStyleVar(ImGuiStyleVar_WindowPadding,vec2(pad));
     ImGui_PushStyleVar(ImGuiStyleVar_ItemSpacing,vec2(lobby_gap));
@@ -821,8 +934,13 @@ void DrawGUI() {
         string status = LobbyGetMigrationStatus();
         if(status != "" || notice != "") ImGui_TextColored(kLobbyWarn,status != "" ? status : notice);
         vec2 area = ImGui_GetContentRegionAvail();
-        area.y = max(70.0f,floor(area.y));
-        if(lobby_page == lp_games || (selected < 0 && lobby_page == lp_root)) LobbyGames(area.y);
+        // Available content grows with the scroll offset. Size the cards
+        // from the actual viewport, less the space taken by any notice.
+        float top = ImGui_GetCursorScreenPos().y - ImGui_GetWindowPos().y + ImGui_GetScrollY();
+        area.y = max(70.0f,floor(ImGui_GetWindowSize().y - pad - top));
+        if(lobby_page == lp_last_match) LastMatchPage(scale);
+        else if(selected_launcher !is null && lobby_page == lp_root) LobbyModPreview(area);
+        else if(lobby_page == lp_games || (selected < 0 && lobby_page == lp_root)) LobbyGames(area.y);
         else if(lobby_page == lp_root) LobbyPreview(lobby_modes[selected],area);
         else if(lobby_page == lp_maps || lobby_page == lp_modes) LobbyBrowse(selected,area);
         else LobbyRulesScreen(scale);
@@ -834,7 +952,6 @@ void DrawGUI() {
         } else {
             DrawPlayersForm(vec2(margin+width+lobby_gap,margin),vec2(roster,height),scale);
         }
-        DrawNameForm(scale);
     }
     DrawLobbyHint(vec2(margin,browser_end+lobby_gap),vec2(width,help_h),scale);
     ImGui_PopStyleColor(6);

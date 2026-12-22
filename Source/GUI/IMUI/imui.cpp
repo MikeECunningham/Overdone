@@ -84,7 +84,7 @@ bool IMUIImage::loadImage(std::string filename) {
     textureRef = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(filename, PX_NOMIPMAP | PX_NOREDUCE | PX_NOCONVERT, 0x0);
 
     // If this was loaded then we can populate some attributes
-    if (textureRef.valid()) {
+    if (isValid()) {
         // Record the original texture dimensions
         textureSize[0] = (float)(Textures::Instance()->getReducedWidth(textureRef));
 
@@ -99,13 +99,15 @@ bool IMUIImage::loadImage(std::string filename) {
 
         return true;
     } else {
-        // We're not good, tell the caller
+        textureRef.clear();
+        textureSize = textureOffset = textureSourceSize = renderSize = vec2(0.0f);
         return false;
     }
 }
 
 bool IMUIImage::isValid() const {
-    return textureRef.valid();
+    // A cached failed decode may still have a live asset handle.
+    return textureRef.valid() && textureRef->GetTextureRef().valid();
 }
 
 float IMUIImage::getTextureWidth() const {

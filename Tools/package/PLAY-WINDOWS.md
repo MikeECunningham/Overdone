@@ -35,6 +35,12 @@ for a private lobby. Under **Options → Hosting options**, open the game to onl
 players. Friends choose **Join** and enter your hostname or IP address. The default
 port is UDP 25744. This build supports direct connections without Steam invites.
 
+Select **Profiles** on the main menu to create a profile. Open **…** on a lobby
+row to edit that seat. With **Ready check** enabled, each local leader readies
+everyone on their computer. The host can let friends join immediately, join
+next round or spectate. Cycle fighters with **Q / E** or **LB / RB** while
+watching. The host can bring spectators in from **Pause → Players**.
+
 See [Playing with friends](https://github.com/MikeECunningham/Overdone/blob/main/FRIENDS.md)
 for setup and troubleshooting. Source and notices are available in
 [Overdone](https://github.com/MikeECunningham/Overdone) and the included licenses folder.

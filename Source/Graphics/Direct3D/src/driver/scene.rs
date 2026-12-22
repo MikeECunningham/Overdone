@@ -270,6 +270,7 @@ impl Scene {
             self.size = [w, h];
         }
         src.levels = 1;
+        self.images.prepare(&mut *self.device, src)?;
         self.screen.blit(
             &mut *self.device,
             &mut self.compiler,
@@ -309,7 +310,8 @@ impl Scene {
                 ..Default::default()
             }
         };
-        let out = self.images.target(&target)?;
+        self.images.prepare(&mut *self.device, v)?;
+        let out = self.images.target(&mut *self.device, &target)?;
         if v.overlaps(out.colors[0]) || v.overlaps(out.depth) {
             return Err("blit source is also the destination".into());
         }
@@ -399,7 +401,7 @@ impl Scene {
         {
             return Ok(());
         }
-        let dst = self.images.target(target)?;
+        let dst = self.images.target(&mut *self.device, target)?;
         let converted = self.indices(&mut cmd)?;
         if cmd.count == 0 {
             return Ok(());
@@ -410,7 +412,7 @@ impl Scene {
             .get(&cmd.program)
             .ok_or_else(|| format!("unavailable program {}", cmd.program))?;
         let mut samples = [Sample::default(); NUNIT];
-        let mut ensure = |id: u32, offset: u32| -> Result {
+        let mut ensure = |device: &mut dyn Device, id: u32, offset: u32| -> Result {
             if id == 0 {
                 return Ok(());
             }
@@ -421,13 +423,13 @@ impl Scene {
             if offset as usize >= buf.data.len() {
                 return Err("draw stream outside buffer".into());
             }
-            buf.flush(&mut *self.device, id)
+            buf.flush(device, id)
         };
         if cmd.index_type != 0 {
-            ensure(input.indices, cmd.offset)?
+            ensure(&mut *self.device, input.indices, cmd.offset)?
         }
         for s in &input.streams {
-            ensure(s.buffer, s.offset)?
+            ensure(&mut *self.device, s.buffer, s.offset)?
         }
         if state.style.test == 0 {
             state.style.write = 0
@@ -442,13 +444,14 @@ impl Scene {
                 .copied()
                 .unwrap_or_default();
             if view.kind == TEXTURE_BUFFER {
-                ensure(view.id, 0)?
+                ensure(&mut *self.device, view.id, 0)?
             }
             if dst.outputs().iter().any(|&a| a.overlaps(view))
                 || (state.style.write != 0 && dst.depth.overlaps(view))
             {
                 continue;
             }
+            self.images.prepare(&mut *self.device, view)?;
             samples[i] = Sample {
                 view,
                 sampler: self.samplers.get(&u.sampler).copied().unwrap_or_default(),

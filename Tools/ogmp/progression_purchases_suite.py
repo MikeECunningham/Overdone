@@ -102,11 +102,11 @@ def progression_purchases(ctx):
         _code(game, f'for(int n=0;n<{count};++n){{ProgressionReportHit({enemy},{hero},0,true);'
               'ProgressionCheckpoint();ProgressionResetAttempt();}')
 
-    for _ in range(30):
-        if view()["held"] >= 25000:
+    for _ in range(60):
+        if view()["held"] >= 48000:
             break
         earn(100)
-    assert view()["held"] >= 25000 and view(p2)["held"] >= 5400
+    assert view()["held"] >= 48000 and view(p2)["held"] >= 5400
     shop()
     assert buy(p1, "recruit") == 2400
     first = next(p["id"] for p in _rows(game) if p["bot"])
@@ -119,7 +119,7 @@ def progression_purchases(ctx):
     assert {"bone_health", "flesh_health", "damage", "speed", "fall_resistance",
             "stealth_passive", "stealth_active"} <= cards(p1, first).keys()
     ai_prices = []
-    for tier, cost in enumerate((1800, 3400, 8600), start=1):
+    for tier, cost in enumerate((1800, 3400, 10000, 15000), start=1):
         ai_prices.append(buy(p1, "ai", first))
         assert ai_prices[-1] == cost and build(first)["ai"] == tier
     assert "ai" not in cards(p1, first)

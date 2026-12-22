@@ -30,6 +30,7 @@
 #include <Online/online_message_handler.h>
 #include <Online/state_machine.h>
 #include <Online/lobby_authority.h>
+#include <Online/lobby_party.h>
 namespace HostDirectory { struct Lookup; }
 #include <memory>
 #include <array>
@@ -404,7 +405,16 @@ class Online {
     void StopMultiplayer();
     void StopListening();
 
-    vector<PlayerState> GetPlayerStates();
+    vector<PlayerState> GetPlayerStates(bool include_spectators = false);
+    std::string PartyView() const;
+    std::string LastMatch() const;
+    void MatchResult(const std::string& summary);
+    void CaptureLastMatch();
+    bool QueueRematch(PlayerID actor);
+    bool PartyAction(const std::string& op, PlayerID target, int value, PlayerID actor);
+    bool HasWatchers() const { return !party_.watchers.empty(); }
+    bool IsWatcher(PlayerID id) const { return party_.Watching(id); }
+    void AdmitNextRound();
 
     void CloseConnection(NetConnectionID conn_id, ConnectionClosedReason reason);
 
@@ -782,7 +792,7 @@ class Online {
     bool CampaignCharacterOnMainTeam(ObjectID avatar);
     std::string CampaignWaitingText();
     bool CampaignEncounterDefeated(ObjectID hotspot, int goal) const;
-    void ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions = -1, float base = -1, uint8_t throw_ranks = 0, uint8_t drills = 0);
+    void ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions = -1, float base = -1, uint8_t throw_ranks = 0, uint16_t drills = 0);
     int AuthoredArmorRegions(ObjectID actor) const;
     bool CoopCampaign();                            // the level belongs to a linear (story) campaign
     vector<ObjectID> PlayerAvatarIDs();             // every player's character here
@@ -890,7 +900,7 @@ class Online {
     // itself if it is safe): solid ground at about the same height, room to
     // stand, no drop beside it, not in deep water or a kill or fall-death volume.
     // FindSafeSpot says whether it found one; SafeSpotNear falls back to `base`
-    bool FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3* spot, ObjectID context = -1);
+    bool FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3* spot, ObjectID context = -1, bool arriving = false);
     vec3 SafeSpotNear(const vec3& base, const vec3& facing, int index);
     bool GroundHazard(const vec3& ground, ObjectID context = -1) const;  // a point on the ground in water, a kill or a fall-death volume
     // Hits held until the defender shows its attacker landing them
@@ -1127,7 +1137,8 @@ class Online {
     void SyncLobbySlotDefinitions();
     bool StageLobbySlots(const Json::Value& saved, std::map<PlayerID, LobbySlot>& slots,
                          std::map<PlayerID, PlayerState>& players, LobbyAuthority::State& authority, PlayerID& next) const;
-    std::string LobbyPayload() const;
+    LobbyParty party_;
+    std::string LobbyPayload(LobbyParty* sync = nullptr) const;
     void SubmitLobbyRequest(const std::string& payload);
     void PrepareReturnToLobby();
     void RemoveLocalLobbyProfile(unsigned index);

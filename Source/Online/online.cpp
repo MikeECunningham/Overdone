@@ -282,6 +282,7 @@ void Online::ChangeLevel(const string& id) {
 
     RemoveAllAvatarIds();
     loading = true;
+    AdmitNextRound();
     held_hits.clear();
     coop_cutscene = false;  // (the new level's objects)
     remote_cutscene_active_ = false;
@@ -388,22 +389,16 @@ ObjectID Online::CreateCharacter() {
         // Overgrowth Online: near the host's character on solid ground (not in the water)
         position = mymo->position;  // a safe fallback, never the world's origin
         course_anchor = mymo->GetID();
-        bool placed = false;
         for (const auto& entry : online_session->player_states) {
             Object* object = scenegraph->GetObjectFromID(entry.second.object_id);
             if (!object || object->GetType() != _movement_object) continue;
             MovementObject* anchor = static_cast<MovementObject*>(object);
-            for (int candidate = 1; candidate <= 8; ++candidate) {
-                vec3 spot;
-                if (!FindSafeSpot(anchor->position, anchor->GetFacing(), candidate, &spot, anchor->GetID())) continue;
-                bool occupied = false;
-                for (Object* character : scenegraph->movement_objects_) {
-                    vec3 d = static_cast<MovementObject*>(character)->position - spot;
-                    if (std::fabs(d.y()) < 1.5f && d.x()*d.x() + d.z()*d.z() < 1.0f) { occupied = true; break; }
-                }
-                if (!occupied) { position = spot; course_anchor = anchor->GetID(); placed = true; break; }
+            vec3 spot;
+            if (FindSafeSpot(anchor->position, anchor->GetFacing(), 1, &spot, anchor->GetID(), true)) {
+                position = spot;
+                course_anchor = anchor->GetID();
+                break;
             }
-            if (placed) break;
         }
     } else {
         LOGW << "Unable to find locally controlled character while creating character for new connection, using fallback parameters" << std::endl;
@@ -450,25 +445,15 @@ ObjectID Online::CreateLobbyBot(PlayerID id) {
     if (!anchor_object || anchor_object->GetType() != _movement_object) return static_cast<ObjectID>(-1);
     auto* anchor = static_cast<MovementObject*>(anchor_object);
     vec3 position = anchor->position;
-    bool placed = false;
     for (const auto& entry : online_session->player_states) {
         Object* object = graph->GetObjectFromID(entry.second.object_id);
         if (!object || object->GetType() != _movement_object) continue;
         auto* beside = static_cast<MovementObject*>(object);
-        for (int candidate = 1; candidate <= 8; ++candidate) {
-            vec3 spot;
-            if (!FindSafeSpot(beside->position, beside->GetFacing(), candidate, &spot, beside->GetID())) continue;
-            bool occupied = false;
-            for (Object* character : graph->movement_objects_) {
-                const vec3 offset = static_cast<MovementObject*>(character)->position - spot;
-                if (std::fabs(offset.y()) < 1.5f && offset.x() * offset.x() + offset.z() * offset.z() < 1.0f) {
-                    occupied = true;
-                    break;
-                }
-            }
-            if (!occupied) { position = spot; placed = true; break; }
+        vec3 spot;
+        if (FindSafeSpot(beside->position, beside->GetFacing(), 1, &spot, beside->GetID(), true)) {
+            position = spot;
+            break;
         }
-        if (placed) break;
     }
 
     const std::string path = "Data/Objects/IGF_Characters/IGF_GuardActor.xml";
@@ -1020,6 +1005,7 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_wor
     PvPRules::Reset();
     LocalProfiles::ResetLobby();
     lobby_slots_.clear();
+    party_ = LobbyParty{};
     lobby_ai_style_ = BotAIStyle::Mode;
     lobby_auto_admission_ = true;
     lobby_allow_latecomers_ = true;
@@ -3941,10 +3927,11 @@ void Online::SendRawChatMessage(const string& raw_chat_entry) {
     }
 }
 
-vector<PlayerState> Online::GetPlayerStates() {
+vector<PlayerState> Online::GetPlayerStates(bool include_spectators) {
     if (IsActive()) {
         vector<PlayerState> player_states;
         for (const auto& it : online_session->player_states) {
+            if (!include_spectators && IsWatcher(it.first)) continue;
             player_states.push_back(it.second);
             player_states.back().player_id = it.first;
         }
@@ -4245,7 +4232,7 @@ static bool SpawnFooting(BulletWorld& world, const vec3& floor, bool competitive
     return true;
 }
 
-bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3* spot, ObjectID context) {
+bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3* spot, ObjectID context, bool arriving) {
     SceneGraph* sg = Engine::Instance()->GetSceneGraph();
     if (sg == nullptr || sg->bullet_world_ == nullptr) {
         return false;
@@ -4311,7 +4298,14 @@ bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3*
         if (!SpawnFooting(*world, g, competitive) || GroundHazard(g, context)) {
             continue;
         }
-        *spot = vec3(g.x(), g.y() + above, g.z());
+        const vec3 landing(g.x(), g.y() + above, g.z());
+        // Reject occupied ground inside the search. Retrying from a new
+        // angle outside it kept returning the same crowded inner ring.
+        if (arriving && std::any_of(sg->movement_objects_.begin(), sg->movement_objects_.end(), [&](Object* object) {
+                const vec3 d = static_cast<MovementObject*>(object)->position - landing;
+                return std::fabs(d.y()) < 1.5f && d.x() * d.x() + d.z() * d.z() < 1.0f;
+            })) continue;
+        *spot = landing;
         return true;
     }
     return false;
@@ -4718,6 +4712,7 @@ void Online::CoopCheckpoint(ObjectID by) {
     if (!IsHosting() || !host_started_level || sg == nullptr) {
         return;
     }
+    AdmitNextRound();
     vector<ObjectID> players = PlayerAvatarIDs();
     players.erase(std::remove_if(players.begin(), players.end(), [this](ObjectID id) { return !CampaignCharacterOnMainTeam(id); }), players.end());
     std::set<ObjectID> humans;

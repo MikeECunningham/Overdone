@@ -64,12 +64,12 @@ void BuildUI(){
     IMDivider logo_holder(DOVertical);
     IMDivider logo_holder_holder(DOHorizontal);
     logo_holder_holder.setSize(vec2(UNDEFINEDSIZE,UNDEFINEDSIZE));
-    logo_holder.append(IMSpacer(DOVertical, 50));
+    logo_holder.append(IMSpacer(DOVertical, 22));
     logo_holder.append(logo);
     logo_holder_holder.append(logo_holder);
     left_panel.append(logo_holder);
 
-    left_panel.append(IMSpacer(DOVertical, 100));
+    left_panel.append(IMSpacer(DOVertical, 14));
     IMDivider horizontal_buttons_holder(DOHorizontal);
     horizontal_buttons_holder.append(IMSpacer(DOHorizontal, 75));
     IMDivider buttons_holder("buttons_holder", DOVertical);
@@ -89,6 +89,7 @@ void BuildUI(){
     }
 
     AddButton("Load game", buttons_holder, forward_chevron);
+    AddButton("Profiles", buttons_holder, "Textures/ui/menus/main/icon-box.png");
     AddButton("Settings", buttons_holder, settings_icon);
     AddButton("Mods",     buttons_holder, mods_icon);
     AddButton("Credits",  buttons_holder, media_icon);  // Overgrowth Online: back (the roll credits NVIDIA DLSS, as its licence asks)
@@ -165,6 +166,9 @@ void Update() {
         else if( message.name == "Exit" )
         {
             this_ui.SendCallback( "exit" );
+        }
+        else if(message.name == "Profiles") {
+            this_ui.SendCallback("main_menu_profiles.as");
         }
         else if( message.name == "Settings" )
         {

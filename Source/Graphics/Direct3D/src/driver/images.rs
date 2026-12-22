@@ -7,6 +7,9 @@ use std::collections::HashMap;
 pub struct Images {
     pub views: HashMap<u32, View>,
     storage: HashMap<u32, (Image, u32)>,
+    // Per physical image, not per texture name. Each array/cube slice
+    // has at most 15 mip levels. Remove the entry once all are defined.
+    pending: HashMap<u32, Vec<u16>>,
     next: u32,
     pub bytes: u64,
 }
@@ -31,6 +34,7 @@ impl Images {
             *refs -= 1;
             if *refs == 0 {
                 self.bytes -= desc.size();
+                self.pending.remove(&v.id);
                 self.storage.remove(&v.id);
                 device.drop_image(v.id);
             }
@@ -89,6 +93,10 @@ impl Images {
         self.delete(device, name);
         self.bytes += desc.size();
         self.storage.insert(id, (desc, 1));
+        if desc.format.block == 1 && !desc.volume() {
+            self.pending
+                .insert(id, vec![(1u16 << levels) - 1; layers as usize]);
+        }
         self.views.insert(
             name,
             View {
@@ -157,8 +165,67 @@ impl Images {
             _ => 0,
         }
     }
+    // A clear value supplied at allocation is an optimization hint. It
+    // doesn't write the pixels outside a scissor, the other faces of a
+    // cubemap, or the mips of a temporary render target. Initialize before
+    // first read or partial write. Whole uploads need no extra GPU work.
+    pub fn prepare(&mut self, device: &mut dyn Device, view: View) -> Result {
+        if view.id == 0 || view.kind == TEXTURE_BUFFER || self.pending.is_empty() {
+            return Ok(());
+        }
+        let Some(pending) = self.pending.get_mut(&view.id) else {
+            return Ok(());
+        };
+        let mask = ((1u16 << view.levels) - 1) << view.mip;
+        let mut touched = false;
+        for layer in view.layer..view.layer + view.layers {
+            let missing = &mut pending[layer as usize];
+            while *missing & mask != 0 {
+                let mip = (*missing & mask).trailing_zeros();
+                let (image, _) = self.storage[&view.id];
+                let [width, height, _] = image.extent(mip);
+                let mut surface = Surface {
+                    width,
+                    height,
+                    samples: image.samples,
+                    ..Surface::default()
+                };
+                let single = View {
+                    layer,
+                    mip,
+                    levels: 1,
+                    layers: 1,
+                    ..view
+                };
+                let depth = image.format.depth();
+                if depth {
+                    surface.depth = single;
+                } else {
+                    surface.colors[0] = single;
+                    surface.count = 1;
+                }
+                device.clear(&surface, (!depth).then_some([0.; 4]), depth)?;
+                *missing &= !(1 << mip);
+                touched = true;
+            }
+        }
+        if touched && pending.iter().all(|&mask| mask == 0) {
+            self.pending.remove(&view.id);
+        }
+        Ok(())
+    }
+
+    pub fn written(&mut self, view: View) {
+        if let Some(pending) = self.pending.get_mut(&view.id) {
+            pending[view.layer as usize] &= !(1 << view.mip);
+            if pending.iter().all(|&mask| mask == 0) {
+                self.pending.remove(&view.id);
+            }
+        }
+    }
+
     pub fn transfer(
-        &self,
+        &mut self,
         device: &mut dyn Device,
         name: u32,
         level: u32,
@@ -209,6 +276,16 @@ impl Images {
                 r.layer = v.layer + z + i
             }
             let start = i as usize * bytes;
+            let part = View {
+                mip,
+                layer: r.layer,
+                levels: 1,
+                layers: 1,
+                ..v
+            };
+            if !matches!(data, Transfer::Write(_)) || w != mw || h != mh {
+                self.prepare(device, part)?;
+            }
             match data {
                 Transfer::Write(src) => device.upload(
                     r,
@@ -221,6 +298,7 @@ impl Images {
                         .ok_or("short texture readback")?,
                 )?,
             }
+            self.written(part);
         }
         Ok(())
     }
@@ -236,7 +314,7 @@ impl Images {
         v.layers = 1;
         Ok((v, d))
     }
-    pub fn target(&self, src: &Target) -> Result<Surface> {
+    pub fn target(&mut self, device: &mut dyn Device, src: &Target) -> Result<Surface> {
         let mut out = Surface {
             count: (src.count as usize).min(MAX_MRT),
             ..Default::default()
@@ -265,6 +343,9 @@ impl Images {
         out.depth = add(src.depth)?;
         if out.samples == 0 {
             return Err("empty render target".into());
+        }
+        for &view in out.outputs().iter().chain(std::iter::once(&out.depth)) {
+            self.prepare(device, view)?;
         }
         Ok(out)
     }

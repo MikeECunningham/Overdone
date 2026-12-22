@@ -2160,3 +2160,16 @@ def _generated_save(ctx):
 
 
 SCENARIOS["generated_save"] = _generated_save
+
+
+def _party_test(name):
+    def run(ctx):
+        from . import party_suite
+        getattr(party_suite, name)(ctx)
+        return {"passed": True, "metrics": {}, "notes": []}
+    return run
+
+
+SUITES["party"] = ["party_ready", "party_late", "party_rematch", "automatic_revival", "weapon_floor"]
+for _party_case in SUITES["party"]:
+    SCENARIOS[_party_case] = _party_test(_party_case)

@@ -109,14 +109,10 @@ void AIORefreshSettings() {
     AIOApplyTraitScales();
     // Rebuild from authored values on every refresh. A deliberate zero
     // remains zero and no multiplier accumulates from one refresh to the next.
-    if((aio_drills & 2) != 0) {
-        aio_feint *= 1.5f;
-        aio_jk *= 1.3f;
-    }
-    if((aio_drills & 4) != 0) {
-        aio_air *= 1.5f;
-        aio_throw *= 1.4f;
-    }
+    aio_feint *= 1.0f + 0.10f * AIOTraining(DrillFeints);
+    aio_jk *= 1.0f + 0.06f * AIOTraining(DrillJumpKicks);
+    aio_air *= 1.0f + 0.10f * AIOTraining(DrillAerial);
+    aio_throw *= 1.0f + 0.08f * AIOTraining(DrillThrows);
 }
 
 void AIOReadConfig() {

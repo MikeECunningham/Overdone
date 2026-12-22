@@ -22,6 +22,8 @@
 //-----------------------------------------------------------------------------
 
 #include <Physics/bulletworld.h>
+#include <Physics/contact_walk.h>
+#include <tuple>
 #include <Physics/bullet_jobs.h>
 #include <Physics/physics.h>
 #include <Physics/bulletobject.h>
@@ -1557,66 +1559,40 @@ void BulletWorld::SetD6Limits(btTypedConstraint *joint, vec3 low, vec3 high) {
     generic_dof->getRigidBodyB().activate();
 }
 
-void BulletWorld::HandleContactEffect(const btCollisionObject *obj_a,
-                                      const btCollisionObject *obj_b,
-                                      const btManifoldPoint &pt) {
-    bool true_impact = false;
-    if (pt.getDistance() < 0.f &&
-        pt.getLifeTime() < 3 &&
-        pt.getAppliedImpulse() > 0.1f) {
-        true_impact = true;
-    }
-    const btVector3 &ptA = pt.getPositionWorldOnA();
-    const btVector3 &ptB = pt.getPositionWorldOnB();
-
-    btVector3 bt_col = (ptA + ptB) * 0.5f;
-    vec3 collision_point(bt_col[0], bt_col[1], bt_col[2]);
-
-    CollideInfo collide_info;
-    collide_info.normal = vec3(pt.m_normalWorldOnB[0],
-                               pt.m_normalWorldOnB[1],
-                               pt.m_normalWorldOnB[2]);
-    collide_info.true_impact = true_impact;
-
-    if (obj_a->getUserPointer()) {
-        ((BulletObject *)(obj_a->getUserPointer()))->Collided(collision_point, pt.getAppliedImpulse(), collide_info);
-    }
-    if (obj_b->getUserPointer()) {
-        ((BulletObject *)(obj_b->getUserPointer()))->Collided(collision_point, pt.getAppliedImpulse(), collide_info);
-    }
-}
-
 void BulletWorld::HandleCollisionEffects() {
-    int numManifolds = collision_dispatcher_->getNumManifolds();
-    for (int i = 0; i < numManifolds; i++) {
-        btPersistentManifold *contactManifold =
-            collision_dispatcher_->getManifoldByIndexInternal(i);
-        const btCollisionObject *obA =
-            static_cast<const btCollisionObject *>(contactManifold->getBody0());
-        const btCollisionObject *obB =
-            static_cast<const btCollisionObject *>(contactManifold->getBody1());
-
-        bool active_collision = false;
-        if (obA->getUserPointer()) {
-            BulletObject *obj_a = (BulletObject *)obA->getUserPointer();
-            if (obj_a->IsActive()) {
-                active_collision = true;
-            }
-        }
-        if (obB->getUserPointer()) {
-            BulletObject *obj_b = (BulletObject *)obB->getUserPointer();
-            if (obj_b->IsActive()) {
-                active_collision = true;
-            }
-        }
-        if (active_collision) {
-            int numContacts = contactManifold->getNumContacts();
-            for (int j = 0; j < numContacts; j++) {
-                btManifoldPoint &pt = contactManifold->getContactPoint(j);
-                HandleContactEffect(obA, obB, pt);
-            }
-        }
-    }
+    auto pair_at = [&](int index) {
+        auto *manifold = collision_dispatcher_->getManifoldByIndexInternal(index);
+        return std::make_tuple(manifold, manifold->getBody0(), manifold->getBody1());
+    };
+    ContactWalk::Pairs([&]() { return collision_dispatcher_->getNumManifolds(); }, pair_at,
+                       [&](const auto &pair, const auto &present) {
+                           auto *manifold = std::get<0>(pair);
+                           auto *a = static_cast<BulletObject *>(std::get<1>(pair)->getUserPointer());
+                           auto *b = static_cast<BulletObject *>(std::get<2>(pair)->getUserPointer());
+                           if (!(a && a->IsActive()) && !(b && b->IsActive())) return;
+                           int j = 0;
+                           for (int left = manifold->getNumContacts(); left > 0 && j < manifold->getNumContacts(); --left) {
+                               const int before = manifold->getNumContacts();
+                               // Copy all values used by the second handler before calling the first.
+                               const auto &point = manifold->getContactPoint(j);
+                               const float impulse = point.getAppliedImpulse();
+                               const auto midpoint = (point.getPositionWorldOnA() + point.getPositionWorldOnB()) * 0.5f;
+                               const vec3 position(midpoint[0], midpoint[1], midpoint[2]);
+                               CollideInfo info;
+                               info.normal = vec3(point.m_normalWorldOnB[0], point.m_normalWorldOnB[1], point.m_normalWorldOnB[2]);
+                               info.true_impact = point.getDistance() < 0.f && point.getLifeTime() < 3 && impulse > 0.1f;
+                               if (a && a->body) {
+                                   a->Collided(position, impulse, info);
+                                   if (!present()) return;
+                               }
+                               auto *other = static_cast<BulletObject *>(std::get<2>(pair)->getUserPointer());
+                               if (other && other->body) {
+                                   other->Collided(position, impulse, info);
+                                   if (!present()) return;
+                               }
+                               if (manifold->getNumContacts() >= before) ++j;
+                           }
+                       });
 }
 
 void BulletWorld::UpdateBulletObjectTransforms() {

@@ -4,10 +4,13 @@
 // enemycontrol.as. The two hooks below stay off (vanilla) unless a brain
 // switches them on, so other controller scripts that include this file are
 // unaffected.
-// A bot's training overrides the room preset. The three director purchases
+// A bot's training overrides the room preset. The director ranks
 // are attached to the actor at the same time as its other scaling factors.
 int aio_bot_rank = -1;
 int aio_drills = 0;
+// These indices follow DifficultyDirector::Option starting at Judgment.
+enum AIODrill { DrillJudgment, DrillFeints, DrillJumpKicks, DrillAerial, DrillThrows }
+int AIOTraining(AIODrill track) { return (aio_drills >> (3 * int(track))) & 7; }
 bool p_aio_enabled = true;
 float p_aio_jump_kicks = 0.5f;
 float p_aio_throwing = 0.5f;

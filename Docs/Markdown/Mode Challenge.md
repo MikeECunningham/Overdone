@@ -180,7 +180,7 @@ a profile earns one token for every 10 campaign levels cleared, 10 Arena matches
 won or 10 Survival batteries survived. Each mode tracks its own milestones.
 Named profiles retain unfinished milestones across sessions, and loading an
 earlier save preserves credit for clears already counted. Both roll buttons
-appear in **Settings → Profiles** for the selected profile and in each player's
+appear under **Profiles** on the main menu for the selected profile and in each player's
 lobby entry when their corresponding options are enabled. **Roll cosmetic** and
 **Roll upgrade** each spend one token from the same balance and draw from that
 profile's remaining prizes.
@@ -267,7 +267,7 @@ Throw speed starts at +2.5% and tapers to +0.75% per rank. Both use the regular 
 | Swords, rapiers and broadswords | 2,300 | Assign to a compatible hand or belt socket |
 | Spears and glaives, including Cinderbreathe variants | 3,000 | Assign to a compatible hand |
 | Recruit | 2,400 for the team's first | Starts at Casual AI. Subsequent recruits cost 2.25× the preceding price |
-| Train a bot | 1,800, 3,400, 5,600, then 8,600 | Hardcore, Expert, Insane, then Scaling. Insane adds Overhaul tactics. Scaling also earns XP and buys its lowest stat ranks at each shop |
+| Train a bot | 1,800, 3,400, 10,000, then 15,000 | Hardcore, Expert, Insane, then Scaling. Insane adds Overhaul tactics. Scaling also earns XP and buys its lowest stat ranks at each shop |
 
 Buy Mouse, Rabbit, Cat or Dog in any order. Wolf becomes available once
 the same fighter owns all four other races. Their starting race counts.

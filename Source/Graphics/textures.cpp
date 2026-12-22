@@ -2404,7 +2404,17 @@ unsigned int Textures::makeRectangularTextureInternal(int width, int height, GLi
         !Graphics::Instance()->features().HDR_enable()) {
         storage_format = GL_RGBA;
     }
-    GLVK(TextureStorage2D)(id, FullMipCount(width, height), SizedFormat(storage_format), width, height);
+    const int levels = FullMipCount(width, height);
+    GLVK(TextureStorage2D)
+    (id, levels, SizedFormat(storage_format), width, height);
+    if (!UseExplicitRenderer()) {
+        // Post passes populate a sparse set of levels. Filtering a new target
+        // must never pull uninitialized texels into the scene or its bloom.
+        const GLenum clear_format = format == GL_DEPTH_COMPONENT && storage_format != GL_RGBA ? GL_DEPTH_COMPONENT : GL_RGBA;
+        for (int level = 0; level < levels; ++level) {
+            glClearTexImage(id, level, clear_format, GL_FLOAT, nullptr);
+        }
+    }
     CHECK_GL_ERROR();
     SetSamplingi(texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     SetSamplingi(texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);

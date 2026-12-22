@@ -162,7 +162,7 @@ def survival_waves(ctx):
     # The armament purchase and the budget charged for it must use the same
     # one-, five- and nine-point thresholds in campaign and merged Survival.
     script('int errors=0; for(int points=0;points<=12;++points){'
-           'int rank=points>=9?3:points>=5?2:points>=1?1:0; int plan=Online_BuyEnemyUpgrades(points,16,42);'
+           'int rank=points>=9?3:points>=5?2:points>=1?1:0; int64 plan=Online_BuyEnemyUpgrades(points,16,42);'
            'if(plan!=(rank<<16) || Online_EnemyUpgradeCost(plan)!=(rank==3?9:rank==2?5:rank))++errors;}'
            'level.SendMessage("armament_cost "+errors);')
     assert host.bridge.call("level_messages", prefix="armament_cost ")["messages"] == ["armament_cost 0"]

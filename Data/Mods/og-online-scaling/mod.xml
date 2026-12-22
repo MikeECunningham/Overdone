@@ -13,7 +13,7 @@
     <NeedsRestart>false</NeedsRestart>
     <LevelHookFile>Data/Scripts/scaling_ai_adapters.as</LevelHookFile>
     <LevelHookFile>Data/Scripts/scaling_overhaul_xp.as</LevelHookFile>
-    <Session feature="scaling" network_version="5" save_version="1">
+    <Session feature="scaling" network_version="6" save_version="1">
         <OnlineAdapter mod="crxhvrd-overhaul" version="0.41.36"/>
         <OnlineAdapter mod="com-dynamicai" version="1.5.1"/>
         <OnlineAdapter mod="seans-smarter-deaths" version="1.2.5" host_level_hooks="true"/>

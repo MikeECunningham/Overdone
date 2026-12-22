@@ -3,7 +3,7 @@
 
 namespace OnlineMessages {
 CampaignScale::CampaignScale() : OnlineMessageBase(OnlineMessageCategory::LEVEL_PERSISTENT) {}
-CampaignScale::CampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions, float base, uint8_t throw_ranks, uint8_t drills)
+CampaignScale::CampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions, float base, uint8_t throw_ranks, uint16_t drills)
     : OnlineMessageBase(OnlineMessageCategory::LEVEL_PERSISTENT), character(character), vitality(vitality), damage(damage), armor(armor), ai(ai), base(base), armor_regions(armor_regions), throw_ranks(throw_ranks), drills(drills) {}
 binn* CampaignScale::Serialize(void* object) {
     auto* m = static_cast<CampaignScale*>(object);
@@ -15,7 +15,7 @@ binn* CampaignScale::Serialize(void* object) {
     binn_object_set_float(data, "a", m->ai);
     binn_object_set_int32(data, "m", m->armor_regions);
     binn_object_set_float(data, "b", m->base);
-    if (m->drills) binn_object_set_uint8(data, "i", m->drills);
+    if (m->drills) binn_object_set_uint16(data, "i", m->drills);
     if (m->throw_ranks) binn_object_set_uint8(data, "t", m->throw_ranks);
     return data;
 }
@@ -27,7 +27,7 @@ void CampaignScale::Deserialize(void* object, binn* data) {
     binn_object_get_float(data, "r", &m->armor);
     binn_object_get_float(data, "a", &m->ai);
     m->drills = 0;
-    binn_object_get_uint8(data, "i", &m->drills);
+    binn_object_get_uint16(data, "i", &m->drills);
     m->throw_ranks = 0;
     binn_object_get_uint8(data, "t", &m->throw_ranks);
     m->base = -1;

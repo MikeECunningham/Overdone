@@ -3,8 +3,8 @@
 //    Script Type: Level (included by level.as)
 //    Description: Overgrowth Online: reviving a downed teammate. Drag their
 //                 body (crouch + hold grab) for kReviveSeconds and they get
-//                 up. Only another player's character, on a team of yours
-//                 (story co-op: everyone; the arenas: nobody).
+//                 up. The lobby can instead revive teammates after combat.
+//                 The host checks team, round, roster and input owner.
 //
 //                 The reviver's machine counts (its own character drags, the
 //                 body is its for the drag) and tells the others:
@@ -20,10 +20,25 @@
 const float kReviveSeconds = 3.0f;
 const int kReviveDragBody = 3;  // aschar.as _TETHERED_DRAGBODY
 
-int revive_target = -1;       // the downed teammate we drag (ours)
-float revive_time = 0.0f;
-float revive_next_share = 0.0f;
-float revive_lost_at = -1.0f;  // the drag slipped at (-1 it holds)
+const float kReviveReach = 2.5f; // ankle to body centre during an ownership handoff
+const float kRecoveryDelay = 6.0f;
+class ReviveHold {
+    int actor = -1;
+    int target = -1;
+    float elapsed = 0.0f;
+    float next_share = 0.0f;
+    float lost_at = -1.0f;
+    int blocked = -1;
+    float block_until = 0.0f;
+}
+array<ReviveHold@> revive_holds;
+class Recovery {
+    int actor = -1;
+    float quiet_since = 0.0f;
+}
+array<Recovery@> recoveries;
+float recovery_check = 0.0f;
+bool revival_window = false;
 
 // What the others are doing (from messages)
 int revive_seen_reviver = -1;
@@ -35,9 +50,6 @@ string revive_flash = "";     // "You revived ..." / "... revived you"
 float revive_flash_until = 0.0f;
 
 int revive_me = -1;           // our player's character (the engine's "mp_role ... #<me>")
-int revive_block_target = -1; // just revived: a hand still on the key doesn't take it again
-float revive_block_until = 0.0f;
-
 // Not "the character we run": a body we drag is ours for the drag too
 int ReviveOwnCharacter() {
     if(revive_me != -1 && MovementObjectExists(revive_me)) {
@@ -104,18 +116,111 @@ void ReviveShare(const string &in what) {
     }
 }
 
-// level.as Update
+int RevivePolicy() {
+    int rule = LobbyGetModeSetting("teammate_revival");
+    if(rule != 0) return rule;
+    return PvPActive() || LobbyGetMode() == "com-wolfire-arena" ? 3 : 1;
+}
+
+bool ReviveWindowOpen() {
+    if(ProgressionShopOpen() || SessionResumingGameplay()) return false;
+    if(PvPActive()) return CompetitiveRoundLive();
+    string mode = LobbyGetMode();
+    return (mode != "survival" && mode != "com-wolfire-arena") || revival_window;
+}
+
+// Check live combat, not simple proximity. A guard unaware of a stealth
+// party should not prevent recovery on the other side of a wall.
+bool ReviveInCombat(MovementObject@ ally) {
+    if(ally.HasVar("last_damaged_time")) {
+        float hit = ally.GetFloatVar("last_damaged_time");
+        if(hit > 0.0f && ally.GetFloatVar("time") - hit < 0.5f) return true;
+    }
+    const int attacking = 2; // aschar.as _attack_state
+    if(ally.GetIntVar("state") == attacking) return true;
+    for(int i = 0, n = GetNumCharacters(); i < n; ++i) {
+        MovementObject@ enemy = ReadCharacter(i);
+        if(enemy.static_char || enemy.GetID() == ally.GetID() || ally.OnSameTeam(enemy) ||
+           !ReadObjectFromID(enemy.GetID()).GetEnabled() || enemy.GetIntVar("knocked_out") != _awake ||
+           distance_squared(ally.position, enemy.position) > 625.0f) continue;
+        if(enemy.GetIntVar("state") == attacking && enemy.GetIntVar("target_id") == ally.GetID()) return true;
+        if(enemy.HasVar("goal") && enemy.HasVar("chase_target_id") && enemy.GetIntVar("goal") == 1 &&
+           enemy.GetIntVar("chase_target_id") == ally.GetID() &&
+           (!enemy.HasVar("combat_allowed") || enemy.GetBoolVar("combat_allowed"))) return true;
+    }
+    return false;
+}
+
+void ReviveAfterCombat() {
+    if(the_time < recovery_check) return;
+    recovery_check = the_time + 0.2f;
+    array<PlayerState>@ seats = GetPlayerStates();
+    array<Recovery@> pending;
+    array<int> combat(seats.length(), -1);
+    for(uint i = 0; i < seats.length(); ++i) {
+        int id = seats[i].avatar_id;
+        if(!MovementObjectExists(id) || ReadCharacterID(id).GetIntVar("knocked_out") == _awake ||
+           !ReadObjectFromID(id).GetEnabled()) continue;
+        Recovery@ rec;
+        for(uint j = 0; j < recoveries.length(); ++j)
+            if(recoveries[j].actor == id) { @rec = recoveries[j]; break; }
+        if(rec is null) {
+            @rec = Recovery(); rec.actor = id; rec.quiet_since = the_time;
+        }
+        pending.insertLast(rec);
+        int anchor = -1;
+        for(uint k = 0; k < seats.length(); ++k) {
+            int who = seats[k].avatar_id;
+            if(id == who || !MovementObjectExists(who) || !ReadObjectFromID(who).GetEnabled() ||
+               ReadCharacterID(who).GetIntVar("knocked_out") != _awake || !ReviveSameTeam(id, who)) continue;
+            if(combat[k] < 0) combat[k] = ReviveInCombat(ReadCharacterID(who)) ? 1 : 0;
+            if(combat[k] != 0) { anchor = -1; break; }
+            if(anchor == -1 || who < anchor) anchor = who;
+        }
+        if(anchor < 0) rec.quiet_since = the_time;
+        else if(the_time - rec.quiet_since >= kRecoveryDelay) {
+            ReviveDo(anchor, id, true);
+            rec.quiet_since = the_time;
+        }
+    }
+    recoveries = pending;
+}
+
 void CoopReviveUpdate() {
-    if(!Online_IsActive()) {
-        revive_target = -1;
+    if(!Online_IsActive()) return;
+    int rule = RevivePolicy();
+    if(rule == 2 && Online_IsHosting() && ReviveWindowOpen()) ReviveAfterCombat();
+    else if(!recoveries.isEmpty()) recoveries.resize(0);
+    if(rule != 1 || (Online_IsHosting() && !ReviveWindowOpen())) {
+        revive_holds.resize(0);
         return;
     }
+    // Split-screen hands belong to different controllers, even on one peer.
+    for(int i = int(revive_holds.length()) - 1; i >= 0; --i) {
+        int who = revive_holds[i].actor;
+        if(!MovementObjectExists(who) || !Online_OwnPlayerCharacter(who)) revive_holds.removeAt(i);
+    }
+    for(int i = 0, count = GetNumCharacters(); i < count; ++i) {
+        MovementObject@ actor = ReadCharacter(i);
+        int who = actor.GetID();
+        if(!actor.controlled || !Online_OwnPlayerCharacter(who)) continue;
+        ReviveHold@ hold;
+        for(uint j = 0; j < revive_holds.length(); ++j)
+            if(revive_holds[j].actor == who) { @hold = revive_holds[j]; break; }
+        if(hold is null) {
+            if(actor.GetIntVar("tethered") != kReviveDragBody) continue;
+            @hold = ReviveHold(); hold.actor = who;
+            revive_holds.insertLast(hold);
+        }
+        ReviveDrag(who, hold);
+    }
+}
 
-    int me = ReviveOwnCharacter();
+void ReviveDrag(int me, ReviveHold@ hold) {
     int target = -1;
-    if(me != -1 && the_time < revive_block_until) {
+    if(me != -1 && the_time < hold.block_until) {
         MovementObject@ mo = ReadCharacterID(me);
-        if(mo.GetIntVar("tethered") == kReviveDragBody && mo.GetIntVar("tether_id") == revive_block_target) {
+        if(mo.GetIntVar("tethered") == kReviveDragBody && mo.GetIntVar("tether_id") == hold.blocked) {
             mo.Execute("UnTether();");
         }
     }
@@ -130,93 +235,83 @@ void CoopReviveUpdate() {
         }
         // Started with a drag, it goes on while the hand stays on the body: a
         // drag of another player's body slips (its machine hands it over)
-        if(target == -1 && revive_target != -1 && MovementObjectExists(revive_target) &&
+        if(target == -1 && hold.target != -1 && MovementObjectExists(hold.target) &&
                 mo.GetIntVar("knocked_out") == _awake && GetInputDown(mo.controller_id, "grab") &&
-                ReadCharacterID(revive_target).GetIntVar("knocked_out") != _awake &&
-                distance(mo.position, ReadCharacterID(revive_target).position) < 1.5f) {
-            target = revive_target;
+                ReadCharacterID(hold.target).GetIntVar("knocked_out") != _awake &&
+                distance(mo.position, ReadCharacterID(hold.target).position) <= kReviveReach && ReviveSameTeam(me, hold.target)) {
+            target = hold.target;
         }
     }
 
     // A drag that slips for a moment (it does, as it starts) keeps its progress
-    if(target == -1 && revive_target != -1) {
-        if(revive_lost_at < 0.0f) {
-            revive_lost_at = the_time;
+    if(target == -1 && hold.target != -1) {
+        if(hold.lost_at < 0.0f) {
+            hold.lost_at = the_time;
         }
-        if(the_time - revive_lost_at < 0.5f) {
+        if(the_time - hold.lost_at < 0.5f) {
             return;
         }
     }
-    if(target != revive_target) {
-        if(me != -1) {  // (why it starts or stops, for logs)
-            MovementObject@ mo = ReadCharacterID(me);
-            int t = mo.GetIntVar("tether_id");
-            Log(info, "[coop_revive] me " + me + " tethered " + mo.GetIntVar("tethered") + " tether_id " + t +
-                (t != -1 && MovementObjectExists(t) ? " body ko " + ReadCharacterID(t).GetIntVar("knocked_out") +
-                 " state " + ReadCharacterID(t).GetIntVar("state") : "") +
-                (revive_target != -1 && MovementObjectExists(revive_target) ? " (was: state " + ReadCharacterID(revive_target).GetIntVar("state") +
-                 " at " + distance(mo.position, ReadCharacterID(revive_target).position) + " m)" : "") +
-                ": target " + revive_target + " -> " + target + " after " + revive_time + " s");
+    if(target != hold.target) {
+        if(hold.target != -1 && me != -1) {
+            ReviveShare("coop_revive #" + me + " #" + hold.target + " -1");  // stopped
         }
-        if(revive_target != -1 && me != -1) {
-            ReviveShare("coop_revive #" + me + " #" + revive_target + " -1");  // stopped
-        }
-        revive_target = target;
-        revive_time = 0.0f;
-        revive_next_share = 0.0f;
+        hold.target = target;
+        hold.elapsed = 0.0f;
+        hold.next_share = 0.0f;
     }
-    revive_lost_at = -1.0f;
+    hold.lost_at = -1.0f;
     if(target == -1) {
         return;
     }
 
-    revive_time += time_step;
-    if(the_time >= revive_next_share) {
-        revive_next_share = the_time + 0.25f;
-        ReviveShare("coop_revive #" + me + " #" + target + " " + int(100.0f * min(1.0f, revive_time / kReviveSeconds)));
+    hold.elapsed += time_step;
+    if(the_time >= hold.next_share) {
+        hold.next_share = the_time + 0.25f;
+        ReviveShare("coop_revive #" + me + " #" + target + " " + int(100.0f * min(1.0f, hold.elapsed / kReviveSeconds)));
     }
 
-    if(revive_time >= kReviveSeconds) {
+    if(hold.elapsed >= kReviveSeconds) {
         // Let go: the body goes back to its machine (a second once settled),
         // which stands it up itself (its own script and physics agree there;
         // stood up here, it came back unable to move). Don't take it again meanwhile
         ReadCharacterID(me).Execute("UnTether();");
         Online_ReleaseTakeOver(target);  // now (not once settled): it gets up there
-        revive_block_target = target;
-        revive_block_until = the_time + 3.0f;
+        hold.blocked = target;
+        hold.block_until = the_time + 3.0f;
         if(Online_IsHosting()) {
-            ReviveDo(me, target);
+            ReviveDo(me, target, false);
         } else {
             ReviveShare("coop_revive_done #" + me + " #" + target);
         }
-        revive_flash = "You revived " + ReviveName(target) + "!";
-        revive_flash_until = the_time + 2.5f;
-        revive_target = -1;
-        revive_time = 0.0f;
+        hold.target = -1;
+        hold.elapsed = 0.0f;
     }
 }
 
 // Host: stand the downed one up where it lies, tell everyone
-void ReviveDo(int reviver, int target) {
-    if(!MovementObjectExists(target) || ReadCharacterID(target).GetIntVar("knocked_out") == _awake) {
-        return;
-    }
-    // A guest's word: only a player's character, by another player who
-    // stands beside it (not oneself from afar, not an enemy back up)
-    if(!Online_IsPlayerCharacter(target) || reviver == target || !MovementObjectExists(reviver) ||
-       !Online_IsPlayerCharacter(reviver) || ReadCharacterID(reviver).GetIntVar("knocked_out") != _awake ||
-       distance(ReadCharacterID(reviver).position, ReadCharacterID(target).position) > 3.0f) {
-        return;
-    }
-    // Where it lies, on safe ground; else beside the reviver (water, a ledge)
+void ReviveDo(int reviver, int target, bool automatic = false) {
+    if(!Online_IsHosting() || !ReviveWindowOpen() || RevivePolicy() != (automatic ? 2 : 1) ||
+       reviver == target || !MovementObjectExists(target) || !MovementObjectExists(reviver) ||
+       !ReviveIsPlayer(target) || !ReviveIsPlayer(reviver) || !ReviveSameTeam(reviver, target) ||
+       !ReadObjectFromID(target).GetEnabled() || !ReadObjectFromID(reviver).GetEnabled()) return;
     MovementObject@ body = ReadCharacterID(target);
-    vec3 spot;
-    const vec3 any_way(0.0f, 0.0f, 1.0f);  // (which side it tries first)
-    if(!Online_FindSafeSpot(body.position, any_way, 0, spot) &&
-       !(MovementObjectExists(reviver) && Online_FindSafeSpot(ReadCharacterID(reviver).position, any_way, 1, spot))){
-        spot = body.position + vec3(0.0f, 0.3f, 0.0f);
+    MovementObject@ helper = ReadCharacterID(reviver);
+    if(body.GetIntVar("knocked_out") == _awake || helper.GetIntVar("knocked_out") != _awake ||
+       (!automatic && distance(helper.position, body.position) > 3.0f)) return;
+    if(PvPActive()) {
+        int seat = -1;
+        array<PlayerState>@ seats = GetPlayerStates();
+        for(uint i = 0; i < seats.length(); ++i)
+            if(seats[i].avatar_id == target) seat = int(seats[i].id);
+        if(!CompetitiveReviveSeat(seat)) return;
+    } else {
+        vec3 spot;
+        const vec3 facing(0.0f, 0.0f, 1.0f);
+        if((automatic || !Online_FindSafeSpot(body.position, facing, 0, spot)) &&
+           !Online_FindSafeSpot(helper.position, facing, 1 + target % 8, spot)) return;
+        Online_PlaceAvatar(target, spot, facing);
     }
-    Online_PlaceAvatar(target, spot, vec3(0.0f));
     level.SendMessage("ohl coop_revived #" + reviver + " #" + target);
 }
 
@@ -229,6 +324,13 @@ int ReviveId(const string &in tok) {
 
 // level.as ReceiveMessage: true if it was ours
 bool CoopReviveMessage(const string &in msg) {
+    if(msg == "revival_open" || msg == "revival_closed" || msg == "reset") {
+        revival_window = msg == "revival_open";
+        recoveries.resize(0);
+        revive_holds.resize(0);
+        recovery_check = 0.0f;
+        return false;
+    }
     if(msg.length() > 9 && msg.substr(0, 8) == "mp_role ") {  // "mp_role host|client #<me> ..." (theirs too)
         TokenIterator r;
         r.Init();
@@ -253,19 +355,20 @@ bool CoopReviveMessage(const string &in msg) {
 
     // Host: a guest's word, passed on ("ohr <peer> coop_revive ...")
     if(t[0] == "ohr" && t.length() >= 5 && Online_IsHosting()) {
+        // The transport supplies t[1]. Never accept another connection's
+        // character as the helper or let a client announce a completed revive.
+        int reviver = ReviveId(t[3]);
+        array<PlayerState>@ seats = GetPlayerStates();
+        bool owns = false;
+        for(uint i = 0; i < seats.length(); ++i)
+            if(!seats[i].is_bot && int(seats[i].peer_id) == atoi(t[1]) && seats[i].avatar_id == reviver) owns = true;
+        if(!owns || RevivePolicy() != 1 || !ReviveWindowOpen()) return true;
         if(t[2] == "coop_revive" && t.length() >= 6) {
             level.SendMessage("ohl coop_revive " + t[3] + " " + t[4] + " " + t[5]);
-            return true;
+        } else if(t[2] == "coop_revive_done") {
+            ReviveDo(reviver, ReviveId(t[4]));
         }
-        if(t[2] == "coop_revive_done") {
-            ReviveDo(ReviveId(t[3]), ReviveId(t[4]));
-            return true;
-        }
-        if(t[2] == "coop_revived") {
-            level.SendMessage("ohl coop_revived " + t[3] + " " + t[4]);
-            return true;
-        }
-        return false;
+        return true;
     }
 
     if(t[0] != "ohl" || t.length() < 4) {
@@ -294,7 +397,10 @@ bool CoopReviveMessage(const string &in msg) {
     if(t[1] == "coop_revived") {
         int reviver = ReviveId(t[2]);
         int target = ReviveId(t[3]);
-        if(target == me && me != -1) {
+        if(reviver == me && me != -1 && RevivePolicy() == 1) {
+            revive_flash = "You revived " + ReviveName(target) + "!";
+            revive_flash_until = the_time + 2.5f;
+        } else if(target == me && me != -1) {
             revive_flash = ReviveName(reviver) + " revived you!";
             revive_flash_until = the_time + 2.5f;
         }
@@ -330,9 +436,13 @@ void CoopReviveDraw() {
     string label = Online_CampaignWaitingText();
     float fraction = -1.0f;
 
-    if(revive_target != -1) {
-        label = "Reviving " + ReviveName(revive_target) + "...";
-        fraction = min(1.0f, revive_time / kReviveSeconds);
+    ReviveHold@ current;
+    for(uint i = 0; i < revive_holds.length(); ++i)
+        if(revive_holds[i].target >= 0 && (current is null || revive_holds[i].elapsed > current.elapsed))
+            @current = revive_holds[i];
+    if(current !is null) {
+        label = "Reviving " + ReviveName(current.target) + "...";
+        fraction = min(1.0f, current.elapsed / kReviveSeconds);
     } else if(revive_seen_target != -1 && revive_seen_target == me && the_time - revive_seen_time < 0.75f) {
         label = ReviveName(revive_seen_reviver) + " is reviving you...";
         fraction = revive_seen_pct / 100.0f;

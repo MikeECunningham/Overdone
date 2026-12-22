@@ -171,7 +171,6 @@ class BulletWorld {
     // Update functions
     void HandleCollisionEffects();
     void UpdateBulletObjectTransforms();
-    void HandleContactEffect(const btCollisionObject *obj_a, const btCollisionObject *obj_b, const btManifoldPoint &pt);
     void UpdateAABB();
     // Linking and unlinking
     void UnlinkObject(BulletObject *bullet_object);

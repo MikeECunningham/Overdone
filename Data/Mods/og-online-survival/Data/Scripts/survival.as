@@ -47,7 +47,7 @@ TeamScore@ ScoreFor(int team) {
 class Raider {
     int team, slot, kind;
     int weapon = -1;
-    int upgrades = 0;
+    int64 upgrades = 0;
     int squad = -1;  // First formation slot. Unique within this team and wave.
     int id = -1;  // Pending a safe spawn or reconstruction from a save.
     int spawn_attempt = 0;
@@ -434,7 +434,8 @@ uint WaveSeed(int seed, int number, int wave) {
 }
 
 class WaveOffer {
-    int kind, weapon, upgrades, cost, weight;
+    int kind, weapon, cost, weight;
+    int64 upgrades;
 }
 
 // A saved timer may include fighters already killed. Bound it by what
@@ -523,11 +524,11 @@ array<Raider@> PlanWave(int seed, int number, int wave, int members, int team, i
             if (item >= 0 || kind == 5 || number < first_armed_battery) mask &= ~(1 << 4);
             int base_cost = offer.cost;
             int remaining = budget - base_cost;
-            array<int> seen = {0};
+            array<int64> seen = {0};
             for (uint b = 0; mask != 0 && remaining > 0 && b < training_budgets.length(); ++b) {
                 // A five-point sword is affordable even when the next sampled budget is seven.
                 int allowance = min(remaining, training_budgets[b]);
-                int plan = Online_BuyEnemyUpgrades(allowance, mask,
+                int64 plan = Online_BuyEnemyUpgrades(allowance, mask,
                     MixSeed(random.state + uint(kind * 31 + item + 1) + b));
                 if (seen.find(plan) < 0) {
                     seen.insertLast(plan);
@@ -728,10 +729,11 @@ bool Spawn(Raider@ r, int wave, const array<int> &in targets, const array<int> &
     p.SetInt("Survival Team", r.team);
     p.SetInt("Survival Wave", wave);
     p.SetInt("Survival Slot", r.slot);
-    p.SetInt("Survival Loadout", r.upgrades);
+    p.SetInt("Survival Loadout", int(r.upgrades));
+    p.SetInt("Survival Drills", int(r.upgrades >> 32));
     // A wolf with zero shields bleeds out on its very first blade hit,
     // regardless of vitality. Campaign wolves carry 3–5 knockout shields.
-    if (kind == 5) p.SetInt("Knockout Shield", 3 + min(2, (r.upgrades & 15)));
+    if (kind == 5) p.SetInt("Knockout Shield", 3 + min(2, int(r.upgrades & 15)));
     if (r.squad >= 0) p.SetInt("Survival Squad", r.squad);
     p.SetInt("Survival Loadout Seed", int(MixSeed(WaveSeed(LobbyGetModeSetting("survival_seed"), battery, wave) + uint(r.slot))));
     SetTags(id, EnemyTags(r.team, present));
@@ -912,6 +914,11 @@ void ReviveAfterShop(const array<PlayerState> &in seats) {
     Publish();
 }
 
+void EnterPhase(Phase next) {
+    phase = next;
+    level.SendMessage(phase == fighting ? "revival_open" : "revival_closed");
+}
+
 void StartBattery(const array<PlayerState> &in seats) {
     Online_CaptureEnemyDifficulty(false);
     teams = RosterTeams(seats);
@@ -925,7 +932,7 @@ void StartBattery(const array<PlayerState> &in seats) {
     launched = 0;
     wave_count = WavesForBattery(battery);
     winning_slots.resize(0);
-    phase = preparing;
+    EnterPhase(preparing);
     awaiting_deployment = !HasSurvivor(seats);
     due = the_time + deployment_seconds;
 }
@@ -947,6 +954,9 @@ bool SearchActive(TeamScore@ score) {
 }
 
 void Publish() {
+    int total_kills = 0;
+    for(uint i=0; i<scores.length(); ++i) total_kills += scores[i].kills;
+    LobbyMatchResult("Battery " + battery + "   /   " + total_kills + " enemies defeated");
     JSON json;
     JSONValue s;
     s["map"] = JSONValue(GetCurrLevelRelPath());
@@ -989,8 +999,9 @@ void Publish() {
             JSONValue pair(JSONarrayValue);
             pair.append(JSONValue(w.remaining[j].team)); pair.append(JSONValue(w.remaining[j].slot));
             pair.append(JSONValue(w.remaining[j].kind)); pair.append(JSONValue(w.remaining[j].weapon));
-            pair.append(JSONValue(w.remaining[j].upgrades));
-            if (w.remaining[j].squad >= 0) pair.append(JSONValue(w.remaining[j].squad));
+            pair.append(JSONValue(int(w.remaining[j].upgrades)));
+            pair.append(JSONValue(w.remaining[j].squad));
+            pair.append(JSONValue(int(w.remaining[j].upgrades >> 32)));
             row["remaining"].append(pair);
             JSONValue patrol(JSONarrayValue);
             Raider@ unit = w.remaining[j];
@@ -1023,13 +1034,16 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
     }
     if (s["home"].isArray() && s["home"].size() == 3)
         home = vec3(s["home"][0].asFloat(), s["home"][1].asFloat(), s["home"][2].asFloat());
-    phase = Phase(s["phase"].asInt());
+    EnterPhase(Phase(s["phase"].asInt()));
     revival_due = s["revive_after_shop"].isBool() ? s["revive_after_shop"].asBool() :
                   phase == resting || phase == preparing;
     int max_wait = phase == resting ? int(battery_break) + max(0, ProgressionSurvivalShopSeconds()) : LongestWaveInterval(battery);
     if (phase == victory) max_wait = victory_countdown;
     due = the_time + min(max_wait, max(0, s["wait"].asInt()));
     teams = ReadNumbers(s["teams"]); eliminated = ReadNumbers(s["eliminated"]);
+    // If a snapshot was published before seat assignment, use the deployed
+    // roster. An empty team list would immediately end a fresh battery.
+    if (phase == preparing && teams.length() == 0) teams = RosterTeams(seats);
     winning_slots = ReadNumbers(s["winners"]);
     if ((phase == victory || phase == resting) && !s["winners"].isArray()) {
         // Older intermissions only saved team IDs. Include surviving avatars
@@ -1073,7 +1087,16 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
                 pair[2].asInt() >= 0 && pair[2].asInt() < int(actors.length()) &&
                 pair[3].asInt() >= -1 && pair[3].asInt() < int(weapons.length())) {
                 r.kind = pair[2].asInt(); r.weapon = pair[3].asInt();
-                if (pair.size() >= 5 && pair[4].isInt()) r.upgrades = max(0, pair[4].asInt());
+                if (pair.size() >= 5 && pair[4].isInt()) {
+                    int old = max(0, pair[4].asInt());
+                    // Old saves used three single-purchase bits. Each granted
+                    // the equivalent of the full training track(s).
+                    int drills = ((old & (1<<28)) != 0 ? 5 : 0)
+                               | ((old & (1<<29)) != 0 ? (5<<3) | (5<<6) : 0)
+                               | ((old & (1<<30)) != 0 ? (5<<9) | (5<<12) : 0);
+                    if (pair.size() >= 7 && pair[6].isInt()) drills = pair[6].asInt() & 32767;
+                    r.upgrades = int64(old & 0x0fffffff) | (int64(drills) << 32);
+                }
                 if (pair.size() >= 6 && pair[5].isInt() && pair[5].asInt() >= 0 &&
                     pair[5].asInt() <= r.slot)
                     r.squad = pair[5].asInt();
@@ -1141,7 +1164,7 @@ void BeginDefeat() {
             w.remaining.removeAt(j);
         }
     }
-    phase = defeated; due = the_time + finish_camera_time;
+    EnterPhase(defeated); due = the_time + finish_camera_time;
     Publish();
     SessionFinishSurvivalRun();
 }
@@ -1278,7 +1301,7 @@ void Fight(const array<PlayerState> &in seats) {
         array<int> survivors = Winners(seats, teams);
         for (uint i = 0; i < seats.length(); ++i)
             if (survivors.find(seats[i].avatar_id) >= 0) winning_slots.insertLast(int(seats[i].id));
-        phase = victory; due = the_time + victory_countdown;
+        EnterPhase(victory); due = the_time + victory_countdown;
         level.SendMessage("ohl survival battery_complete");
         changed = true;
     }
@@ -1360,13 +1383,13 @@ void Update(int is_paused) {
     if (phase == preparing) {
         if (ProgressionShopOpen()) ProgressionCloseSurvivalUpgrades();
         ReviveAfterShop(seats);
-        phase = fighting;
+        EnterPhase(fighting);
         Fight(seats);
     } else if (phase == victory) {
         CleanupCorpses();
         CleanupGear();
         revival_due = true;
-        phase = resting; due = the_time + battery_break;
+        EnterPhase(resting); due = the_time + battery_break;
         array<int> winners;
         for (uint i = 0; i < seats.length(); ++i)
             if (winning_slots.find(int(seats[i].id)) >= 0 && MovementObjectExists(seats[i].avatar_id))
@@ -1378,7 +1401,8 @@ void Update(int is_paused) {
         }
         Publish(); SessionAutosave();
     } else if (phase == resting) {
-        ++battery; StartBattery(seats); Publish(); SessionAutosave();
+        LobbyNextRound();
+        ++battery; StartBattery(GetPlayerStates()); Publish(); SessionAutosave();
     } else if (phase == defeated) {
         for (uint i = 0; i < waves.length(); ++i)
             for (uint j = 0; j < waves[i].remaining.length(); ++j) {
@@ -1386,7 +1410,7 @@ void Update(int is_paused) {
                 if (MovementObjectExists(id)) QueueDeleteObjectID(id);
             }
         waves.resize(0);
-        phase = results; due = the_time;
+        EnterPhase(results); due = the_time;
         array<MousePress>@ presses = GetRawMouseInputs();
         last_result_press = presses.length() == 0 ? -1 : int(presses[presses.length() - 1].s_id);
         Publish();

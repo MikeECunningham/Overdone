@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current version is **0.42.0-alpha.23**, a testing prerelease. See [VERSION](VERSION)
+The current version is **0.42.0-alpha.24**, a testing prerelease. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -53,6 +53,10 @@ Survival, PvP, Freeplay and Build can use generated fields and landscapes.
 Players need matching builds with protocol **20**. Leave the older Overhaul
 mod disabled to use the new AI.
 
+Alpha.24 adds a party ready check, spectators, a match recap and configurable
+revival. The scaling director can buy individual ranks in five combat skills.
+Players need matching builds with protocol **21**.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -76,7 +80,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.42.0-alpha.23`. Create a GitHub **prerelease** from that tag and
+tag, such as `v0.42.0-alpha.24`. Create a GitHub **prerelease** from that tag and
 attach the tested artifacts.
 Do not move a published tag to different code; publish another version instead.
 
@@ -111,6 +115,7 @@ clean-machine installation and Steam-specific behavior are separate checks.
    ```sh
    ./Build/OvergrowthOnline.bin.x86_64 --run-unit-tests --no-dialogues
    python3 Tools/ogmp.py suite smoke
+   python3 Tools/ogmp.py suite party
    python3 Tools/ogmp.py run local_lobby lobby_lifecycle player_menus mode_teams
    python3 Tools/ogmp.py run lobby_authority lobby_rollback stucco_solo cave_spawns loose_weapon_playback
    python3 Tools/ogmp.py run newcampaign_local newcampaign_roles newcampaign_main_removal

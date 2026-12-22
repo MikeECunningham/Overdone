@@ -26,6 +26,7 @@
 #include "menu_common.as"
 #include "settings.as"
 #include "coop_revive.as"
+#include "lobby_watch.as"
 #include "coop_story.as"
 int controller_id = 0;
 bool has_gui = false;
@@ -491,6 +492,7 @@ bool capture_input = false;
 
 void UpdateSpectatorControls() {
     if(!Online_IsActive()) return;
+    UpdateWatchViews();
     bool spectating = Online_Spectating() != "";
     bool party = Online_CoopRosterSize() > 1;
     for(int i = 0; i < GetNumCharacters(); ++i) {

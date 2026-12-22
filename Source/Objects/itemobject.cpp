@@ -339,6 +339,7 @@ void ItemObject::Moved(Object::MoveType type) {
         bullet_object_->SetLinearVelocity(vec3(0.0f));
         bullet_object_->SetAngularVelocity(vec3(0.0f));
         bullet_object_->UpdateTransform();
+        old_transform_ = bullet_object_->GetTransform();
         bullet_object_->Activate();
         thrown_ = kThrown;
         if (stuck_in_environment_) {
@@ -460,6 +461,21 @@ void ItemObject::ReceiveNetworkTransform(float host_walltime, const mat4& model_
     have_network_item_frame_ = true;
 }
 
+// CCD cannot sweep the last hand pose of a released weapon. Its centre can
+// already be inside a thin floor. Only correct a crossed, upward-facing
+// surface, never search for higher terrain or move an embedded blade.
+static void KeepWeaponAboveFloor(BulletWorld* world, BulletObject* body, const vec3& start) {
+    const vec3 end = body->GetPosition();
+    if (start[1] - end[1] < 0.001f || length_squared(end - start) > 4.0f) return;
+    vec3 hit, normal;
+    if (!world->CheckRayCollision(start, end, &hit, &normal) || normal[1] < 0.55f) return;
+    const vec3 velocity = body->GetLinearVelocity();
+    const float inward = dot(velocity, normal);
+    body->SetPosition(hit + normal * 0.025f);
+    if (inward < 0.0f) body->SetLinearVelocity(velocity - normal * inward);
+    body->UpdateTransform();
+}
+
 void ItemObject::Update(float timestep) {
     Online* online = Online::Instance();
     bool fetchedData = false;
@@ -504,6 +520,10 @@ void ItemObject::Update(float timestep) {
     whoosh_sound_delay_ = max(0.0f, whoosh_sound_delay_ - timestep);
 
     if (bullet_object_->IsActive()) {
+        if (using_physics_ && !stuck_in_environment_ && !sticking_collision_occured_ && !IsHeld() &&
+            StuckInWhom() == -1 && item_ref_->GetItemType() == _weapon) {
+            KeepWeaponAboveFloor(scenegraph_->bullet_world_, bullet_object_, old_transform_.GetTranslationPart());
+        }
         float val = length(bullet_object_->GetLinearVelocity()) * 0.02f - 0.02f;
         if (StuckInWhom() != -1) {
             val = 0.0f;
@@ -830,6 +850,10 @@ void ItemObject::ActivatePhysics() {
     using_physics_ = true;
     if (bullet_object_) {
         thrown_ = kSafe;
+        if (item_ref_.valid() && item_ref_->GetItemType() == _weapon && !stuck_in_environment_ &&
+            StuckInWhom() == -1 && !Online::Instance()->IsClient()) {
+            KeepWeaponAboveFloor(scenegraph_->bullet_world_, bullet_object_, bullet_object_->GetPosition() + vec3(0.0f, 0.18f, 0.0f));
+        }
         bullet_object_->Activate();
         interp_period_ = 1;
         interp_count_ = 1;

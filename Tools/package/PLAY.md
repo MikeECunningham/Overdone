@@ -25,4 +25,10 @@ OpenGL is the default. To use Vulkan, install your driver’s Vulkan support, se
 
 Use the same Overdone build and gameplay mods on every computer. Lichenthrope has a separate network protocol. Choose **Play** to set up a local game or open the lobby to online players in **Options → Hosting options**. Guests choose **Join** and enter the host’s name or IP address. Direct connections use UDP port 25744 by default.
 
+Select **Profiles** on the main menu to create a profile. Open **…** on a lobby
+row to edit that seat. With **Ready check** enabled, each local leader readies
+everyone on their computer. The host can let friends join immediately, join
+next round or spectate. Cycle fighters with **Q / E** or **LB / RB** while
+watching. The host can bring spectators in from **Pause → Players**.
+
 See [Playing with friends](https://github.com/MikeECunningham/Overdone/blob/main/FRIENDS.md) for setup and troubleshooting. Source and notices are available in [Overdone](https://github.com/MikeECunningham/Overdone) and the included `licenses` folder.

@@ -384,6 +384,16 @@ bool CompetitiveRoundLive() {
 }
 bool CompetitiveTeamsReady() { return Net()->IsCompetitive() && state.teams_ready; }
 bool ConfirmedDefeat(int avatar) { return Net()->IsHosting() && Net()->IsCompetitive() && state.defeated.count(avatar); }
+// A teammate can shorten the delay. The normal deployment path still
+// enforces conversions, life budgets, team changes and safe spawn points.
+bool ReviveSeat(int seat) {
+    if (seat < 0 || !Net()->IsHosting() || !CompetitiveRoundLive()) return false;
+    auto entry = state.lives.find(seat);
+    if (entry == state.lives.end() || !entry->second.down || entry->second.held ||
+        entry->second.awaiting_placement || (Lives() && state.round_deaths[seat] >= Lives())) return false;
+    entry->second.spawn_at = 0;
+    return true;
+}
 bool CompetitiveSeatAlive(int seat) {
     if (seat < 0 || !Net()->IsHosting() || !Net()->IsCompetitive()) return false;
     const auto entry = state.lives.find(seat);
@@ -786,6 +796,8 @@ static void UpdateRound(SceneGraph* graph, float now) {
             if (FriendlyProgression::CompetitiveIntermissionOpen()) return;
         }
         EndObjectives(graph, roster);
+        Net()->AdmitNextRound();
+        roster = Net()->GetPlayerStates();
         ++state.round;
         state.winner.clear();
         state.round_points.clear();

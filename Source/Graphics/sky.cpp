@@ -24,6 +24,8 @@
 #include "sky.h"
 
 #include <Graphics/reversez.h>
+#include <Graphics/render_backend.h>
+#include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/camera.h>
 #include <Graphics/graphics.h>
 #include <Graphics/shaders.h>
@@ -203,7 +205,7 @@ static bool Natural() {
     return params.HasParam("Custom Shader") && params.GetStringVal("Custom Shader").find("#NATURAL") != std::string::npos;
 }
 
-static void RenderNaturalFace(Sky& sky, const float* proj_view) {
+static void RenderNaturalFace(Sky& sky, const float* proj_view, int size) {
     Shaders* shaders = Shaders::Instance();
     Graphics* graphics = Graphics::Instance();
     if (!sky.sky_box_model.VBO_vertices.valid()) {
@@ -224,7 +226,26 @@ static void RenderNaturalFace(Sky& sky, const float* proj_view) {
     }
     VBOContainer* vbos[1] = {&sky.sky_box_model.VBO_vertices};
     graphics->BeginVertexLayout(layout, shader_id, vbos, sky.sky_box_model.VBO_faces.id());
-    graphics->DrawElements(GL_TRIANGLES, sky.sky_box_model.faces.size(), GL_UNSIGNED_INT, 0);
+    const auto draw = [&]() {
+        graphics->DrawElements(GL_TRIANGLES, sky.sky_box_model.faces.size(), GL_UNSIGNED_INT, 0);
+    };
+    if (UseDirect3D()) {
+        // The atmosphere shader marches up to 72 steps per pixel with
+        // nested lighting samples. Six 2048-square faces in one GPU job
+        // can outrun the Windows watchdog. Keep the same projection, UVs
+        // and samples, but give each strip its own submission boundary.
+        const int rows = max(1, (128 * 1024) / max(1, size));
+        graphics->setScissorTest(true);
+        for (int y = 0; y < size; y += rows) {
+            graphics->SetScissorRect(0, y, size, min(rows, size - y));
+            draw();
+            VkBackend::Flush();
+        }
+        graphics->SetScissorRect(0, 0, size, size);
+        graphics->setScissorTest(false);
+    } else {
+        draw();
+    }
     graphics->EndVertexLayout();
     graphics->ResetVertexAttribArrays();
 }
@@ -288,11 +309,13 @@ void Sky::RenderCubeMap(int flags, const TextureRef* land_texture_ref) {
 
         // Clear framebuffer and draw skydome (if valid texture)
         if (natural) {
-            PROFILER_GPU_ZONE(g_profiler_ctx, "Draw natural sky");
-            const glm::mat4 proj_view = proj_mat * view_mat;
-            RenderNaturalFace(*this, (const float*)&proj_view);
-            shaders->setProgram(shader_id);
-            shaders->SetUniformVec4("color", vec4(1.0f));
+            // The land pass overlays the same face baked in the first
+            // pass. ProcessCubeMap only reads that face's mip chain.
+            if (!(flags & DRAW_LAND)) {
+                PROFILER_GPU_ZONE(g_profiler_ctx, "Draw natural sky");
+                const glm::mat4 proj_view = proj_mat * view_mat;
+                RenderNaturalFace(*this, (const float*)&proj_view, size);
+            }
         } else if (sky_texture_ref.valid()) {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw skydome");
             CHECK_GL_ERROR();
@@ -594,8 +617,10 @@ void Sky::BakeSecondPass(const TextureRef* _land_texture_ref) {
     if (!cached) {
         RenderCubeMap(DRAW_LAND, _land_texture_ref);
         ProcessCubeMap(cube_map_texture_ref, spec_cube_map_texture_ref);
-        RenderCubeMap(DRAW_LAND | DRAW_HORIZON, _land_texture_ref);
-        ProcessCubeMap(cube_map_texture_ref, spec_cube_map_texture_ref);
+        if (!Natural()) {
+            RenderCubeMap(DRAW_LAND | DRAW_HORIZON, _land_texture_ref);
+            ProcessCubeMap(cube_map_texture_ref, spec_cube_map_texture_ref);
+        }
 
         if (!lighting_changed) {
             horizon_texture_ref.clear();

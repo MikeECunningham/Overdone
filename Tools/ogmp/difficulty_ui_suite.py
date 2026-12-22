@@ -21,7 +21,7 @@ def ledge_grab_defaults(ctx):
     assert _probe(inst, 'GetConfigValueBool("auto_ledge_grab")') == "false"
 
     def select_presets(expected):
-        for preset in range(3):
+        for preset in range(4):
             _code(inst, f'imGUI.receiveMessage(IMMessage("run_file", {preset}));')
             inst.bridge.wait(lambda: _probe(inst, "current_difficulty") == str(preset),
                              5, what=f"select difficulty {preset}")
@@ -40,6 +40,9 @@ def ledge_grab_defaults(ctx):
     inst.start(reuse_profile=True)
     inst.bridge.call("menu", script="difficulty_menu.as")
     assert _probe(inst, "ledge_grab") == "true"
+    assert _probe(inst, "current_difficulty") == "3"
+    assert _probe(inst, 'GetConfigValueString("difficulty_preset")') == "Insane"
+    assert _probe(inst, 'GetConfigValueBool("insane_ai")') == "true"
     assert not script_errors(inst), script_errors(inst)
     return {"passed": True, "metrics": {"manual_by_default": True, "saved_opt_in": True}, "notes": []}
 
@@ -52,8 +55,9 @@ def difficulty_ui(ctx):
                'SetConfigValueBool("campaign_ai_scaling",false);SetConfigValueBool("campaign_mp_nightmare",false);'
                'SetConfigValueBool("tutorials",false);SetConfigValueBool("auto_ledge_grab",false);')
         g.inst.bridge.call('menu', script='difficulty_menu.as')
-        g.wait(lambda: g.probe('play_menu.length()') == '3', 'three original difficulty cards')
-        assert g.probe('play_menu[0].name+"|"+play_menu[1].name+"|"+play_menu[2].name') == 'Casual|Hardcore|Expert'
+        g.wait(lambda: g.probe('play_menu.length()') == '4', 'four difficulty cards')
+        assert g.probe('play_menu[0].name+"|"+play_menu[1].name+"|"+play_menu[2].name+"|"+play_menu[3].name') == (
+            'Casual|Hardcore|Expert|Insane')
         g.inst.bridge.call('virtual_pad', action='attach', slot=0)
         time.sleep(0.2)
         g.pad(14)  # activate controller navigation before selecting a widget
@@ -82,10 +86,15 @@ def difficulty_ui(ctx):
 
         g.code('SetCurrentControllerItem("menu_item0");')
         navigation = []
-        for _ in range(2):
+        for _ in range(3):
             g.pad(14)
             navigation.append(g.probe('GetCurrentControllerItemName()'))
-        assert navigation == ['menu_item1', 'menu_item2'], navigation
+        assert navigation == ['menu_item1', 'menu_item2', 'menu_item3'], navigation
+        g.pad(0)
+        g.wait(lambda: g.probe('current_difficulty') == '3', 'controller chooses Insane')
+        g.code('SetCurrentControllerItem("menu_item3");')
+        g.pad(13)
+        g.wait(lambda: g.probe('GetCurrentControllerItemName()') == 'menu_item2', 'return to Expert')
         g.pad(0)
         g.wait(lambda: g.probe('current_difficulty') == '2', 'controller chooses Expert')
         assert g.probe('GetConfigValueBool("difficulty_scaling")') == 'true'
@@ -106,7 +115,7 @@ def difficulty_ui(ctx):
         assert g.probe('GetConfigValueBool("tutorials")') == 'false', 'checkbox draft applied before Continue'
         g.pad(0)
         assert g.probe('tutorials') == 'false'
-        metrics['screenshot'] = g.shot('three_presets_and_scaling_mode')
+        metrics['screenshot'] = g.shot('four_presets_and_scaling_mode')
         focus_message('Continue')
         g.pad(0)
         g.wait(lambda: g.probe('GetConfigValueInt("difficulty_preset_value")') == '3', 'apply Expert preset')
@@ -134,7 +143,7 @@ def difficulty_ui(ctx):
         metrics['rate_cards_screenshot'] = g.shot('compact_ai_rate_controller')
         assert not script_errors(g.inst), script_errors(g.inst)
         metrics.update({'right_navigation': navigation, 'down_navigation': down,
-                        'original_three_presets': True, 'mode_independent_of_base': True,
+                        'four_presets': True, 'mode_independent_of_base': True,
                         'checkbox_commit_and_cancel': True, 'rate_card_controller_input': True})
         return {'passed': True, 'metrics': metrics, 'notes': []}
     except Exception:

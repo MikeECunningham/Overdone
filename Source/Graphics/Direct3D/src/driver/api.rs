@@ -340,8 +340,10 @@ pub unsafe extern "C" fn dx_read(
 pub extern "C" fn dx_mips(id: u32) {
     call(|s| {
         for (src, dst, desc) in s.images.mipmap(id)? {
+            s.images.prepare(&mut *s.device, src)?;
             s.screen
                 .mip(&mut *s.device, &mut s.compiler, src, dst, desc)?;
+            s.images.written(dst);
         }
         Ok(())
     })
@@ -547,7 +549,7 @@ pub extern "C" fn dx_clear(
     rect: &[i32; 4],
 ) {
     call(|s| {
-        let dst = s.images.target(target)?;
+        let dst = s.images.target(&mut *s.device, target)?;
         s.screen.clear(
             &mut *s.device,
             &mut s.compiler,

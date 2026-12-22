@@ -11,7 +11,7 @@
     <EnabledByDefault>true</EnabledByDefault>
     <SupportsOnline>true</SupportsOnline>
     <NeedsRestart>false</NeedsRestart>
-    <Session feature="survival" network_version="11" save_version="1">
+    <Session feature="survival" network_version="12" save_version="1">
         <Rule key="bot_base_difficulty" value="0"/>
         <LobbySetting key="survival_starting_race" label="Starting race" description="Choose the species players start with in a new Survival run." default="1" modes="survival">
             <Choice>Mouse</Choice>

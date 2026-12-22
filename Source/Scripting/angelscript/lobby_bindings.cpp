@@ -14,6 +14,7 @@
 #include <Online/session_mods.h>
 #include <Online/online_utility.h>
 #include <Main/engine.h>
+#include <Graphics/camera.h>
 #include <GUI/player_menu_context.h>
 #include <Internal/config.h>
 #include <Internal/modloading.h>
@@ -174,12 +175,31 @@ bool SetAutoAdmission(bool automatic) { return Online::Instance()->SetLobbyAutoA
 bool SetSlotPlayer(unsigned slot, bool player) { return Online::Instance()->SetLobbySlotPlayer(slot, player, MenuPlayerID()); }
 bool SwapSlots(unsigned first, unsigned second) { return Online::Instance()->SwapLobbySlots(first, second, MenuPlayerID()); }
 bool CanRename(unsigned id) { return Online::Instance()->CanRenameLobbyPlayer(id, MenuPlayerID()); }
+int WatcherInput(unsigned view) {
+    auto* online = Online::Instance();
+    if (online->HasWatchers() && view < static_cast<unsigned>(ActiveCameras::NumCameras())) {
+        for (const auto& player : online->GetLocalPlayerStates())
+            if (player.screen == int(view + 1) && online->IsWatcher(player.player_id))
+                return Input::Instance()->GetLocalPlayerInputID(player.local_index);
+    }
+    return -1;
+}
+
+std::string LastMatch() { return Online::Instance()->LastMatch(); }
+void MatchResult(const std::string& note) { Online::Instance()->MatchResult(note); }
+bool QueueRematch() { return Online::Instance()->QueueRematch(MenuPlayerID()); }
+std::string PartyView() { return Online::Instance()->PartyView(); }
+bool PartyAction(const std::string& op, unsigned id, int value) {
+    return Online::Instance()->PartyAction(op, id, value, MenuPlayerID());
+}
+void AdmitNextRound() { Online::Instance()->AdmitNextRound(); }
+
 bool CanStart() {
     Online* online = Online::Instance();
     if (online->SinglePlayerSetup())
         return online->CanAdoptLocalSession() && !online->LobbyMap().empty() && !online->IsCompetitive();
     if (!IsHost() || !online->LobbyWaiting() || online->LobbyMap().empty() || online->LobbyMigrationBusy()) return false;
-    const auto players = online->GetPlayerStates();
+    const auto players = online->GetPlayerStates(true);
     for (const auto& peer : online->GetPeers()) {
         bool found = false;
         for (const auto& player : players) found = found || player.peer_id == peer.peer_id;
@@ -311,7 +331,7 @@ bool SetPaused(bool paused) {
 }
 
 std::vector<PlayerState> Players() {
-    auto players = Online::Instance()->IsActive() ? Online::Instance()->GetPlayerStates() : Online::Instance()->GetLocalPlayerStates();
+    auto players = Online::Instance()->IsActive() ? Online::Instance()->GetPlayerStates(true) : Online::Instance()->GetLocalPlayerStates();
     std::sort(players.begin(), players.end(), [](const PlayerState& a, const PlayerState& b) {
         if (a.is_bot != b.is_bot) return !a.is_bot;
         if (a.is_bot) return a.player_id < b.player_id;
@@ -711,6 +731,13 @@ void AttachLobby(ASContext* context) {
     LOBBY_FN("bool LobbyAddLocalPlayer()", AddLocal); LOBBY_FN("bool LobbyCanStart()", CanStart);
     LOBBY_FN("bool LobbyAddBot()", AddBot); LOBBY_FN("bool LobbyCanRenamePlayer(uint)", CanRename);
     LOBBY_FN("bool LobbyAddSlot()", OpenSlot);
+    LOBBY_FN("int LobbyWatcherInput(uint)", WatcherInput);
+    LOBBY_FN("string LobbyLastMatch()", LastMatch);
+    LOBBY_FN("void LobbyMatchResult(const string &in)", MatchResult);
+    LOBBY_FN("bool LobbyQueueRematch()", QueueRematch);
+    LOBBY_FN("string LobbyPartyView()", PartyView);
+    LOBBY_FN("bool LobbyPartyAction(const string &in, uint, int)", PartyAction);
+    LOBBY_FN("void LobbyNextRound()", AdmitNextRound);
     LOBBY_FN("bool LobbyGetAllowLatecomers()", AllowLatecomers);
     LOBBY_FN("bool LobbySetAllowLatecomers(bool)", SetLatecomers);
     LOBBY_FN("bool LobbySetRespawnTeam(uint,int)", SetRespawnTeam);

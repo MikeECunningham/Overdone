@@ -2,7 +2,7 @@
 // License: Apache-2.0.
 enum LobbyPage {
     lp_root, lp_games, lp_maps, lp_modes, lp_options, lp_host, lp_teams,
-    lp_difficulty, lp_save, lp_delete, lp_players
+    lp_difficulty, lp_save, lp_delete, lp_players, lp_last_match
 }
 int lobby_page = lp_root;
 int lobby_archetype = -1;
@@ -285,6 +285,7 @@ void LobbyTopCards(vec2 position, vec2 size, float scale) {
     LobbyForm("##lobby_cards", position, size, scale);
     int selected = LobbySelectedMode();
     bool ready = selected >= 0;
+    bool launcher = selected_launcher !is null;
     LobbyModeChoice@ mode;
     if(ready) @mode = lobby_modes[selected];
     string game = ready ? LobbyGame(mode) : "";
@@ -295,13 +296,14 @@ void LobbyTopCards(vec2 position, vec2 size, float scale) {
     bool continuing = LobbyGetSaveSlot() >= 0;
     vec2 avail = ImGui_GetContentRegionAvail();
     vec2 card(floor((avail.x-4*lobby_gap)/5.0f),floor(avail.y));
-    bool focus = focus_lobby_form && lobby_page == lp_root && editing;
-    if(LobbyCard("game","Game",ready ? game : "Choose game", LobbyGameArt(game), card,
-                 lobby_page == lp_games || !ready, editing, focus && lobby_focus_card <= card_game))
+    bool focus = focus_lobby_form && lobby_page == lp_root && (editing || lobby_voting);
+    if(LobbyCard("game","Game",launcher ? selected_launcher.name : ready ? game : "Choose game",
+                 launcher ? selected_launcher.image : LobbyGameArt(game), card,
+                 lobby_page == lp_games || (!ready && !launcher), editing, focus && lobby_focus_card <= card_game))
         LobbyOpen(lp_games);
     LobbyHint("Choose a game or open a level in the editor.");
     ImGui_SameLine(0,lobby_gap);
-    if(LobbyCard("mode","Mode",subtitle, ready ? mode.thumbnail : kLobbyArt+"cave_arena.png",
+    if(LobbyCard("mode","Mode",launcher ? "Mod menu" : subtitle, ready ? mode.thumbnail : kLobbyArt+"cave_arena.png",
                  card,lobby_page == lp_modes, ready && editing,focus && lobby_focus_card == card_mode))
         LobbyOpen(lp_modes);
     if(LobbyHintTarget()) {
@@ -329,18 +331,31 @@ void LobbyTopCards(vec2 position, vec2 size, float scale) {
         }
         map_hint = map_name + "  /  " + LobbyLayoutDescription(choice);
     }
-    if(LobbyCard("map",heading,map_name,ready ? LobbyMapArt(mode) : kLobbyArt+"hills.png",
+    if(LobbyCard("map",heading,launcher ? "Chosen by mod" : map_name,ready ? LobbyMapArt(mode) : kLobbyArt+"hills.png",
                  card,lobby_page == lp_maps, ready && editing,focus && lobby_focus_card == card_map))
         LobbyOpen(lp_maps);
     LobbyHint(map_hint);
     ImGui_SameLine(0,lobby_gap);
-    if(LobbyCard("start",continuing ? "Continue Game" : "Start Game","","",card,false,
-                 editing && LobbyCanStart(),focus && lobby_focus_card == card_start)) {
-        if(!StartSelectedLobbyMap()) notice = single_player ? "Could not open the selected level." :
-                                                             "Could not start. Check the selection and connected players.";
+    if(lobby_voting) {
+        bool mine = lobby_party["mine"].asBool();
+        bool eligible = lobby_party["eligible"].asBool();
+        bool vote = eligible && LobbyCanManageLocal() && !LobbyMigrationBusy() && LobbyGetMap() != "";
+        if(LobbyCard("start",!eligible ? "Watching" : mine ? "Unready" : "Ready","","",card,mine,
+                     vote,focus && (!editing || lobby_focus_card == card_start)))
+            LobbyPartyAction("ready",0,mine ? 0 : 1);
+        LobbyHint(!eligible ? "Spectators can watch without voting." :
+                  !LobbyCanManageLocal() ? "Your local leader readies everyone on this computer." :
+                  mine ? "Withdraw your party's vote and stop the countdown." :
+                         "Ready everyone on this computer. The game starts five seconds after the last party is ready.");
+    } else {
+        if(LobbyCard("start",continuing ? "Continue Game" : "Start Game","","",card,false,
+                     editing && (launcher ? LobbyCanLaunchMod() : LobbyCanStart()),focus && lobby_focus_card == card_start)) {
+            if(!StartSelectedLobbyMap()) notice = single_player ? "Could not open the selected level." :
+                                                                 "Could not start. Check the selection and connected players.";
+        }
+        LobbyHint(launcher ? "Open " + selected_launcher.name + "." : single_player ? "Start the selected game on this computer." :
+                  continuing ? "Resume the selected save with this roster." : "Start the selected mode and map with this roster.");
     }
-    LobbyHint(single_player ? "Start the selected game on this computer." :
-              continuing ? "Resume the selected save with this roster." : "Start the selected mode and map with this roster.");
     LobbyEndForm();
 }
 
@@ -351,7 +366,8 @@ void LobbyGames(float height) {
     int selected = LobbySelectedMode();
     ImGui_TextColored(kLobbyTitle, can_edit ? "Choose a game" : "Waiting for the host to choose a game");
     float width = ImGui_GetContentRegionAvailWidth();
-    int rows = solo_mod_menus.length() == 0 ? 2 : 3;
+    bool mod_row = solo_mod_menus.length() > 0 && LobbyCanLaunchMod();
+    int rows = mod_row ? 3 : 2;
     float card_h = min(width*0.205f, max(58.0f,(height-rows*(ImGui_GetTextLineHeight()+2*lobby_gap))/rows));
     float game_width = floor((width-(games.length()-1)*lobby_gap)/games.length());
     for(uint i = 0; i < games.length(); ++i) {
@@ -374,7 +390,7 @@ void LobbyGames(float height) {
                      int(i) == selected,can_edit,lobby_focus_choices) && LobbyChooseMode(i)) LobbyRoot(0);
         LobbyHint(LobbyModeSummary(mode.id));
     }
-    if(solo_mod_menus.length() > 0 && (single_player || (LobbyIsLocalOnly() && lobby_players.length() == 1 && LobbyGetSaveSlot() < 0))) {
+    if(mod_row) {
         ImGui_TextColored(kLobbyTitle, "More from mods");
         float w = floor((width-2*lobby_gap)/3);
         float bar = floor(max(13.0f,16*mp_window_scale));
@@ -383,16 +399,25 @@ void LobbyGames(float height) {
         for(uint i=0; i<solo_mod_menus.length(); ++i) {
             LevelInfo@ menu = solo_mod_menus[i];
             if(i > 0) ImGui_SameLine(0,lobby_gap);
-            if(LobbyCard("mod_menu"+i,"",menu.name,menu.image,vec2(w,max(52.0f,card_h-bar)),false,true)) {
-                if(single_player) CancelSinglePlayerSetup();
-                else if(!LobbyTryLeave()) return;
-                if(menu.campaign_id != "") SetCampaignID(menu.campaign_id);
-                this_ui.SendCallback(menu.file);
-            }
-            LobbyHint("Open " + menu.name + ".");
+            if(LobbyCard("mod_menu"+i,"",menu.name,menu.image,vec2(w,max(52.0f,card_h-bar)),
+                         selected_launcher is menu,can_edit)) LobbyQueueMod(menu);
+            LobbyHint("Choose " + menu.name + ". Start Game opens the mod's menu.");
         }
         LobbyRowEnd();
     }
+}
+
+void LobbyModPreview(vec2 size) {
+    vec2 a = ImGui_GetCursorScreenPos(), b = a + size;
+    LobbyImage(selected_launcher.image,a,b,0.66f);
+    vec2 pad(14*mp_window_scale);
+    float h = min(size.y*.42f, ImGui_GetTextLineHeight()*1.4f);
+    uint clear = ImGui_GetColorU32(vec4(0));
+    uint shade = ImGui_GetColorU32(vec4(.014f,.016f,.022f,.97f));
+    ImDrawList_AddRectFilledMultiColor(a,b,clear,clear,shade,shade);
+    LobbyCaption(selected_launcher.name,vec2(a.x+pad.x,b.y-pad.y-2*h),b-pad-vec2(0,h),vec4(1),true);
+    LobbyCaption("Start Game opens the mod's menu.",vec2(a.x+pad.x,b.y-pad.y-h),b-pad,kLobbyTitle);
+    ImGui_Dummy(size);
 }
 
 void LobbyPreview(LobbyModeChoice@ mode, vec2 size) {
@@ -410,7 +435,8 @@ void LobbyPreview(LobbyModeChoice@ mode, vec2 size) {
     LobbyCaption(mode.title + (variant != "" && variant != "Standard" && variant != "Default" && variant != mode.title ? "  /  " + variant : ""),
                  start+vec2(0,line*1.55f),vec2(end.x,start.y+line*2.7f),kLobbyTitle,true);
     LobbyCaption(LobbyModeSummary(mode.id),start+vec2(0,line*2.7f),end,vec4(0.9f,0.91f,0.92f,1));
-    ImGui_Dummy(size);
+    if(have_last_match) LastMatchCard(size);
+    else ImGui_Dummy(size);
 }
 
 string LobbyLayoutDescription(LobbyMapChoice@ map) {

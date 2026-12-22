@@ -100,6 +100,18 @@ On a LAN, use the host's LAN address or a name that resolves on your network. Ac
 
 Keep the same fork version and enabled mods on every machine. Local players can join in the lobby or during play; reconnecting a controller restores its existing player. Each player can open their own Start menu without stopping multiplayer; the designated host has the default shared-pause authority.
 
+## Managing the party
+
+Choose **Profiles** on the main menu to create a profile and set your default. The lobby groups players by team. A gold dot marks the host and a blue dot marks each other local leader. Select **…** on a player's row for their profile, controls and other seat settings.
+
+Under **Options → Hosting options** you can choose how the party plays together.
+
+- **Ready check** gives each computer with active players one vote. Its local leader readies everyone on that computer. Once all parties are ready, anyone can withdraw their vote during the five-second countdown. Changing teams, map or rules clears the votes. A single party can start immediately.
+- With **Allow latecomers** on, **Late arrivals** can join immediately, join next round or spectate until admitted. Spectators can cycle between fighters with **Q / E** or **LB / RB**. The host can bring them into play from **Pause → Players**.
+- **Teammate revival** can follow the mode, use manual rescue, revive after combat or stay off. For a manual rescue, crouch and hold Grab to drag a downed teammate for three seconds. Automatic rescue takes six seconds out of combat. Lives and round limits still apply.
+
+Back in the lobby, open **Last match** to see the scores. **Queue rematch** restores the map and rules with your current party. Choose **Start** or ready up when everyone is set.
+
 In the lobby, **Add slot** creates a bot by default. Uncheck **Add as bot**
 to reserve a seat for a human. Bots have roster entries
 with names and teams, and the host can remove them. They do not add screens or

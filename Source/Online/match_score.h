@@ -12,6 +12,7 @@ int CompetitiveRound();
 bool CompetitiveRoundLive();
 bool CompetitiveTeamsReady();
 bool CompetitiveSeatAlive(int seat);
+bool ReviveSeat(int seat);
 bool ConfirmedDefeat(int avatar);
 void SetCTFSpawnBase(int team, const vec3& pos, float radius);
 void CTFBasesReady();

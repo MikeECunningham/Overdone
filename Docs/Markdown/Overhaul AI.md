@@ -6,13 +6,17 @@ The host can adjust **Insane AI** under Difficulty. Skill variation at 100% mixe
 
 ## How scaling spends its points
 
-With **AI scaling** on, the director can teach an individual enemy Insane tactics even on a lower preset. The director pays from the same budget as weapons, armor and other upgrades. An enemy can receive each of these purchases once.
+With **AI scaling** on, the director can teach an individual enemy Insane tactics even on a lower preset. The director pays from the same budget as weapons, armor and other upgrades. Each of the five skills costs **one point per rank**, up to five ranks per skill.
 
-| Purchase | Points | Effect |
-| --- | ---: | --- |
-| Judgment | 4 | Closes half the gap to full skill |
-| Pressure | 3 | 50% more feint drive and 30% more jump kick drive |
-| Interception | 3 | 50% more air combat drive and 40% more throwing drive |
+| Skill | Each rank adds | At rank five |
+| --- | --- | --- |
+| Judgment | 10% of the original gap to full skill | Closes half the gap |
+| Feints | 10% of the base preference | +50% |
+| Jump kicks | 6% | +30% |
+| Aerial combat | 10% | +50% |
+| Throws | 8% | +40% |
+
+Companion AI promotions in the shop cost 1,800 XP for Hardcore, 3,400 for Expert, 10,000 for Insane and 15,000 for Scaling.
 
 These multipliers apply after the character’s own preferences. Setting a drive to zero keeps it off. The fighter still needs a viable attack. Skill gates are 35% for reading openings, 45% for blade judgment, 60% for evaluating exchanges and 70% for checking dodge exits.
 

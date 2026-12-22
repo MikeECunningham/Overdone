@@ -26,12 +26,12 @@ const ModInstance::LobbySetting* FindModeSetting(const std::string& stored_key, 
     }
     if (team_id) *team_id = team;
     // Built-in rules use the same host validation, snapshots and saves as
-    // mode settings. They have no menu placement yet.
-    static const ModInstance::LobbySetting vision_rules[] = {
+    // mode settings and are available even without a mod provider.
+    static const ModInstance::LobbySetting builtins[] = {
+        {"teammate_revival", "Teammate revival", "", "", "", "", {"Mode default", "Manual", "Auto after combat", "Off"}, 4, 0},
         {"shared_vision", "Shared vision", "", "", "", "", {"Off", "On"}, 2, 1},
-        {"unseen_chokeholds", "Unseen player chokeholds", "", "", "", "", {"Off", "On"}, 2, 0}
-    };
-    for (const auto& rule : vision_rules)
+        {"unseen_chokeholds", "Unseen player chokeholds", "", "", "", "", {"Off", "On"}, 2, 0}};
+    for (const auto& rule : builtins)
         if (stored_key == rule.key) return &rule;
     for (const auto* mod : ModLoading::Instance().GetMods()) {
         if (!mod->IsActive()) continue;
