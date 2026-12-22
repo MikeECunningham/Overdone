@@ -710,6 +710,10 @@ void AddInsaneScreen() {
         settings_content.append(IMText("The host controls match difficulty.", button_font_small));
         return;
     }
+    if(LegacyOverhaulActive()) {
+        AddNote("The Overhaul mod replaces the built-in AI.", settings_content);
+        AddNote("Disable it in Mods to use Insane.", settings_content);
+    }
     AddNote("Zero variation gives everyone full skill.", settings_content);
     for(uint i = 0; i < kInsaneScales.length(); ++i) {
         float cap = i == 0 ? 1.0f : 2.0f;

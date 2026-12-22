@@ -5,6 +5,9 @@
 #include "ai/options.as"
 
 void DrawInsaneControls() {
+    if(LegacyOverhaulActive()) {
+        ImGui_TextWrapped("The Overhaul mod replaces the built-in AI. Disable it in Mods to use Insane and bot training.");
+    }
     if(!ImGui_CollapsingHeader("Insane AI", 0)) return;
     LobbyHint("These controls also apply to trained allies and enemies taught tactics by the director.");
     for(uint i = 0; i < kInsaneScales.length(); ++i) {

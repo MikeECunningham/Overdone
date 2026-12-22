@@ -6,7 +6,7 @@
     <Category>Gameplay</Category>
     <Thumbnail>Data/Images/overdone-overhaul.png</Thumbnail>
     <PreviewImage>Data/Images/overdone-overhaul.png</PreviewImage>
-    <Description>Optional Overhaul gameplay scripts by crxhvrd, adapted for Overdone. Press F9 to configure AI, camera, HUD, trainer and weather. Large Battles uses your installed maps. The original clean battle maps and navmeshes are optional and supplied separately.</Description>
+    <Description>Overhaul 0.41 by crxhvrd, adapted for Overdone. This replaces the built-in AI. Leave it disabled to use Insane and bot training. Press F9 to configure AI, camera, HUD, trainer and weather. Large Battles uses your installed maps. The original clean battle maps and navmeshes are optional and supplied separately.</Description>
     <Version>0.41.36</Version>
     <Author>crxhvrd</Author>
     <Tag>AI</Tag>

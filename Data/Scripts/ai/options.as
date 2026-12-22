@@ -82,3 +82,13 @@ const array<string> kInsaneToggleNames = {
     "Group morale",
     "React to falling allies"
 };
+
+// The optional 0.41-era package replaces both character controllers. Leave
+// the user's mod selection intact, including their Large Battles setup.
+bool LegacyOverhaulActive() {
+    array<ModID>@ mods = GetActiveModSids();
+    for(uint i = 0; i < mods.length(); ++i) {
+        if(ModGetID(mods[i]) == "crxhvrd-overhaul") return true;
+    }
+    return false;
+}
