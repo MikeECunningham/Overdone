@@ -62,16 +62,13 @@ fn native_extent(image: Image, mip: u32) -> [u32; 3] {
     image.copy_extent(0).map(|n| (n >> mip).max(1))
 }
 
-fn bounds(r: Region, image: Image) -> D3D11_BOX {
-    // A partial BC upload can reach the final block of a non-aligned mip.
-    // The pitch is block-based but the destination box is in texels.
-    let [width, height, _] = native_extent(image, r.mip);
+fn bounds(r: Region) -> D3D11_BOX {
     D3D11_BOX {
         left: r.x,
         top: r.y,
         front: r.z,
-        right: (r.x + r.w).min(width),
-        bottom: (r.y + r.h).min(height),
+        right: r.x + r.w,
+        bottom: r.y + r.h,
         back: r.z + r.d,
     }
 }
@@ -652,11 +649,40 @@ impl Device for D11 {
         self.unbind_images();
         let image = self.texture(r.id)?;
         let n = image.desc.subresource(r.mip, r.layer);
-        let area = bounds(r, image.desc);
-        let region = if [r.w, r.h, r.d] == image.desc.copy_extent(r.mip) {
+        let area = bounds(r);
+        let desc = image.desc;
+        let [w, h, d] = desc.copy_extent(r.mip);
+        let [native_w, native_h, _] = native_extent(desc, r.mip);
+        let region = if [r.w, r.h, r.d] == [w, h, d] {
             None
-        } else if image.desc.format.depth() {
+        } else if desc.format.depth() {
             return Err("partial depth upload".into());
+        } else if desc.format.block > 1 && (area.right > native_w || area.bottom > native_h) {
+            // WARP drops an update whose box ends inside a block. Other
+            // drivers reject the padded box because it passes the mip edge.
+            // Only this partial edge case needs a read/modify/write of the
+            // whole mip. Ordinary full uploads and aligned boxes stay direct.
+            let full = Region {
+                x: 0,
+                y: 0,
+                z: 0,
+                w,
+                h,
+                d,
+                pitch: desc.format.pitch(w),
+                rows: desc.format.rows(h),
+                ..r
+            };
+            let mut mip = vec![0; full.len()];
+            self.read(full, &mut mip)?;
+            let left = desc.format.pitch(r.x) as usize;
+            for (i, row) in data.chunks_exact(r.pitch as usize).enumerate() {
+                let z = r.z + i as u32 / r.rows;
+                let y = r.y / desc.format.block + i as u32 % r.rows;
+                let start = (z * full.rows + y) as usize * full.pitch as usize + left;
+                mip[start..start + row.len()].copy_from_slice(row);
+            }
+            return self.upload(full, &mip);
         } else {
             Some(&area as *const _)
         };

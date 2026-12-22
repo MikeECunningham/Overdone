@@ -336,7 +336,7 @@ fn compressed_mips(d: &mut dyn Device) -> Result {
     let mut images = Images::default();
     let name = 300;
     for fmt in [COMPRESSED_RGB_S3TC_DXT1_EXT, COMPRESSED_RGBA_S3TC_DXT5_EXT] {
-        for [width, height] in [[64u32, 44], [64, 64], [17, 13]] {
+        for [width, height] in [[64u32, 44], [44, 64], [44, 44], [64, 64], [17, 13]] {
             let levels = width.ilog2() + 1;
             images.create(name, TEXTURE_2D);
             images.allocate(d, name, levels, fmt, [width, height, 1], 1)?;
