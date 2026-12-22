@@ -532,6 +532,7 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
     {
         PROFILER_ZONE(g_profiler_ctx, "Adding objects");
 
+        const bool generated = Generated::IsLevel(s.level_path_.GetOriginalPath());
         static const int kBufSize = 256;
         char buf[kBufSize];
         for (auto& i : li.desc_list_) {
@@ -546,6 +547,11 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
             Object* obj = MapEditor::AddEntityFromDesc(&s, i, true);
             if (obj == NULL) {
                 LOGE << "Failed to construct object \"" << buf << "\" for level load" << std::endl;
+            } else if (generated && obj->GetType() == _env_object) {
+                // Placement calls Moved(). The recipe already supplied this
+                // pose on every peer, including those that join mid-match.
+                obj->online_transform_dirty = false;
+                static_cast<EnvObject*>(obj)->at_generated_pose = true;
             }
             PROFILER_LEAVE(g_profiler_ctx);
             if (Engine::Instance()->RequestedInterruptLoading()) {

@@ -1211,6 +1211,7 @@ int EnvObject::lineCheck(const vec3& start, const vec3& end, vec3* point, vec3* 
 }
 
 void EnvObject::Moved(Object::MoveType type) {
+    at_generated_pose = false;
     Object::Moved(type);
     if (type & Object::kScale) {
         UpdateDetailScale();

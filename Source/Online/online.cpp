@@ -836,7 +836,7 @@ void Online::GenerateEnvObjectSyncPackages(NetConnectionID conn, SceneGraph* gra
 
     for (const auto& it : envobjects) {
         EnvObject* eo = static_cast<EnvObject*>(it);
-        SendTo<OnlineMessages::EnvObjectUpdate>(conn, eo);
+        if (!eo->at_generated_pose) SendTo<OnlineMessages::EnvObjectUpdate>(conn, eo);
     }
 }
 

@@ -2135,9 +2135,15 @@ def _generated_network(ctx):
     return generated_network(ctx)
 
 
+def _generated_scenery(ctx):
+    from .generated_suite import generated_scenery
+    return generated_scenery(ctx)
+
+
 SCENARIOS["generated_arena"] = _generated_arena
 SCENARIOS["generated_landscape"] = _generated_landscape
 SCENARIOS["generated_network"] = _generated_network
+SCENARIOS["generated_scenery"] = _generated_scenery
 
 
 def _generated_arena_network(ctx):

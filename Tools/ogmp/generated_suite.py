@@ -127,6 +127,38 @@ def generated_network(ctx):
         player.bridge.wait(lambda: all(p['avatar_id'] >= 0 for p in _rows(player)), 40, what="field avatars")
 
 
+def generated_scenery(ctx):
+    """A canyon has more placements than the network message pool can hold."""
+    def player(name, port):
+        return ctx.instance(name, width=704, height=396, keys={**RENDER_KEYS, "mp_port": str(port)})
+
+    host = player("canyon_host", 28978)
+    _code(host, 'LobbyBeginHost();LobbySetSelection("freeplay","","@generate:land4",false);'
+          'LobbySetAllowLatecomers(true);LobbyAddBot();LobbyStart();')
+    _ready(host, 'Data/Levels/_gen/')
+    level = _status(host)['level']
+    # Skip the four map boundaries. This rock should be the only placement
+    # whose transform the late joiner needs to receive from the host.
+    rock = int(_probe(host, 'GetObjectIDsType(_env_object)[4]', 'level'))
+    obj = f'ReadObjectFromID({rock})'
+
+    def height(instance):
+        return float(_probe(instance, f'{obj}.GetTranslation().y', 'level'))
+
+    original = height(host)
+    _code(host, f'{obj}.SetTranslation({obj}.GetTranslation()+vec3(0,5,0));', 'level')
+    assert abs(height(host) - original - 5) < 0.001
+    guest = player("canyon_guest", 28979)
+    guest.bridge.call('connect', ip="127.0.0.1:28978")
+    _ready(guest, level)
+    guest.bridge.wait(lambda: abs(height(guest) - original - 5) < 0.001, 30, what="pre-join edit")
+    _code(host, f'{obj}.SetTranslation({obj}.GetTranslation()-vec3(0,5,0));', 'level')
+    guest.bridge.wait(lambda: abs(height(guest) - original) < 0.001, 30, what="live edit")
+    for instance in (host, guest):
+        assert not script_errors(instance), script_errors(instance)
+        assert 'Out of block allocator' not in Path(instance.dir, 'console.log').read_text(errors='replace')
+
+
 def generated_save(ctx):
     """Only the save slot and its timeline survive a cache purge."""
     def player(name):

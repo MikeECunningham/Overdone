@@ -147,6 +147,8 @@ class EnvObject : public Object {
     int model_id_;
     bool added_to_physics_scene_;
     bool winding_flip;
+    // True only until a script, physics, or the editor moves this placement.
+    bool at_generated_pose = false;
     MovementObject *attached_;
     bool placeholder_;
 
