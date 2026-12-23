@@ -1714,6 +1714,38 @@ def _survival_waves(ctx):
 SCENARIOS["survival_waves"] = _survival_waves
 
 
+def _director(ctx):
+    from .director_suite import director
+    return director(ctx)
+
+
+SCENARIOS["director"] = _director
+
+
+def _director_authored(ctx):
+    from .director_suite import director_authored
+    return director_authored(ctx)
+
+
+SCENARIOS["director_authored"] = _director_authored
+
+
+def _director_network(ctx):
+    from .director_suite import director_network
+    return director_network(ctx)
+
+
+SCENARIOS["director_network"] = _director_network
+
+
+def _director_rates(ctx):
+    from .director_suite import director_rates
+    return director_rates(ctx)
+
+
+SCENARIOS["director_rates"] = _director_rates
+
+
 def _survival_locator(ctx):
     from .survival_suite import survival_locator
     return survival_locator(ctx)
@@ -2170,6 +2202,6 @@ def _party_test(name):
     return run
 
 
-SUITES["party"] = ["party_cards", "party_ready", "party_late", "party_rematch", "automatic_revival", "weapon_floor"]
+SUITES["party"] = ["party_cards", "party_launcher", "party_ready", "party_late", "party_rematch", "automatic_revival", "weapon_floor"]
 for _party_case in SUITES["party"]:
     SCENARIOS[_party_case] = _party_test(_party_case)

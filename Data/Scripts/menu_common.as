@@ -2085,6 +2085,7 @@ void AddBasicButton(string text, string message, float button_width, IMDivider@ 
     
     IMMessage on_click(message);
     IMText label(text, button_font_small);
+    label.setZOrdering(4);
     label.addMouseOverBehavior(text_color_mouse_over, "");
     label.addLeftMouseClickBehavior(IMFixedMessageOnClick(on_click), "");
     button_holder.setElement(label);

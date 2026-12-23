@@ -1,6 +1,8 @@
 """Exercise per-connection votes, watches, live admission and rematches."""
 
 import json
+from pathlib import Path
+import tempfile
 
 from .campaign_scaling_suite import RENDER_KEYS
 from .mode_settings_suite import SANDBOX_MAP, _code, _main_play, _probe
@@ -51,6 +53,73 @@ def _deployed(game):
     game.bridge.wait(lambda: _probe(game, "host_ready && teams.length()>0",
                                     "level", "level_specific") == "true",
                      30, what="director deployed the roster")
+
+
+def party_launcher(ctx):
+    """Use an offline campaign menu, a second local player, a bot and a peer."""
+    with tempfile.TemporaryDirectory() as root:
+        bundle = Path(root, "party-launch")
+        bundle.mkdir()
+        (bundle / "mod.xml").write_text("""<Mod>
+          <Id>party-launch</Id><Name>Party launch test</Name><Author>Test</Author>
+          <Category>Test</Category><Description>Choose a map on Start.</Description>
+          <Version>0.1.0</Version><SupportedVersion>*</SupportedVersion>
+          <SupportsOnline>false</SupportsOnline>
+          <MenuItem title="Party play item" category="play">main_menu_profiles.as</MenuItem>
+          <Campaign title="Party test" menu_script="main_menu_profiles.as"
+                    main_script="linear_campaign.as" supports_online="false">
+            <Level id="hills" title="Red Hills">Project60/4_red_hills.xml</Level>
+          </Campaign>
+        </Mod>""")
+        def machine(name, port):
+            return ctx.instance(name, width=900, height=520, mods=[str(bundle)],
+                                keys={**RENDER_KEYS, "mp_port": str(port)})
+
+        host = machine("launch_host", 28742)
+        _main_play(host)
+        assert _probe(host, "lobby_unconfirmed_mods") == "true"
+        _code(host, 'for(uint i=0;i<lobby_launchers.length();++i)'
+              'if(lobby_launchers[i].campaign_id=="party-launch") LobbyQueueMod(lobby_launchers[i]);')
+        assert _probe(host, 'selected_launcher !is null && LobbyCanLaunchMod()') == 'true'
+        # Adding seats must keep the queued mod, including after reopening the lobby.
+        for join in ("LobbyAddBot", "LobbyAddLocalPlayer"):
+            assert _probe(host, f"{join}()") == "true"
+            _code(host, "LobbyReadModes();")
+            assert _probe(host, 'selected_launcher !is null && selected_launcher.campaign_id=="party-launch"'
+                          ' && LobbyCanLaunchMod()') == 'true'
+        assert _probe(host, 'LobbyOpenToNetwork()') == 'true'
+        guest = machine("launch_guest", 28743)
+        _join(guest, 28742)
+        guest.bridge.wait(lambda: len(_rows(guest)) == 4, 30, what="party including local player and bot")
+        assert _probe(guest, 'selected_launcher !is null && !LobbyCanLaunchMod()') == 'true'
+        # Both entries use the same menu file. Selecting a play item with
+        # the party already connected must also update the campaign identity.
+        for title in ("Party play item", "Party test"):
+            _code(host, 'for(uint i=0;i<lobby_launchers.length();++i)'
+                  f'if(lobby_launchers[i].name=="{title}") LobbyQueueMod(lobby_launchers[i]);')
+            selected = f'selected_launcher !is null && selected_launcher.name=="{title}"'
+            guest.bridge.wait(lambda expr=selected: _probe(guest, expr) == 'true',
+                              15, what=f"guest can see queued {title}")
+            assert len(_rows(host)) == len(_rows(guest)) == 4
+        for peer in (host, guest):
+            assert _probe(peer, "LobbyHasRules() && LobbyHasProgression()") == "true"
+            for page in ("lp_options", "lp_difficulty", "lp_host"):
+                _code(peer, f"LobbyOpen({page});")
+                peer.bridge.wait(lambda peer=peer, page=page: _probe(peer, f"lobby_page == {page}") == "true",
+                                 10, what=f"custom campaign opens {page}")
+            _code(peer, "LobbyRoot(0);")
+        _code(host, "StartSelectedLobbyMap();")
+        host.bridge.call("menu", script="main_menu_profiles.as")
+        assert _probe(guest, 'LobbyGetCampaign()=="party-launch" && selected_launcher !is null') == 'true'
+        assert host.bridge.status()['online']['lobby_waiting']
+        _code(host, 'this_ui.SendCallback("Project60/4_red_hills.xml");')
+        for game in (host, guest):
+            _ready(game, SANDBOX_MAP)
+            _active(game, 4)
+            assert _probe(game, 'LobbyGetMap()', "level") == SANDBOX_MAP
+            assert len({row["avatar_id"] for row in _rows(game)}) == 4
+            assert not script_errors(game), script_errors(game)
+    return {"passed": True, "metrics": {"seats": 4}}
 
 
 def party_ready(ctx):
@@ -237,8 +306,8 @@ def party_cards(ctx):
         assert window(modes)['rect'] == row['rect']
 
     # Use an installed menu as a mod callback. No Workshop item is needed.
-    ui.code('solo_mod_menus.resize(0);'
-            'solo_mod_menus.insertLast(LevelInfo("main_menu_profiles.as","Test mod","",true,false));'
+    ui.code('lobby_launchers.resize(0);'
+            'lobby_launchers.insertLast(LevelInfo("main_menu_profiles.as","Test mod","",true,false));'
             'LobbyOpen(lp_games);')
     click('##lobby_browser/##mod_menus_', .15)
     ui.wait(lambda: ui.probe('lobby_page == lp_root && selected_launcher !is null') == 'true',

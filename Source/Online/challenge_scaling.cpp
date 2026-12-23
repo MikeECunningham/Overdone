@@ -26,15 +26,6 @@ double RateMultiplier(int rate) {
     }
 }
 
-Factors Evaluate(double pressure) {
-    const double amount = std::isfinite(pressure) ? std::max(-kRetryReliefCap, std::min(kPressureCap, pressure)) : 0.0;
-    Factors result;
-    result.vitality = static_cast<float>(1.0 + amount);
-    result.damage = static_cast<float>(1.0 + amount * 0.15);
-    // Armor is actual equipment, never an invisible statistical multiplier.
-    return result;
-}
-
 double EffectivePressure(const Snapshot& snapshot, const Settings& settings, const std::string& encounter) {
     const double general = std::isfinite(snapshot.pressure) ? Bounded(snapshot.pressure) : 0.0;
     const auto record = snapshot.encounters.find(encounter);

@@ -715,6 +715,15 @@ void AttachLobby(ASContext* context) {
     LOBBY_FN("bool LobbyProfileEdit(uint,const string &in,const string &in,const string &in)", ProfileSeatEdit);
     LOBBY_FN("string SessionGetModData(const string &in)", SessionMods::GetData);
     LOBBY_FN("bool SessionSetModData(const string &in, const string &in)", SessionMods::SetData);
+    LOBBY_FN("bool SessionSetStatModifier(const string &in, uint slot, const string &in, int ranks)", SessionMods::SetStatModifier);
+    LOBBY_FN("int SessionStatModifier(const string &in, uint slot, const string &in)", SessionMods::StatModifier);
+    LOBBY_FN("int SessionStatRank(uint slot, const string &in)", SessionMods::StatRank);
+    LOBBY_FN("double SessionWalletBalance(const string &in, const string &in, const string &in, bool pending = false)", SessionMods::WalletBalance);
+    LOBBY_FN("bool SessionWalletCredit(const string &in, const string &in, const string &in, double amount, bool pending = false)", SessionMods::WalletCredit);
+    LOBBY_FN("bool SessionWalletSpend(const string &in, const string &in, const string &in, double amount)", SessionMods::WalletSpend);
+    LOBBY_FN("bool SessionWalletLose(const string &in, const string &in, const string &in, double amount, bool use_held = false)", SessionMods::WalletLose);
+    LOBBY_FN("bool SessionWalletCommit(const string &in, const string &in, const string &in)", SessionMods::WalletCommit);
+    LOBBY_FN("bool SessionWalletDiscard(const string &in, const string &in, const string &in)", SessionMods::WalletDiscard);
     LOBBY_FN("bool SessionCanManageSaves()", ManageSaves);
     LOBBY_FN("bool SessionCanSave()", SessionSaves::CanWrite);
     LOBBY_FN("bool SessionSaveExists(int)", SessionSaves::Exists);

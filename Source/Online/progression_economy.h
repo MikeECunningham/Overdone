@@ -1,6 +1,7 @@
 // Prices and rewards use XP. A normal rabbit pays for one starting stat upgrade.
 #pragma once
 #include <Online/armor_protection.h>
+#include <Online/wallet.h>
 #include <algorithm>
 #include <cmath>
 
@@ -77,28 +78,5 @@ inline double Reward(double bounty, double difficulty, double equipment,
     xp *= std::sqrt(Bound(durability * damage, 0.35, 12.0)) * (1.0 + 0.20 * Bound(pressure, -0.25, 1.5));
     return std::round(xp);
 }
-struct Wallet {
-    // Double-backed balances can distinguish every whole XP through 2^53 - 1.
-    static constexpr double kMaxExactXP = 9007199254740991.0;
-    double held = 0, pooled = 0, commit_amount = 0;
-    unsigned commit_serial = 0;
-    void Earn(double amount, bool bank) {
-        if (!std::isfinite(amount)) return;
-        auto& balance = bank ? held : pooled;
-        balance = Bound(balance + amount, 0.0, kMaxExactXP);
-    }
-    void Lose(double cost, bool use_committed) {
-        if (cost <= 0 || !std::isfinite(cost)) return;
-        const double from_pool = std::min(pooled, cost);
-        pooled -= from_pool;
-        if (use_committed) held = std::max(0.0, held - (cost - from_pool));
-    }
-    void Commit() {
-        if (pooled <= 0) return;
-        commit_amount = pooled;
-        Earn(pooled, true);
-        pooled = 0;
-        ++commit_serial;
-    }
-};
+using Currency::Wallet;
 }

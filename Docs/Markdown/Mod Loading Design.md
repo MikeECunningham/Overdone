@@ -86,9 +86,9 @@ The bundled manifests contain numerical tuning under `Rule`, including XP bounti
 shop prices and difficulty gains. Their AngelScript files supply the campaign and
 Arena event hooks and campaign shop transitions.
 
-**Difficulty Scaling** contributes the host's difficulty controls, enemy scaling
-rules and encounter events. All peers use the host's settings. Saves include
-encounter pressure, completion and retry history, and the captured enemy strength.
+**Difficulty Scaling** contributes the host's budget sources, purchase rates
+and encounter events. All peers use the host's settings. Saves include
+earned pressure, completion and retry history, and the captured purchase rates.
 **Friendly Progression** lets the host choose XP rules for each mode. Kill rewards
 start enabled. Damage dealt can also earn XP. Damage taken can cost pooled XP,
 and defeat can draw from pooled XP first and committed XP for any shortfall.
@@ -146,6 +146,26 @@ overrides `default` for even-numbered teams. CTF uses it to start alternating te
 
 With lobby settings, each omitted schema defaults to the mod’s package version.
 Bump the network and save schemas when the meaning of an existing index changes.
+
+If a level hook needs host authority or player slots in solo Play, add
+`<Rule key="local_roster.MODE_ID" value="1"/>` inside `Session`, replacing
+`MODE_ID` with the lobby mode ID. This keeps the party local with no network
+worker. See the [standalone Director example](Director%20and%20session%20economy.md#modify-existing-enemies).
+
+### Try a mod with a party
+
+A custom campaign menu or a menu item in the `play` category appears in
+the lobby even when bots, split-screen players or remote guests are present.
+Selecting it queues the launcher. **Start Game** opens it on the host.
+When the script chooses a map the party starts that level together. Only
+the host runs setup, so pass any settings needed in play through the lobby
+or session APIs.
+
+A missing multiplayer support declaration produces a warning. The lobby
+still checks that peers have the same gameplay mods and schemas. For a mod
+without declared support or a network schema, it compares package versions.
+Matching releases cannot guarantee that a single-player script handles
+multiple characters, respawns, saves or shared objectives.
 
 ### Bundle an adapter for an optional mod
 
@@ -224,8 +244,8 @@ The host calls `SessionSetModData(mod_id, json_string)` with a JSON object.
 It returns whether the write succeeded. Scripts on any peer can read the latest
 object using `SessionGetModData(mod_id)`. The empty object is `{}`. Use the stable
 lobby slot ID when recording per-player state, so swapping devices or reconnecting
-a player preserves ownership. Keep each object's serialized size within 64 KiB
-and the total script data within 256 KiB.
+a player preserves ownership. The JSON object, wallets and stat modifiers share
+a 64 KiB allowance per mod and 256 KiB across the session.
 
 A level script can implement `void BeforeSessionSave()` and call
 `SessionSetModData` there to record its current simulation state. The owner
@@ -247,6 +267,13 @@ network-only script mod can declare just a network schema. The usual active-mod
 compatibility check still applies. Save-only data stays on the host during play.
 A host handoff transfers it to the newly elected host. Use the mod’s own ID for
 data access.
+
+### Plan encounters and manage currencies
+
+The [Director and session economy](Director%20and%20session%20economy.md)
+guide covers wave budgets, replacing a formation, modifying enemies already
+in play, holding pending currency and applying temporary stat changes. These
+services are available to other mods even when Scaling and Progression are off.
 
 ## Folder structure
 

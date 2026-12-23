@@ -684,7 +684,7 @@ bool OwnsSettingKey(const std::string& id, const std::string& key) {
     if (key.size() > id.size() + 1 && key.compare(0, id.size() + 1, id + ".") == 0) return true;
     // Native providers also own their unqualified, dot-free setting names.
     if (id == "og-online-scaling")
-        return key == "challenge_time" || key == "challenge_round" || key == "challenge_performance" || key == "challenge_performance_rate";
+        return key.compare(0, 10, "challenge_") == 0 && key.find('.') == std::string::npos;
     if (id == "og-online-progression")
         return key == "progression" || (key.compare(0, 12, "progression_") == 0 && key.find('.') == std::string::npos);
     if (id == "og-online-survival") return key == "survival_seed" || key == "survival_starting_race";

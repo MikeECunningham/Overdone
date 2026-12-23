@@ -1,6 +1,7 @@
 // Party-size scaling for authored campaign encounters. Apache-2.0.
 #include <Online/campaign_difficulty.h>
-#include <Online/difficulty_director.h>
+#include <Online/director_shop.h>
+#include <Online/session_mods.h>
 #include <Online/campaign_equipment.h>
 #include <Online/armor_protection.h>
 #include <Online/friendly_progression.h>
@@ -147,19 +148,13 @@ struct EncounterBudget {
 EncounterBudget BudgetEncounter(SceneGraph* graph, const Encounter& encounter, const CampaignDifficulty::Sample& sample) {
     EncounterBudget budget;
     budget.originals = int(encounter.originals.size());
-    budget.remaining = std::max(0, DifficultyDirector::Credits(sample)) * budget.originals;
     int rank = 0;
     for (ObjectID id : encounter.originals) rank = std::max(rank, Strength(Actor(graph, id)));
-    int cap = sample.stats ? CampaignDifficulty::ExtraEnemiesForParty(sample.humans, sample.bots, budget.originals, !encounter.bosses.empty(), rank) : 0;
-    const int price = 3 + rank;
-    uint32_t seed = CampaignEquipment::Mix(Online::Instance()->GetOriginalID(encounter.hotspot) ^ CampaignEquipment::Mix(encounter.goal));
-    // Each affordable reinforcement competes with training the existing group.
-    for (int tranche = 0; tranche < budget.remaining / price && budget.recruits < cap; ++tranche) {
-        seed = CampaignEquipment::Mix(seed + 1);
-        if (seed % 3 != 0) ++budget.recruits;
-    }
-    budget.recruits = std::max(encounter.spawned, budget.recruits);
-    budget.remaining = std::max(0, budget.remaining - price * budget.recruits);
+    const auto seed = CampaignEquipment::Mix(Online::Instance()->GetOriginalID(encounter.hotspot) ^ CampaignEquipment::Mix(encounter.goal));
+    const auto purchase = DifficultyDirector::Recruit(sample, budget.originals, !encounter.bosses.empty(),
+                                                      rank, seed, encounter.spawned);
+    budget.recruits = purchase.recruits;
+    budget.remaining = purchase.remaining;
     return budget;
 }
 bool ReadyForReinforcements(MovementObject* actor) {
@@ -351,10 +346,28 @@ uint32_t LoadoutSeed(Online* online, MovementObject* actor) {
     }
     return online->GetOriginalID(actor->GetID());
 }
+// Explicit orders belong to this actor. They take precedence over automatic
+// purchases without changing the lobby, captured pressure or any other enemy.
+DifficultyDirector::Plan DirectorOrder(MovementObject* actor) {
+    if (!actor) return -1;
+    auto* params = actor->GetScriptParams();
+    if (!params->HasParam("Director Loadout")) return -1;
+    const auto plan = DifficultyDirector::FromWords(params->ASGetInt("Director Loadout"),
+                                                    params->HasParam("Director Drills") ? params->ASGetInt("Director Drills") : 0);
+    return DifficultyDirector::Valid(plan, DifficultyDirector::AllOptions) ? plan : -1;
+}
+bool ApplyDirectorOrder(MovementObject* actor, CampaignDifficulty::Sample& unit) {
+    const auto plan = DirectorOrder(actor);
+    if (plan < 0) return false;
+    unit.pressure = 0;
+    unit.armor = DifficultyDirector::Rank(plan, DifficultyDirector::Protection) > 0;
+    unit.weapons = DifficultyDirector::Rank(plan, DifficultyDirector::Armament) > 0;
+    unit.ai = DifficultyDirector::Rank(plan, DifficultyDirector::Training) > 0 || DifficultyDirector::Drills(plan);
+    return true;
+}
 DifficultyDirector::Plan Loadout(Online* online, MovementObject* actor, const CampaignDifficulty::Sample& unit) {
-    auto* p = actor->GetScriptParams();
-    if (online->IsSurvivalMode() && p->HasParam("Survival Loadout"))
-        return DifficultyDirector::FromWords(p->ASGetInt("Survival Loadout"), p->HasParam("Survival Drills") ? p->ASGetInt("Survival Drills") : 0);
+    auto order = DirectorOrder(actor);
+    if (order >= 0) return order;
     int credits = DifficultyDirector::Credits(unit);
     if (online->campaign_difficulty_state) {
         const auto& shares = online->campaign_difficulty_state->director_credits;
@@ -363,7 +376,7 @@ DifficultyDirector::Plan Loadout(Online* online, MovementObject* actor, const Ca
     }
     int options = DifficultyDirector::Options(unit);
     if (Strength(actor) == CampaignDifficulty::Wolf) options &= ~(1 << DifficultyDirector::Armament);
-    return DifficultyDirector::Buy(credits, options, LoadoutSeed(online, actor));
+    return DifficultyDirector::Buy(credits, options, LoadoutSeed(online, actor), unit.rates);
 }
 struct ArmorTemplate {
     int region;
@@ -897,10 +910,11 @@ void UpdateEquipment(Online* online, SceneGraph* graph, CampaignDifficultyState&
         bool inherited = actor->GetScriptParams()->HasParam("Campaign Weapon Issued");
         for (const auto& child : actor->rigged_object()->children) if (child.direct_ptr && child.direct_ptr->GetScriptParams()->HasParam("Campaign Armor Region")) inherited = true;
         if (!Hostile(online, graph, actor) || state.gear.count(actor->GetID())) continue;
-        const auto unit = (survival || online->IsCompetitive()) ? online->EnemyDifficultyFor(actor->GetID()) : sample;
+        auto unit = (survival || online->IsCompetitive()) ? online->EnemyDifficultyFor(actor->GetID()) : sample;
+        const bool ordered = ApplyDirectorOrder(actor, unit);
         if (!inherited && (held || (!unit.armor && !unit.weapons) || !ReadyForReinforcements(actor) || !Awake(actor) ||
-            !actor->ASHasVar("time") || actor->ASGetFloatVar("time") <= 0 ||
-            (!survival && NearestMainParty(online, graph, actor->position) > 55))) continue;
+                           !actor->ASHasVar("time") || actor->ASGetFloatVar("time") <= 0 ||
+                           (!ordered && !survival && NearestMainParty(online, graph, actor->position) > 55))) continue;
         Reinforcement* extra = nullptr;
         for (auto& entry : state.encounters) for (auto& candidate : entry.second.extras) if (candidate.actor == actor->GetID()) { extra = &candidate; }
         auto& gear = state.gear[actor->GetID()];
@@ -916,9 +930,10 @@ void UpdateEquipment(Online* online, SceneGraph* graph, CampaignDifficultyState&
             }
         }
     }
-    for (auto& entry : state.gear) if (MovementObject* actor = Actor(graph, entry.first)) {
+    for (auto& entry : state.gear) {
+        MovementObject* actor = Actor(graph, entry.first);
+        if (!actor || !actor->rigged_object()) continue;
         auto& gear = entry.second;
-        if (!survival) { gear.armor_enabled = sample.armor; gear.weapons_enabled = sample.weapons; }
         // Reconcile actual attachments before issuing anything. A script may
         // have equipped a guard after the plan was made, or a promoted host
         // may have inherited pieces without this local director's bookkeeping.
@@ -927,7 +942,10 @@ void UpdateEquipment(Online* online, SceneGraph* graph, CampaignDifficultyState&
             if (child.direct_ptr && child.direct_ptr->GetScriptParams()->HasParam("Progression Armor Region"))
                 reserved |= child.direct_ptr->GetScriptParams()->ASGetInt("Progression Armor Region");
         }
-        const auto unit = (survival || online->IsCompetitive()) ? online->EnemyDifficultyFor(actor->GetID()) : sample;
+        auto unit = (survival || online->IsCompetitive()) ? online->EnemyDifficultyFor(actor->GetID()) : sample;
+        ApplyDirectorOrder(actor, unit);
+        gear.armor_enabled = unit.armor;
+        gear.weapons_enabled = unit.weapons;
         const auto purchases = Loadout(online, actor, unit);
         if (purchases != gear.purchases || reserved != gear.reserved_regions) {
             gear.purchases = purchases;
@@ -937,7 +955,7 @@ void UpdateEquipment(Online* online, SceneGraph* graph, CampaignDifficultyState&
             if (actor->ASHasVar("g_wearing_metal_armor") && actor->ASGetBoolVar("g_wearing_metal_armor") &&
                 (config["armor_localized"].toNumber<int>() == 0 || !reserved)) gear.plan.armor_regions = 0;
             gear.weapon_done = gear.weapons_given > 0 || gear.plan.weapon == CampaignEquipment::Unarmed ||
-                (actor->GetScriptParams()->HasParam("Campaign Weapon Issued") && actor->GetScriptParams()->ASGetInt("Campaign Weapon Issued"));
+                               (actor->GetScriptParams()->HasParam("Campaign Weapon Issued") && actor->GetScriptParams()->ASGetInt("Campaign Weapon Issued"));
         }
         gear.armor.clear();
         std::vector<ObjectID> redundant;
@@ -972,7 +990,7 @@ void UpdateEquipment(Online* online, SceneGraph* graph, CampaignDifficultyState&
             } else ++it;  // dropped or taken loot is never deleted or replaced
         }
     }
-    if (held || (!survival && !sample.armor && !sample.weapons)) return;
+    if (held) return;
     int budget = 2;  // shared creation budget for gear, not per character
     for (auto& entry : state.gear) {
         auto& gear = entry.second;
@@ -1318,6 +1336,7 @@ int Online::SurvivalDirectorOptions(int team, int& credits) const {
         if (seat.team != team || (!seat.is_bot && !seat.connected)) continue;
         if (seat.is_bot) ++unit.bots; else ++unit.humans;
     }
+    unit.SetRates(DirectorRates::FromLobby(*this));
     unit.pressure = ModeChallengePressure();
     credits = DifficultyDirector::Credits(unit);
     return DifficultyDirector::Options(unit);
@@ -1327,8 +1346,9 @@ float Online::EnemyTacticsBoost(ObjectID id) {
     if (!IsHosting() || !IsDifficultyEnemy(id)) return 0;
     auto* actor = Actor(Engine::Instance()->GetSceneGraph(), id);
     auto unit = EnemyDifficultyFor(id);
+    ApplyDirectorOrder(actor, unit);
     auto plan = Loadout(Online::Instance(), actor, unit);
-    return unit.ai ? std::min(1.f, .08f * unit.ai_rate * DifficultyDirector::Rank(plan, DifficultyDirector::Training)) : 0.f;
+    return unit.ai ? std::min(1.f, .16f * DifficultyDirector::Rank(plan, DifficultyDirector::Training)) : 0.f;
 }
 
 void Online::CompetitiveScalingBoundary(bool death, ObjectID avatar) {
@@ -1377,7 +1397,7 @@ void Online::FreezeSurvivalEnemy(ObjectID id, bool allow_weapons) {
     params->ASSetInt("Wave Difficulty Bots", unit.bots);
     params->ASSetFloat("Wave Difficulty Pressure", unit.pressure);
     params->ASSetInt("Wave Difficulty Party Stats", unit.stats);
-    params->ASSetInt("Wave Difficulty AI Rate", unit.ai ? unit.ai_rate : 0);
+    params->ASSetInt("Wave Difficulty Rates", unit.rates);
     params->ASSetInt("Wave Difficulty Armor", unit.armor);
     params->ASSetInt("Wave Difficulty Weapons", unit.weapons && allow_weapons);
     params->ASSetFloat("Wave Difficulty Base", unit.base);
@@ -1404,8 +1424,8 @@ CampaignDifficulty::Sample Online::EnemyDifficultyFor(ObjectID id) const {
     unit.bots = params->ASGetInt("Wave Difficulty Bots");
     unit.pressure = params->ASGetFloat("Wave Difficulty Pressure");
     unit.stats = params->ASGetInt("Wave Difficulty Party Stats") != 0;
-    unit.ai_rate = params->ASGetInt("Wave Difficulty AI Rate");
-    unit.ai = unit.ai_rate != 0;
+    unit.rates = params->ASGetInt("Wave Difficulty Rates");
+    unit.ai = unit.Rate(DirectorRates::AI) != 0;
     unit.armor = params->ASGetInt("Wave Difficulty Armor") != 0;
     unit.weapons = params->ASGetInt("Wave Difficulty Weapons") != 0;
     unit.base = params->ASGetFloat("Wave Difficulty Base");
@@ -1449,9 +1469,9 @@ bool Online::CampaignEncounterDefeated(ObjectID hotspot, int goal) const {
     // A wave is allocated over several updates. Killing its authored enemies
     // must not advance the goal before the remaining reserved extras arrive.
     const auto sample = EnemyDifficulty();
-    if (sample.stats && !it->second.reinforcements_deferred &&
+    if (sample.Rate(DirectorRates::Count) && !it->second.reinforcements_deferred &&
         it->second.spawned < std::min(it->second.reinforcement_target,
-            BudgetEncounter(graph, it->second, sample).recruits)) {
+                                      BudgetEncounter(graph, it->second, sample).recruits)) {
         it->second.reinforcements_recheck = true;
         return false;
     }
@@ -1529,8 +1549,7 @@ Json::Value Online::ProgressionEncounterScope(ObjectID viewer) const {
     for (ObjectID id : current->originals) result["actors"].append(id);
     for (const auto& extra : current->extras) result["actors"].append(extra.actor);
     const auto sample = EnemyDifficulty();
-    const int target = sample.stats && !current->reinforcements_deferred ?
-        std::max(current->spawned, BudgetEncounter(graph, *current, sample).recruits) : current->spawned;
+    const int target = sample.Rate(DirectorRates::Count) && !current->reinforcements_deferred ? std::max(current->spawned, BudgetEncounter(graph, *current, sample).recruits) : current->spawned;
     if (current->originals.empty()) return result;
     const auto allocation = BudgetEncounter(graph, *current, sample);
     for (int slot = current->spawned; slot < target; ++slot) {
@@ -1542,8 +1561,8 @@ Json::Value Online::ProgressionEncounterScope(ObjectID viewer) const {
         const uint32_t seed = CampaignEquipment::ExtraSeed(GetOriginalID(current->originals.front()), GetOriginalID(current->hotspot), current->goal, slot);
         int options = DifficultyDirector::Options(sample);
         if (Strength(source) == CampaignDifficulty::Wolf) options &= ~(1 << DifficultyDirector::Armament);
-        const auto purchases = DifficultyDirector::Buy(allocation.Share(allocation.originals + slot), options, seed);
-        const auto factors = DifficultyDirector::Factors(purchases, sample.pressure, sample.ai_rate);
+        const auto purchases = DifficultyDirector::Buy(allocation.Share(allocation.originals + slot), options, seed, sample.rates);
+        const auto factors = DifficultyDirector::Factors(purchases);
         const auto plan = DifficultyDirector::Equipment(purchases, seed, 0);
         const double intensity = .32 * DifficultyDirector::Rank(purchases, DifficultyDirector::Protection);
         ArmorProtection::Coverage coverage{};
@@ -1565,14 +1584,15 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
     if (!IsHosting() || !host_started_level || loading || LobbyWaiting() || LobbyBuild() || BuildSession() || !graph || !graph->level) return;
     const bool campaign = CoopCampaign();
     const bool scaling = ModLoading::Instance().HasSessionFeature("scaling");
-    if (!campaign && !scaling) return;
+    const bool orders = graph->level->script_params().HasParam("Director Orders");
+    if (!campaign && !scaling && !orders) return;
     auto sample = EnemyDifficulty();
     if (scaling && sample.humans == 0) {
         CaptureEnemyDifficulty();
         sample = EnemyDifficulty();
     }
     const bool ai_scaling = sample.ai;
-    if (!campaign && !campaign_difficulty_state && sample.base < 0 && sample.pressure == 0 && !ai_scaling && !sample.armor && !sample.weapons) {
+    if (!orders && !campaign && !campaign_difficulty_state && sample.base < 0 && sample.pressure == 0 && !ai_scaling && !sample.armor && !sample.weapons) {
         bool inherited = false;
         for (Object* object : graph->movement_objects_) {
             auto* actor = static_cast<MovementObject*>(object);
@@ -1606,23 +1626,23 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         state.member_combat.clear(); state.active_encounter = {-1, -1}; state.last_deployment = -100000;
     }
     if (campaign) StageOpponents(this, graph, state);
-    const int humans = sample.humans, bots = sample.bots;
-    const bool stats = sample.stats;
+    const bool recruits = sample.Rate(DirectorRates::Count) != 0;
     // Reserve a newly activated fight on the first ordinary update, even if
     // the heavier scaling/spawning pass is still on its 350ms throttle.
-    if (stats && !coop_cutscene && !graph->level->DialogueCameraControl()) for (auto& entry : state.encounters) {
-        Encounter& encounter = entry.second;
-        Object* object = graph->GetObjectFromID(encounter.hotspot);
-        if (encounter.reinforcements_deferred || !object || object->GetType() != _hotspot_object ||
-            static_cast<Hotspot*>(object)->ASGetIntVar("progress") != encounter.goal) continue;
-        for (ObjectID id : encounter.originals) {
-            MovementObject* actor = Actor(graph, id);
-            if (ReadyForReinforcements(actor) && Awake(actor) && NearestMainParty(this, graph, actor->position) < 55.0f) {
-                encounter.reinforcement_target = BudgetEncounter(graph, encounter, sample).recruits;
-                break;
+    if (recruits && !coop_cutscene && !graph->level->DialogueCameraControl())
+        for (auto& entry : state.encounters) {
+            Encounter& encounter = entry.second;
+            Object* object = graph->GetObjectFromID(encounter.hotspot);
+            if (encounter.reinforcements_deferred || !object || object->GetType() != _hotspot_object ||
+                static_cast<Hotspot*>(object)->ASGetIntVar("progress") != encounter.goal) continue;
+            for (ObjectID id : encounter.originals) {
+                MovementObject* actor = Actor(graph, id);
+                if (ReadyForReinforcements(actor) && Awake(actor) && NearestMainParty(this, graph, actor->position) < 55.0f) {
+                    encounter.reinforcement_target = BudgetEncounter(graph, encounter, sample).recruits;
+                    break;
+                }
             }
         }
-    }
     if (now < state.next_update) return;
     state.next_update = now + 350.0;
     for (Object* object : graph->hotspots_) {
@@ -1692,14 +1712,14 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         }), encounter.extras.end());
     }
     auto apply = [&](MovementObject* actor, bool hostile) {
-        const auto unit = hostile && (IsSurvivalMode() || IsCompetitive()) ? EnemyDifficultyFor(actor->GetID()) : sample;
+        auto unit = hostile && (IsSurvivalMode() || IsCompetitive()) ? EnemyDifficultyFor(actor->GetID()) : sample;
+        if (hostile) ApplyDirectorOrder(actor, unit);
         const bool scale_fighter = hostile && (IsCompetitive() || !LobbyBot(this, actor->GetID()));
         const auto plan = scale_fighter ? Loadout(this, actor, unit) : 0;
         const uint16_t drills = unit.ai ? DifficultyDirector::Drills(plan) : 0;
         const uint8_t throws = DifficultyDirector::Rank(plan, DifficultyDirector::ThrowDistance) |
                                (DifficultyDirector::Rank(plan, DifficultyDirector::ThrowSpeed) << 4);
-        const auto factors = scale_fighter ? DifficultyDirector::Factors(plan,
-            IsSurvivalMode() ? 0.f : unit.pressure, unit.ai_rate) : CampaignDifficulty::Factors();
+        const auto factors = scale_fighter ? DifficultyDirector::Factors(plan) : CampaignDifficulty::Factors();
         const float base = scale_fighter && actor->ASHasVar("campaign_base_difficulty") ? unit.base : -1.f;
         const std::array<float, 5> values = {{factors.vitality, factors.damage, factors.armor, factors.ai, base}};
         auto old = state.applied.find(actor->GetID());
@@ -1729,13 +1749,13 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         // current fight's budget. Generated enemies retain a separate global
         // concurrency cap, including any still fighting a distant party member.
         if (hostile && ReadyForReinforcements(actor) && Awake(actor) && NearestMainParty(this, graph, actor->position) < 55.0f) ++active_hostiles;
-        if (scaling && actor->HasFunction("void SetCampaignScaling(float, float, float, float)"))
+        if ((scaling || (orders && DirectorOrder(actor) >= 0)) && actor->HasFunction("void SetCampaignScaling(float, float, float, float)"))
             apply(actor, hostile);
     }
-    if (scaling) UpdateEquipment(this, graph, state, sample);
+    if (scaling || orders) UpdateEquipment(this, graph, state, sample);
     if (!campaign) return;
     DeployOpponents(this, graph, state, now);
-    if (!stats || (humans <= 1 && bots == 0) || coop_cutscene || graph->level->DialogueCameraControl()) {
+    if (!recruits || coop_cutscene || graph->level->DialogueCameraControl()) {
         RecheckReinforcementGoals(this, graph, state);
         return;
     }
@@ -1805,7 +1825,7 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
             state.director_credits[extra.actor] = allocation.Share(allocation.originals + extra.slot);
             encounter.extras.push_back(extra); ++encounter.spawned; ++active_extras; ++active_hostiles; ++spawns;
             if (MovementObject* actor = Actor(graph, extra.actor)) apply(actor, true);
-            LOGI << "Campaign scaling: reinforcement " << extra.actor << " from " << source->GetID() << ", humans " << humans << std::endl;
+            LOGI << "Campaign scaling: reinforcement " << extra.actor << " from " << source->GetID() << ", humans " << sample.humans << std::endl;
         }
     }
     RecheckReinforcementGoals(this, graph, state);
@@ -1821,7 +1841,8 @@ namespace {
 struct HUDContext {
     Online* online;
     SceneGraph* graph;
-    int humans = 1, bots = 0, ai_rate = 2;
+    int humans = 1, bots = 0, rates = 0;
+    int Rate(DirectorRates::Field field) const { return DirectorRates::Get(rates, field); }
     bool campaign = false, stats = false, ai_enabled = false;
     double pressure = 0, next_pressure = 0;
 };
@@ -1838,7 +1859,7 @@ HUDFactors InstalledHUDFactors(MovementObject* actor) {
 CampaignDifficulty::Sample ForecastSample(const HUDContext& ctx) {
     auto sample = ctx.online->EnemyDifficulty();
     sample.humans = ctx.humans; sample.bots = ctx.bots; sample.pressure = ctx.next_pressure;
-    sample.stats = ctx.stats; sample.ai = ctx.ai_enabled; sample.ai_rate = ctx.ai_rate;
+    sample.SetRates(ctx.rates);
     return sample;
 }
 const char* HUDWeaponLabel(int tier) { return tier == CampaignEquipment::Spear ? "spear" : tier == CampaignEquipment::Sword ? "sword" : tier == CampaignEquipment::Dagger ? "dagger" : "unarmed"; }
@@ -1850,7 +1871,8 @@ Json::Value HUDProfile(const HUDContext& ctx, const Encounter* encounter, bool f
     const int expected = allocation.recruits;
     const int spawned = !forecast && encounter ? encounter->spawned : 0;
     const bool deferred = !forecast && encounter && encounter->reinforcements_deferred;
-    const int target = forecast ? expected : encounter ? std::max(spawned, deferred || !ctx.stats ? spawned : std::min(expected, encounter->reinforcement_target)) : 0;
+    const int target = forecast ? expected : encounter ? std::max(spawned, deferred || !ctx.Rate(DirectorRates::Count) ? spawned : std::min(expected, encounter->reinforcement_target))
+                                                       : 0;
     int alive = 0, extra_alive = 0, varied_ai = 0, eligible_ai = 0, armor_pieces = 0, armored_actors = 0, weapon_count = 0, weapon_tier = 0;
     double health_damage = 0;
     HUDFactors minimum = {{1e30f, 1e30f, 1e30f, 1e30f}}, maximum = {{0, 0, 0, 0}}, sum = {{0, 0, 0, 0}};
@@ -1861,8 +1883,8 @@ Json::Value HUDProfile(const HUDContext& ctx, const Encounter* encounter, bool f
             seed = CampaignEquipment::ExtraSeed(ctx.online->GetOriginalID(encounter->originals.front()), ctx.online->GetOriginalID(encounter->hotspot), encounter->goal, slot-originals);
         int options = DifficultyDirector::Options(sample);
         if (Strength(actor) == CampaignDifficulty::Wolf) options &= ~(1 << DifficultyDirector::Armament);
-        auto purchases = DifficultyDirector::Buy(encounter ? allocation.Share(slot) : DifficultyDirector::Credits(sample), options, seed);
-        auto predicted = DifficultyDirector::Factors(purchases, sample.pressure, sample.ai_rate);
+        auto purchases = DifficultyDirector::Buy(encounter ? allocation.Share(slot) : DifficultyDirector::Credits(sample), options, seed, sample.rates);
+        auto predicted = DifficultyDirector::Factors(purchases);
         const HUDFactors values = forecast || !actor ? HUDFactors{{predicted.vitality,predicted.damage,1,predicted.ai}} : InstalledHUDFactors(actor);
         Json::Value row;
         row["id"] = actor && !generated ? ctx.online->GetOriginalID(actor->GetID()) : actor && !forecast ? ctx.online->GetOriginalID(actor->GetID()) : -1;
@@ -1993,9 +2015,9 @@ std::string Online::DifficultyHUDSnapshot() {
     ctx.online = this; ctx.graph = graph;
     ctx.campaign = IsActive() && CoopCampaign();
     const bool master = DifficultyScalingEnabled();
-    ctx.stats = (ctx.campaign || IsSurvivalMode() || IsCompetitive()) && master && config["campaign_mp_scaling"].toBool();
-    ctx.ai_rate = std::max(0, std::min(4, config["campaign_ai_scaling_rate"].toNumber<int>()));
-    ctx.ai_enabled = master && config["campaign_ai_scaling"].toBool() && ctx.ai_rate != 0;
+    ctx.rates = master ? DirectorRates::FromLobby(*this) : 0;
+    ctx.stats = ctx.Rate(DirectorRates::Stats) != 0;
+    ctx.ai_enabled = ctx.Rate(DirectorRates::AI) != 0;
     ctx.pressure = result["progression"]["pressure"].asDouble();
     ctx.next_pressure = result["progression"]["next_pressure"].asDouble();
     MovementObject* reference = scene ? Actor(graph, ChallengeReferenceAvatar()) : nullptr;
@@ -2020,21 +2042,24 @@ std::string Online::DifficultyHUDSnapshot() {
             result["base"]["game_difficulty"] = sample.base;
         }
         applied.humans = sample.humans; applied.bots = sample.bots;
-        applied.stats = sample.stats; applied.ai_enabled = sample.ai; applied.ai_rate = sample.ai_rate;
+        applied.stats = sample.stats;
+        applied.ai_enabled = sample.ai;
+        applied.rates = sample.rates;
         applied.pressure = sample.pressure;
     }
     result["progression"]["applied_pressure"] = applied.pressure;
     result["campaign"] = ctx.campaign;
     result["party"]["humans"] = applied.humans; result["party"]["bots"] = applied.bots;
     result["party"]["stats_enabled"] = applied.stats;
-    result["party"]["stats_weight"] = CampaignDifficulty::EffectivePartySize(applied.humans, applied.bots);
-    result["party"]["count_weight"] = std::max(1, std::min(64, applied.humans)) + 0.5 * std::min(64, applied.bots);
-    result["party"]["ai_humans"] = applied.humans;
-    result["party"]["ai_rate"] = applied.ai_enabled ? applied.ai_rate : 0;
-    result["party"]["pending_ai_rate"] = ctx.ai_enabled ? ctx.ai_rate : 0;
+    result["party"]["budget_weight"] = CampaignDifficulty::EffectivePartySize(applied.humans, applied.bots);
+    result["party"]["budget_rate"] = applied.Rate(DirectorRates::Party);
+    const char* categories[] = {"ai", "stats", "armor", "weapons", "count", "species"};
+    for (int i = 0; i < 6; ++i) result["prices"][categories[i]] = applied.Rate(DirectorRates::Field(i));
+    result["party"]["ai_rate"] = applied.Rate(DirectorRates::AI);
+    result["party"]["pending_ai_rate"] = ctx.Rate(DirectorRates::AI);
     result["party"]["ai_enabled"] = applied.ai_enabled;
-    result["equipment"]["armor_enabled"] = sample.humans ? sample.armor : master && config["campaign_armor_scaling"].toBool();
-    result["equipment"]["weapons_enabled"] = sample.humans ? sample.weapons : master && config["campaign_weapon_scaling"].toBool();
+    result["equipment"]["armor_enabled"] = sample.humans ? sample.armor : ctx.Rate(DirectorRates::Armor) != 0;
+    result["equipment"]["weapons_enabled"] = sample.humans ? sample.weapons : ctx.Rate(DirectorRates::Weapons) != 0;
     result["equipment"]["localized"] = config["armor_localized"].toBool();
     const Encounter* current = nullptr;
     const Encounter* next = nullptr;
@@ -2102,11 +2127,10 @@ std::string Online::DifficultyHUDSnapshot() {
     const int performance_mode = result["progression"]["performance"]["mode"].asInt();
     const int performance_rate = result["progression"]["performance"]["rate"].asInt();
     const bool growth = master && (rates["time"].asInt() || (performance_mode && performance_rate) || completion_rate);
-    const bool party_stats = applied.stats && (applied.humans > 1 || applied.bots > 0);
-    const bool ai = applied.ai_enabled && CampaignDifficulty::AIAmount(applied.humans, applied.pressure, applied.ai_rate) > 0;
+    const bool party_income = applied.Rate(DirectorRates::Party) && (applied.humans > 1 || applied.bots > 0);
     // Both modes schedule new opponents after a gap with no living enemies.
     const bool schedules_enemies = arena || IsSurvivalMode();
-    const bool scaled = retained_factors || retained_extras || ((eligible_npcs || schedules_enemies) && (party_stats || ai || growth || applied.pressure > 0.00001));
+    const bool scaled = retained_factors || retained_extras || ((eligible_npcs || schedules_enemies) && (party_income || (master && IsSurvivalMode()) || growth || applied.pressure > 0.00001));
     result["scaled_context"] = scaled;
     result["visible"] = authoritative && gameplay && scaled && !(IsSurvivalMode() && graph->level->showing_results) &&
                         !CoopCutscene() && !RemoteCutsceneActive() && !graph->level->DialogueCameraControl();
@@ -2122,35 +2146,48 @@ std::string Online::DifficultyHUDSnapshot() {
     lines.append(result["base"]["name"].asString() + " | Threat ~" + HUDNumber(result["current"]["threat"].asDouble(), 1) + "x base");
     std::string party = std::to_string(applied.humans) + (applied.humans == 1 ? " human + " : " humans + ") +
         std::to_string(applied.bots) + (applied.bots == 1 ? " bot" : " bots");
-    party += applied.stats ? " | Party scaling on" : " | Party scaling off";
+    party += std::string(" | Party budget ") + HUDRate(applied.Rate(DirectorRates::Party));
     lines.append(party);
+    const auto extras = [](int count) {
+        return " | +" + std::to_string(count) + (count == 1 ? " enemy" : " enemies");
+    };
     const auto& live = result["current"];
     std::string current_line = std::string(live["factor_source"].asString() == "reference" ? "Now est " : live["boss"].asBool() ? "Now boss " : "Now ") + HUDMods(live);
-    if (current) current_line += " | +" + std::to_string(live["extras_spawned"].asInt()) + " enemies";
+    if (current) current_line += extras(live["extras_spawned"].asInt());
     if (live["extras_pending"].asInt() > 0) current_line += " (" + std::to_string(live["extras_pending"].asInt()) + " pending)";
     current_line += " | " + HUDGear(live);
     if (live["ai_varied_actors"].asInt() > 0) current_line += " AI+" + HUDNumber(live["factors"]["ai"]["max"].asDouble() * 100, 1) + "%";
     lines.append(current_line);
     std::string next_line = IsSurvivalMode() ? "Next wave" : arena ? "Next match" : ctx.campaign ? "Next save" : "Next load";
     next_line += std::string(next ? " est ~" : " est (rabbit) ~") + HUDNumber(result["next"]["threat"].asDouble(), 1) + "x | " + HUDMods(result["next"]);
-    if (next) next_line += " | +" + std::to_string(result["next"]["extras_expected"].asInt()) + " enemies";
+    if (next) next_line += extras(result["next"]["extras_expected"].asInt());
     lines.append(next_line);
     std::string growth_line;
     auto driver = [&](const std::string& label, int rate) {
         if (rate) { if (!growth_line.empty()) growth_line += " | "; growth_line += label + " " + HUDRate(rate); }
     };
     if (master) {
-        driver("Time", rates["time"].asInt()); driver("Levels", completion_rate);
-        driver(performance_mode == 1 ? "On win" : performance_mode == 2 ? "On loss" : "Forced 50/50", performance_mode ? performance_rate : 0);
-        if (ctx.ai_enabled) driver("AI", ctx.ai_rate);
+        driver("Time", rates["time"].asInt());
+        driver(IsSurvivalMode() ? "Batteries" : arena ? "Matches"
+                                                      : "Levels",
+               completion_rate);
+        driver(performance_mode == 1 ? "On win" : performance_mode == 2 ? "On loss"
+                                                                        : "Forced 50/50",
+               performance_mode ? performance_rate : 0);
     }
-    lines.append("Growth: " + (growth_line.empty() ? "Off" : growth_line));
+    lines.append("Time & results   " + (growth_line.empty() ? "Off" : growth_line));
     const auto& progress = result["progression"];
-    std::string pressure_line = "Applied " + std::string(applied.pressure >= 0 ? "+" : "") + HUDNumber(applied.pressure * 100, 1) + "%";
+    // Convert progress to credits before rounding the shared budget.
+    // Party income is separate from time, completions and results.
+    auto credits = [](double pressure) {
+        return std::string(pressure < 0 ? "" : "+") + HUDNumber(pressure * 10, 3);
+    };
+    std::string pressure_line = "Growth credits " + credits(applied.pressure);
     if (std::fabs(ctx.pressure - applied.pressure) >= 0.0005)
-        pressure_line += " | Pending " + std::string(ctx.pressure >= 0 ? "+" : "") + HUDNumber(ctx.pressure * 100, 1) + "%";
-    if (progress["win_pending"].asBool()) pressure_line += " -> " + std::string(ctx.next_pressure >= 0 ? "+" : "") + HUDNumber(ctx.next_pressure * 100, 1) + "% on win";
-    if (progress["encounter_relief"].asDouble() > 0) pressure_line += " | Retry relief " + HUDNumber(progress["encounter_relief"].asDouble() * 100, 1) + "%";
+        pressure_line += " | Pending " + credits(ctx.pressure);
+    if (progress["win_pending"].asBool()) pressure_line += " -> " + credits(ctx.next_pressure) + " on win";
+    if (progress["encounter_relief"].asDouble() > 0)
+        pressure_line += " | Retry relief " + HUDNumber(progress["encounter_relief"].asDouble() * 10, 3);
     else pressure_line += " | " + std::to_string(static_cast<int>(progress["active_seconds"].asDouble() / 60)) + "m active";
     lines.append(pressure_line);
     result["lines"] = lines;
@@ -2485,7 +2522,7 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
     for (const auto& member : GetPlayerStates()) {
         auto* actor = Actor(graph, member.object_id);
         if (!actor || !actor->as_context || !actor->rigged_object()) continue;
-        const auto build = progression ? FriendlyProgression::GetBuild(member.player_id) : FriendlyProgression::Build{};
+        auto build = progression ? FriendlyProgression::GetBuild(member.player_id) : FriendlyProgression::Build{};
         const int ai = member.is_bot && progression && build.trained ? build.ai : -1;
         if (actor->ASHasVar("aio_bot_rank")) {
             const int rank = member.is_bot ? std::max(LobbyBotStartingRank(member.player_id), ai) : -1;
@@ -2495,7 +2532,13 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
             const float difficulty = member.is_bot ? std::max(LobbyBotBaseDifficulty(member.player_id), std::min(1.f, ai * .5f)) : -1.f;
             if (actor->ASGetFloatVar("lobby_bot_difficulty") != difficulty) actor->ASSetFloatVar("lobby_bot_difficulty", difficulty);
         }
-        if (!progression || !actor->ASHasVar("progression_ai")) continue;
+        if (!actor->ASHasVar("progression_ai")) continue;
+        auto* params = actor->GetScriptParams();
+        const bool modified = SessionMods::ApplyStatModifiers(member.player_id, build);
+        const bool was_modified = params->HasParam("Session Stat Modifiers");
+        if (!progression && !modified && !was_modified) continue;
+        if (modified && !was_modified) params->ASSetInt("Session Stat Modifiers", 1);
+        if (!modified && was_modified) params->ASRemove("Session Stat Modifiers");
         if (actor->ASHasVar("progression_throw_distance")) actor->ASSetIntVar("progression_throw_distance", build.throw_distance);
         if (actor->ASHasVar("progression_throw_speed")) actor->ASSetIntVar("progression_throw_speed", build.throw_speed);
         const bool has_fall_rank = actor->ASHasVar("progression_fall_resistance");
@@ -2516,6 +2559,7 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
             actor->ASSetIntVar("progression_ai", ai);
             actor->Execute("CampaignApplyAuthoredScaling();");
         }
+        if (!progression) continue;
         int mask = 0;
         std::vector<ObjectID> replace;
         for (const auto& child : actor->rigged_object()->children) {

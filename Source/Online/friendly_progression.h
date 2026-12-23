@@ -1,6 +1,7 @@
 // Session progression for campaign chapters and Arena rounds. Apache-2.0.
 #pragma once
 #include <JSON/json.h>
+#include <Online/stat_modifiers.h>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -8,11 +9,7 @@
 
 class MovementObject;
 namespace FriendlyProgression {
-struct StatRanks {
-    int bone_health = 0, flesh_health = 0, damage = 0, speed = 0, fall_resistance = 0;
-    int throw_distance = 0, throw_speed = 0;
-    int stealth_passive = 0, stealth_active = 0, luck = 0;
-};
+using StatRanks = SessionStats::Ranks;
 struct AssignedWeapon {
     std::string category;
     uint32_t purchase = UINT32_MAX; // seat that contributed this copy to the equipment pool

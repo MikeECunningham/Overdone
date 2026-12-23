@@ -105,6 +105,13 @@ static bool CountsOnline(ModInstance* mod) {
     return mod->IsActive() && !mod->IsCore() && mod->id.str() != "com-wolfire-machine-translations";
 }
 
+// A mod without an online contract still needs matching releases when
+// the players opt to try it together. Honor a declared adapter/schema first.
+static std::string NetworkVersion(ModInstance* mod) {
+    const auto& schema = mod->SessionVersion(true);
+    return schema.empty() && !mod->SupportsOnline() ? mod->version.str() : schema;
+}
+
 // The host compares this string with the one a joining client sends, so it must
 // not depend on the order the mods were found in: Steam Workshop mods are added
 // as their UGC callbacks arrive, which differs from one machine to the next
@@ -113,7 +120,7 @@ std::string OnlineUtility::GetActiveModsString() {
     vector<std::string> entries;
     for (ModInstance* mod : ModLoading::Instance().GetAllMods()) {
         if (CountsOnline(mod)) {
-            const auto& version = mod->SessionVersion(true);
+            const auto version = NetworkVersion(mod);
             const auto entry = mod->id.str() + (version.empty() ? "" : "@" + version);
             entries.push_back(mod->SupportsOnline() ? entry : "[" + entry + "]");
         }
@@ -156,7 +163,7 @@ std::vector<OnlineUtility::LocalMod> OnlineUtility::GetLocalMods() {
     vector<LocalMod> mods;
     for (ModInstance* mod : ModLoading::Instance().GetAllMods()) {
         if (!mod->IsCore() && mod->id.str() != "com-wolfire-machine-translations") {
-            mods.push_back({mod->id.str(), mod->name.str(), CountsOnline(mod), mod->SessionVersion(true)});
+            mods.push_back({mod->id.str(), mod->name.str(), CountsOnline(mod), NetworkVersion(mod)});
         }
     }
     return mods;

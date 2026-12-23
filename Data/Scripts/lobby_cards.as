@@ -368,7 +368,7 @@ void LobbyGames(float height) {
     int selected = LobbySelectedMode();
     ImGui_TextColored(kLobbyTitle, can_edit ? "Choose a game" : "Waiting for the host to choose a game");
     float width = ImGui_GetContentRegionAvailWidth();
-    bool mod_row = solo_mod_menus.length() > 0 && LobbyCanLaunchMod();
+    bool mod_row = lobby_launchers.length() > 0;
     int rows = mod_row ? 3 : 2;
     float card_h = min(width*0.205f, max(58.0f,(height-rows*(ImGui_GetTextLineHeight()+2*lobby_gap))/rows));
     float game_width = floor((width-(games.length()-1)*lobby_gap)/games.length());
@@ -398,12 +398,12 @@ void LobbyGames(float height) {
         float bar = floor(max(13.0f,16*mp_window_scale));
         LobbyRowBegin("mod_menus",max(52.0f,card_h-bar),w+lobby_gap,bar,lobby_reset_row);
         lobby_reset_row = false;
-        for(uint i=0; i<solo_mod_menus.length(); ++i) {
-            LevelInfo@ menu = solo_mod_menus[i];
+        for(uint i=0; i<lobby_launchers.length(); ++i) {
+            LevelInfo@ menu = lobby_launchers[i];
             if(i > 0) ImGui_SameLine(0,lobby_gap);
             if(LobbyCard("mod_menu"+i,"",menu.name,menu.image,vec2(w,max(52.0f,card_h-bar)),
                          selected_launcher is menu,can_edit)) LobbyQueueMod(menu);
-            LobbyHint("Choose " + menu.name + ". Start Game opens the mod's menu.");
+            LobbyHint("Choose " + menu.name + ". Start Game opens its menu on the host. The party joins when the map loads. Some mods assume a single player.");
         }
         LobbyRowEnd();
     }
@@ -418,7 +418,8 @@ void LobbyModPreview(vec2 size) {
     uint shade = ImGui_GetColorU32(vec4(.014f,.016f,.022f,.97f));
     ImDrawList_AddRectFilledMultiColor(a,b,clear,clear,shade,shade);
     LobbyCaption(selected_launcher.name,vec2(a.x+pad.x,b.y-pad.y-2*h),b-pad-vec2(0,h),vec4(1),true);
-    LobbyCaption("Start Game opens the mod's menu.",vec2(a.x+pad.x,b.y-pad.y-h),b-pad,kLobbyTitle);
+    LobbyCaption(LobbyCanLaunchMod() ? "Start Game opens the mod's menu." : "Waiting for the host to choose a map.",
+                 vec2(a.x+pad.x,b.y-pad.y-h),b-pad,kLobbyTitle);
     ImGui_Dummy(size);
 }
 

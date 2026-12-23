@@ -35,15 +35,7 @@ struct Snapshot {
     std::map<std::string, EncounterRecord> encounters;
 };
 
-struct Factors {
-    float vitality = 1;
-    float damage = 1;
-    float armor = 1;
-    float ai = 0;
-};
-
 double RateMultiplier(int rate);
-Factors Evaluate(double pressure);
 double EffectivePressure(const Snapshot& snapshot, const Settings& settings, const std::string& encounter);
 
 // An explicitly conditional forecast: credit the current unfinished encounter
@@ -82,9 +74,8 @@ public:
     Snapshot Capture() const { return snapshot_; }
     const Snapshot& Data() const { return snapshot_; }
     bool Restore(const Snapshot& snapshot, const Settings& settings);
-    Factors Evaluate() const { return ChallengeScaling::Evaluate(snapshot_.pressure); }
 
-private:
+   private:
     Snapshot snapshot_;
 };
 }

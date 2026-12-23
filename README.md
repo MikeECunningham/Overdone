@@ -17,7 +17,8 @@ Download the [Windows or Linux x64 build](https://github.com/MikeECunningham/Ove
 and extract the entire archive into a separate folder. Start [Overdone.exe on Windows](Tools/package/PLAY-WINDOWS.md)
 or [./overdone on Linux](Tools/package/PLAY.md). You can also [build from source](FRIENDS.md#get-the-source)
 on [Linux](FRIENDS.md#linux) or [Windows](FRIENDS.md#windows).
-Use the same build and gameplay mods on every computer.
+Use the same build and gameplay mods on every computer. You can try a mod
+with friends or bots even if its author only lists single-player support.
 
 - **Play** — Set up **Game → Mode → Options → Map**, then choose **Start Game**. You can play alone, add bots or reserve seats for friends. A new lobby starts offline.
 - **Split-screen** — Press a button on an unused controller to join, even midway through a solo campaign. If P1 uses a controller, press **Enter** to join with keyboard and mouse.
@@ -28,7 +29,7 @@ Use the same build and gameplay mods on every computer.
 
 - **Split-screen and lobbies** — Both hosts and guests can bring local players into the same online game. Each local leader can ready up for their whole party. Hosts can reserve seats, add bots and let late arrivals play immediately, wait for the next round or spectate. The last match card shows the results and lets the host queue a rematch.
 - **[Netcode](Docs/Markdown/Multiplayer%20Networking.md#traffic-policy)** — Overdone smooths movement after packet loss and uses recent positions to check melee reach at the time of a swing. On busy connections, the host prioritizes combat and inventory updates and accounts for every split-screen player’s view.
-- **Windows graphics** — Overdone starts with DirectX 12 and falls back to DirectX 11. You can also choose Vulkan or OpenGL in **Settings → Screen → Renderer**.
+- **Windows graphics** — Choose DirectX 11, DirectX 12, Vulkan or OpenGL in **Settings → Screen → Renderer** and restart the game.
 - **Game saves** — Choose **Continue** for the autosave or **Load game** to pick a save by screenshot. Multiplayer saves live on the host’s computer and restore the lobby rules and roster. Equipment and upgrades stay with each slot, so a friend can take over a missing player’s character.
 
 ## Game modes
@@ -37,17 +38,9 @@ Use the same build and gameplay mods on every computer.
 - **Arena** — Bring your own teams or let the arena draw the matchups and fill empty places with house fighters.
 - **Survival** — Each team faces its own waves of enemies. Waves can overlap, so finish fights quickly. Everyone regroups between sets of waves, called *batteries*.
 
-**[Generated maps](Docs/Markdown/Custom%20Games.md#generated-maps)** give you
-a fresh clearing for each Arena match. In Survival, PvP and Freeplay, try
-a compact field or take the fight into forests, canyons and mountain passes.
-
-**[Insane](Docs/Markdown/Overhaul%20AI.md)** gives Expert fighters individual
-styles. They can bait counters, flank in groups and read your jumps. You can
-also set the difficulty of each bot in the lobby. Leave the older optional
-Overhaul mod disabled to use the built-in AI.
-
 All three support two optional mods. [Difficulty Scaling](Docs/Markdown/Mode%20Challenge.md)
-adjusts enemy numbers, equipment and skill to suit your party.
+lets you choose what adds to the enemy budget and how much the Director
+pays for reinforcements, gear and training.
 [Friendly Progression](Docs/Markdown/Mode%20Challenge.md#player-progression)
 lets you spend XP on gear, abilities and companions.
 

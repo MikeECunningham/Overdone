@@ -6,35 +6,31 @@ optional scaling factors together. These controls also appear under
 **Settings → Game → Difficulty**. Traditional gates every scaling factor Off
 while retaining its preferences for later use.
 
-When a compatible AI mod is installed and enabled, the bundled adapters use each fighter’s purchased training and the host’s captured **AI scaling** rate. Overhaul 0.41.36 adjusts jump kicks, aerial combat, feints and weapon throws. Dynamic AI Aggression 1.5.1 shortens defensive and group waits. Smarter Deaths 1.2.5 shortens the recovery range for unconscious enemies and honors an explicit wake-up time set by the map. [Overhaul controls](Overhaul%20AI.md) · [Bundled adapters](../../Data/Mods/og-online-scaling/Data/Scripts/scaling_ai_adapters.as)
+When a compatible AI mod is installed and enabled, the bundled adapters use each fighter’s purchased training. **AI training** controls what those ranks cost. Overhaul 0.41.36 adjusts jump kicks, aerial combat, feints and weapon throws. Dynamic AI Aggression 1.5.1 shortens defensive and group waits. Smarter Deaths 1.2.5 shortens the recovery range for unconscious enemies and honors an explicit wake-up time set by the map. [Overhaul controls](Overhaul%20AI.md) · [Bundled adapters](../../Data/Mods/og-online-scaling/Data/Scripts/scaling_ai_adapters.as)
 
-## Party stats and reinforcements
+## A shared enemy budget
 
-The director converts encounter pressure into ten points per unit of pressure.
-With party scaling enabled, each additional main-team human contributes 1.4
-weighted allies and each bot contributes 0.35. The ally count tapers above three.
-Each weighted ally adds two points before rounding the total to a whole budget.
-AI scaling also sets a minimum party contribution of two, four or six points
-at four, eight or sixteen humans respectively, even with party stat scaling off.
-A solo opening encounter starts at zero scaling points.
+[Budget growth and purchase costs](Mode%20Challenge.md#budget-growth) let
+the host control income separately from prices. At Standard, every extra
+human on the main team adds 1.4 weighted allies and every bot adds 0.35.
+Above three allies, only the square root of the excess is added to three.
+Each weighted ally contributes two credits at Standard. A solo campaign
+starts at zero extra credits. Time, progress and performance can add more.
 
-Endurance and power cost one point per rank and add 0.22× effective health and
-0.025× damage respectively. Training and armor cost two points per rank.
-Armament costs one point for a dagger, five total for a sword and nine total
-for a spear. Deterministic draws spend the available points among enabled options.
-Training also increases running speed. Physical armor occupies an available
-slot and an armament purchase can supply an unarmed fighter with a weapon.
+The Director combines the credits of the original fighters in a defeat
+encounter, pays for reinforcements and shares the remainder across the
+group. Other authored fighters receive individual budgets. Turning off a
+purchase frees up its credits for the other choices.
 
-In campaign defeat encounters, the director pools the original fighters’ points,
-pays for any reinforcements and distributes the remainder across the group.
-Other authored fighters receive individual budgets. Survival adds scaling
-points to its formation budget and can spend the combined total on species,
-weapons, extra fighters or upgrades. The seed decides among equally affordable
-formations. A wave retains its purchases through overlapping waves and saves.
+Endurance and power start at one credit per rank. They add 0.22× health
+and 0.025× damage per rank. Training and armor start at two credits.
+Additional ranks in the same category carry a surcharge. At Standard a
+dagger costs one credit, a sword five and a spear nine. Changing a price
+has no effect on the benefit of an individual rank.
 
 ## Physical armor and weapons
 
-**Physical armor** equips bone-attached helmets, torso plates, shoulder guards,
+**Armor** equips bone-attached helmets, torso plates, shoulder guards,
 forearm guards and thigh pieces. The host chooses **Armor protection** in the
 lobby or under Game settings. This choice also applies to purchased gear.
 
@@ -77,8 +73,8 @@ campaign plates reserve their slots, including wooden plates worn through item
 sockets. Inner and outer plates of a stock Dog shoulder and the segments of a
 Chitin backplate each count as one protection slot.
 
-**Enemy weapons** enables armament purchases. The three ranks offer a dagger,
-sword and spear. Wolves cannot use them. Survival also offers a flint knife
+**Weapons** enables armament purchases. The three ranks offer a dagger,
+sword and spear. Wolves cannot use them. At Standard, Survival also offers a flint knife
 for one point, a staff for three, a rapier for five or a bastard sword for
 nine. Both sources unlock at battery four.
 
@@ -92,41 +88,26 @@ Enemy sight and hearing ranges also scale with the durability and damage sampled
 for the encounter. The range factor is `1 + 0.10 × (durability − 1) + 0.25 ×
 (damage − 1)`, clamped between 0.9 and 1.5. Party or progression pressure
 building during a fight takes effect at the next difficulty boundary. The
-separate AI scaling option controls combat behavior.
+**AI training** rate determines the cost of behavior upgrades.
 
-## Optional AI scaling
+## AI training
 
-**AI scaling** lets the director purchase training. Gentle, Standard, Brisk and
-Nightmare set the benefit of each rank. A trained stock fighter gains running
-speed and a variation in aggression, ground aggression or block follow-up.
-Its authored zero and maximum behavior settings are preserved. Compatible AI
-mods receive a training benefit for the same fighter.
+Training can improve running speed and one of aggression, ground aggression
+or block follow-up. A fighter keeps its authored zero and maximum behavior
+settings. The Director can also buy individual tactical drills. Compatible
+AI mods receive a training benefit for the same fighter.
 
 ## Reinforcement and story safeguards
 
-The first extra human or friendly bot counts toward enemy numbers at the next
-checkpoint, retry or new level. The reinforcement budget grows more slowly as
-the party gets larger. Let `x = extra humans + 0.5 × friendly bots` and
-`L = 2 × log2(1 + x / 2)`. Round to the nearest whole enemy after applying the
-following encounter weights to obtain the maximum available reinforcement count.
+**Extra enemies** controls how quickly the price of another fighter rises.
+The first costs three credits plus the encounter's species rank. At Standard,
+the next three cost another one, three and seven credits on top of that base.
+If other purchases are possible, a seeded draw can reserve that money for
+upgrades. Party size only changes the budget. The same roster can face
+different numbers of enemies in different encounters.
 
-- Ordinary rats/rabbits: `round(L)`, capped at **six** extras per fight.
-- Stronger ordinary enemies: `round(0.85 × L)`, capped at **six**.
-- Ordinary bosses: `round(0.4 × L)`, capped at **two** bodyguards.
-- Large-dog bosses: `round(0.3 × L)`, capped at **one**.
-- Wolf bosses: `round(0.25 × L)`, capped at **one**.
-
-| Party | Extra rats/rabbits | Extra stronger regulars | Ordinary boss bodyguards |
-| --- | --- | --- | --- |
-| Two humans | 1 | 1 | 0 |
-| Four humans | 3 | 2 | 1 |
-| Eight humans | 4 | 4 | 2 |
-| One human + one bot | 1 | 1 | 0 |
-| One human + three bots | 2 | 1 | 1 |
-| One human + seven bots | 3 | 2 | 1 |
-| One human + fifteen bots | 4 | 4 | 2 |
-
-Each purchased reinforcement costs three points plus its species rank. The table gives upper limits. Reinforcements use
+Ordinary encounters allow up to six reinforcements. Bosses can have two
+bodyguards, or one for large dogs and wolves. Reinforcements use
 existing encounter species, with the weakest existing member preferred for
 bodyguards. Explicit boss markers still take precedence over inference.
 

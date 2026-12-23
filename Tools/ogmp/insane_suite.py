@@ -72,7 +72,7 @@ def insane_network(ctx):
           'o.SetTranslation(ReadCharacter(0).position+vec3(0,1,3));'
           'ScriptParams@ p=o.GetScriptParams();p.SetString("Teams","drill_enemy");'
           'p.SetInt("Survival Battery",1);p.SetInt("Survival Team",1);'
-          'int64 plan=Online_BuyEnemyUpgrades(32,3968,99);p.SetInt("Survival Loadout",int(plan));p.SetInt("Survival Drills",int(plan >> 32));'
+          'int64 plan=Online_BuyEnemyUpgrades(32,3968,99);p.SetInt("Director Loadout",int(plan));p.SetInt("Director Drills",int(plan >> 32));'
           'Online_FreezeSurvivalEnemy(i,false);ReadCharacterID(i).static_char=true;'
           'level.SendMessage("drill_fixture "+i);', 'level')
     target = int(host.bridge.call("level_messages", prefix="drill_fixture")["messages"][-1].split()[-1])

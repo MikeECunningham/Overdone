@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current version is **0.42.0-alpha.25**, a testing prerelease. See [VERSION](VERSION)
+The current release is **0.42.0**. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -60,6 +60,12 @@ Players need matching builds with protocol **21**.
 Alpha.25 fixes a script error when pressing **Start Game** to open a mod's
 menu. It uses protocol **21**.
 
+In 0.42.0, you can bring friends and bots into mod campaigns marked for
+single-player. Survival builds waves from the battery and wave number.
+With Scaling enabled, you can adjust budget growth and purchase costs
+separately. Protocol **22** carries the new Director settings, mod wallets
+and stat modifiers.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -83,8 +89,8 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.42.0-alpha.25`. Create a GitHub **prerelease** from that tag and
-attach the tested artifacts.
+tag, such as `v0.42.0`. Attach the tested artifacts to that GitHub release.
+Mark testing builds as prereleases.
 Do not move a published tag to different code; publish another version instead.
 
 ## What the current builds contain
@@ -150,7 +156,7 @@ clean-machine installation and Steam-specific behavior are separate checks.
    notices. Keep symbols as a separate diagnostic artifact if desired. Exclude
    purchased game assets, profiles, caches and SDK source.
 6. **Publish and test the download.** Attach per-platform/per-networking-flavor
-   archives to a versioned GitHub prerelease. Download the uploaded artifact
+   archives to a versioned GitHub release. Download the uploaded artifact
    and test it, rather than only testing the build directory.
 
 ### Windows x64 packages

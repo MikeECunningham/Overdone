@@ -2059,6 +2059,9 @@ void SceneGraph::UnlinkUpdateObject(Object* obj, int entry) {
 }
 
 void SceneGraph::Dispose() {
+    // A level script can still look up its player during dispose_level.
+    // Deliver that final callback while the actors and their scripts exist.
+    level->Dispose();
     for (auto& object : objects_) {
         object->Dispose();
     }
@@ -2090,7 +2093,6 @@ void SceneGraph::Dispose() {
     particle_system = NULL;
     light_probe_collection.Dispose();
     dynamic_light_collection.Dispose();
-    level->Dispose();
     delete level;
     level = NULL;
     delete map_editor;

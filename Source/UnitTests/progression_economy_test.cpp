@@ -1,4 +1,6 @@
 #include <Online/progression_economy.h>
+#include <Online/wallet_json.h>
+#include <limits>
 #include <Online/friendly_progression.h>
 #include <tut/tut.hpp>
 
@@ -160,4 +162,61 @@ template<> template<> void xp_test::test<7>() {
     ensure_equals(kEarnedXP * 16, 20.);
 }
 
+template <>
+template <>
+void xp_test::test<9>() {
+    SessionStats::Ranks base, bonus;
+    base.damage = 3;
+    bonus.damage = -4;
+    bonus.speed = 13;
+    base.speed = 48;
+    SessionStats::Apply(base, bonus);
+    ensure_equals(base.damage, 0);
+    ensure_equals(base.speed, 50);
+    Json::Value rows;
+    rows["3"]["speed"] = -3;
+    ensure(SessionStats::Valid(rows));
+    rows["03"]["speed"] = 1;
+    ensure(!SessionStats::Valid(rows));
+    rows.removeMember("03");
+    rows["3"]["speed"] = -51;
+    ensure(!SessionStats::Valid(rows));
+}
+
+template <>
+template <>
+void xp_test::test<8>() {
+    Currency::Wallet wallet;
+    wallet.Earn(3.25, true);
+    wallet.Earn(9.5, false);
+    ensure(!wallet.Spend(3.5));
+    ensure(!wallet.Spend(-1.0));
+    ensure(!wallet.Spend(std::numeric_limits<double>::quiet_NaN()));
+    ensure_equals(wallet.held, 3.25);
+    ensure_equals(wallet.pooled, 9.5);
+    wallet.Commit();
+    ensure(wallet.Spend(12.75));
+    ensure_equals(wallet.held, 0.);
+    Json::Value book;
+    auto& row = book["silver"]["slot:1"];
+    row = Currency::WriteWallet(wallet);
+    ensure(Currency::ValidBook(book));
+    wallet.Earn(7., true);
+    row["held"] = -1;
+    ensure(!Currency::ValidBook(book));
+    ensure(!Currency::ReadWallet(row, wallet));
+    ensure_equals(wallet.held, 7.);
+    wallet.Earn(2., false);
+    wallet.Discard();
+    ensure_equals(wallet.pooled, 0.);
+    ensure_equals(wallet.held, 7.);
+    ensure(!wallet.Credit(-5., true));
+    ensure(!wallet.Credit(Currency::Wallet::kMaximum, false));
+    ensure(wallet.Credit(Currency::Wallet::kMaximum - 7., false));
+    ensure(!wallet.Credit(1., true));
+    wallet.Commit();
+    ensure_equals(wallet.held, double(Currency::Wallet::kMaximum));
+    ensure(!wallet.Spend(.01));
+    ensure(wallet.Spend(Currency::Wallet::kMaximum));
+}
 }

@@ -13,29 +13,63 @@ void DrawLobbyDifficultyMode() {
     }
     ImGui_PopItemWidth();
     ImGui_EndDisabled();
-    LobbyHint("Traditional uses the original difficulty presets. Scaling enables the party, equipment and progression rules configured under Difficulty.");
+    LobbyHint("Traditional uses the selected preset. Scaling lets the Director spend extra credits on enemies. Survival always has a basic wave budget.");
 }
 
 // Compact versions of the colored difficulty cards. The normal ImGui button
 // retains controller focus and the stock menu sound/hover treatment.
-int DifficultyRateButtons(const string &in key, int current) {
+float DirectorRowHeight() { return max(36.0f*mp_window_scale,ImGui_GetFrameHeight()+4.0f); }
+
+// Compact rows leave the category and its price explanation visible together.
+// At split-screen widths the label moves above the choices.
+void DirectorLabel(const string &in label, const string &in hint) {
+    float width = ImGui_GetContentRegionAvailWidth();
+    if(width >= 610.0f*mp_window_scale) {
+        float left = floor(min(224.0f*mp_window_scale,width*.27f));
+        vec2 a = ImGui_GetCursorScreenPos();
+        ImGui_Dummy(vec2(left,DirectorRowHeight()));
+        LobbyCaption(label, a+vec2(8,0), a+vec2(left,DirectorRowHeight()),vec4(1));
+        LobbyHint(hint);
+        ImGui_SameLine(0,lobby_gap);
+    } else {
+        ImGui_TextColored(kLobbyDim,label);
+        LobbyHint(hint);
+    }
+}
+
+void DirectorHeading(const string &in title, const string &in text) {
+    ImGui_Spacing();
+    vec2 a = ImGui_GetCursorScreenPos();
+    ImGui_Dummy(vec2(ImGui_GetContentRegionAvailWidth(),max(30.0f*mp_window_scale,ImGui_GetFrameHeight())));
+    vec2 b = ImGui_GetItemRectMax();
+    ImDrawList_AddRectFilled(a,b,ImGui_GetColorU32(vec4(.07f,.20f,.28f,.9f)));
+    ImDrawList_AddRectFilled(a,vec2(a.x+3,b.y),ImGui_GetColorU32(kLobbyTitle));
+    LobbyCaption(title,a+vec2(10,0),b,kLobbyTitle,true);
+    ImGui_TextWrapped(text);
+}
+
+int DifficultyRateButtons(const string &in key, int current, const string &in hint, bool prices) {
     array<string> names = {"Off", "Gentle", "Standard", "Brisk", "Nightmare"};
     array<vec4> colors = {vec4(0.45f,0.45f,0.45f,1), HexColor("#49EA86"),
                           HexColor("#FFD53D"), HexColor("#C00000"), HexColor("#944AE8")};
-    float width = (ImGui_GetContentRegionAvailWidth()-24.0f)/5.0f;
+    array<string> income = {"No contribution.", "Half the standard amount.", "Standard contribution.", "1.5 times the standard amount.", "Twice the standard amount."};
+    array<string> premium = {"No purchases in this category.", "Costs rise fastest.", "Standard prices.", "Costs rise more slowly.", "Lowest premium for higher tiers."};
+    float width = max(1.0f,(ImGui_GetContentRegionAvailWidth()-24.0f)/5.0f);
     int result = -1;
     ImGui_PushID(key);
     ImGui_PushMenuFont(true);
     for(int i=0;i<5;++i) {
         if(i != 0) ImGui_SameLine(0.0f,6.0f);
+        ImGui_SetWindowFontScale(mp_window_scale*kMPTextScale);
         float text_width = ImGui_CalcTextSize(names[i]).x;
         ImGui_SetWindowFontScale(mp_window_scale*kMPTextScale*min(1.0f,(width-12.0f)/max(1.0f,text_width)));
         ImGui_PushStyleColor(ImGuiCol_Button, current == i ? colors[i] : vec4(0.10f,0.10f,0.10f,1));
         ImGui_PushStyleColor(ImGuiCol_ButtonHovered, colors[i]);
         ImGui_PushStyleColor(ImGuiCol_Text, current == i && i < 3 ? vec4(0.07f,0.07f,0.07f,1) : vec4(1));
-        if(ImGui_Button(names[i],vec2(width,44.0f*mp_window_scale))) {
+        if(ImGui_Button(names[i],vec2(width,DirectorRowHeight()))) {
             result = i; PlaySoundGroup("Data/Sounds/hit/hit_hard.xml");
         }
+        LobbyHint(hint + "  " + names[i] + " - " + (prices ? premium[i] : income[i]));
         ImGui_PopStyleColor(3);
     }
     ImGui_SetWindowFontScale(mp_window_scale*kMPTextScale);
@@ -44,77 +78,57 @@ int DifficultyRateButtons(const string &in key, int current) {
     return result;
 }
 
-void DrawLobbyAIRate() {
-    ImGui_TextColored(kLobbyTitle,"AI scaling");
-    int rate = GetConfigValueBool("campaign_ai_scaling") ? max(0,min(4,GetConfigValueInt("campaign_ai_scaling_rate"))) : 0;
-    int selected = DifficultyRateButtons("campaign_ai_scaling_rate",rate);
-    if(selected >= 0) {
-        SetConfigValueInt("campaign_ai_scaling_rate",selected);
-        SetConfigValueBool("campaign_ai_scaling",selected != 0);
-        SaveConfig();
-    }
-    LobbyHint("Allows the director to buy combat training. Trained fighters run faster and gain an offensive AI adjustment. The rate sets the strength of each training rank.");
-}
-
-void DifficultyFactor(const string &in key, const string &in label, const string &in hint, bool available = true) {
-    bool value = GetConfigValueBool(key);
-    ImGui_BeginDisabled(!available);
-    if(MPCheckbox(label, value)) { SetConfigValueBool(key, value); SaveConfig(); }
-    LobbyHint(hint);
-    ImGui_EndDisabled();
-}
-
-void DrawModeRate(const string &in key, const string &in label, const string &in hint, bool enabled = true) {
-    ImGui_TextColored(kLobbyTitle, label);
-    int rate = max(0, min(4, LobbyGetModeSetting(key)));
-    ImGui_BeginDisabled(!enabled);
-    int selected = DifficultyRateButtons(key,rate);
+void DrawDirectorRate(const string &in key, const string &in label, const string &in hint, bool prices = false) {
+    DirectorLabel(label,hint);
+    int selected = DifficultyRateButtons(key, LobbyGetModeSetting(key), hint, prices);
     if(selected >= 0 && !LobbySetModeSetting(key,selected)) notice = "That mode setting could not be changed.";
-    ImGui_EndDisabled();
-    LobbyHint(hint + "\n\nOff disables it. Gentle: 0.5x. Standard: 1x. Brisk: 1.5x. Nightmare: 2x.");
 }
 
 void DrawLobbyPerformanceScaling() {
-    ImGui_TextColored(kLobbyTitle, "Performance scaling");
+    string hint = "On win and On loss add credits after the selected result. Forced-50 adds credits for wins and deducts them on retries. A loss requires every human on the team to fall.";
+    DirectorLabel("Performance",hint);
     int choice = max(0, min(3, LobbyGetModeSetting("challenge_performance")));
     array<string> choices = {"Off", "On win", "On loss", "Forced-50"};
     ImGui_PushItemWidth(-1.0f);
-    if(MPCombo("##challenge_performance", choice, choices)) LobbySetModeSetting("challenge_performance", choice);
-    LobbyHint("On win makes future fights harder. On loss makes the next attempt harder after a complete human-party wipe. Forced-50 adds more difficulty on wins and eases retries after losses; individual deaths never count as losses.");
-    if(choice != 0) {
-        int rate = max(0, min(4, LobbyGetModeSetting("challenge_performance_rate")));
-        ImGui_TextColored(kLobbyDim, "Strength");
-        int selected = DifficultyRateButtons("challenge_performance_rate", rate);
-        if(selected >= 0) LobbySetModeSetting("challenge_performance_rate", selected);
-        LobbyHint("Standard: On win +4%; On loss +5% per complete party wipe. Forced-50: wins +8%, each loss eases that encounter's retries by 2.5%, up to 25%. Gentle halves these changes; Brisk multiplies them by 1.5; Nightmare doubles them.");
-    }
+    if(MPCombo("##challenge_performance", choice, choices) && !LobbySetModeSetting("challenge_performance", choice))
+        notice = "That mode setting could not be changed.";
+    LobbyHint(hint);
     ImGui_PopItemWidth();
+    if(choice != 0)
+        DrawDirectorRate("challenge_performance_rate", "Performance rate",
+            choice == 1 ? "Each win adds 0.4 credits at Standard." :
+            choice == 2 ? "Each party wipe adds 0.5 credits at Standard." :
+            "At Standard, wins add 0.8 credits. Each wipe removes 0.25 on retries of this encounter, up to 2.5.");
 }
 
 void DrawLobbyScalingControls() {
-    if(LobbyScalingDifficulty()) {
-        bool survival = LobbyGetMode() == "survival";
-        bool deathmatch = LobbyGetMode() == "deathmatch" || LobbyGetMode() == "team_deathmatch";
-        ImGui_Separator();
-        ImGui_TextColored(kLobbyTitle, "Scaling factors");
-        DifficultyFactor("campaign_mp_scaling", LobbyModeIsCampaign() ? "Party stats and reinforcements" : "Party budget",
-            "Additional players increase the difficulty budget. Bots contribute less than humans. Campaign encounters can spend points on reinforcements.",
-            survival || deathmatch || LobbyModeIsCampaign());
-        DifficultyFactor("campaign_armor_scaling", "Physical armor",
-            "Allows the director to spend points on armor in open equipment slots.");
-        DifficultyFactor("campaign_weapon_scaling", "Enemy weapons",
-            "Allows the director to buy a weapon for an unarmed fighter. Survival unlocks these purchases at battery 4.");
-        DrawLobbyAIRate();
-        ImGui_Spacing();
-        ImGui_Separator();
-        ImGui_TextColored(kLobbyTitle, "Progression");
-        DrawModeRate("challenge_time", "Active time", "Standard adds 0.05 difficulty pressure every five active minutes.");
-        if(survival || deathmatch || LobbyModeIsArena() || LobbyModeIsCampaign()) DrawModeRate("challenge_round", survival ? "Battery completion" : (deathmatch || LobbyModeIsArena()) ? "Match completion" : "Level completion",
-            "Standard adds 0.08 difficulty pressure per completed level, match or battery.");
-        DrawLobbyPerformanceScaling();
-        ImGui_Spacing();
-        ImGui_TextColored(kLobbyDim, "Scaling changes enemies, while the selected starting preset remains the base. Friendly bots retain base stats.");
-    } else {
-        ImGui_TextWrapped("The original difficulty presets apply without party, equipment, AI or progression scaling. Choose Scaling above to configure those rules.");
+    bool survival = LobbyGetMode() == "survival";
+    if(!LobbyScalingDifficulty()) {
+        ImGui_TextWrapped(survival ? "The Director builds waves from battery and wave number alone. Choose Scaling to adjust its budget and prices." :
+                                    "Choose Scaling to let the Director buy upgrades for enemies on top of the starting preset.");
+        return;
     }
+    DirectorHeading("Budget growth", "Higher rates add more credits to the shared enemy budget.");
+    DrawDirectorRate("challenge_party", "Party size",
+        "Each extra human adds credits. Companion bots contribute less. The Director can spend those credits on any enabled purchase.");
+    DrawDirectorRate("challenge_time", "Active time", "Every five minutes of active play add 0.5 credits at Standard.");
+    if(survival || LobbyModeIsArena() || LobbyModeIsCampaign())
+        DrawDirectorRate("challenge_round", survival ? "Batteries cleared" : LobbyModeIsArena() ? "Matches completed" : "Levels completed",
+            "Each completion adds 0.8 credits at Standard. Fractional credits add up before rounding.");
+    DrawLobbyPerformanceScaling();
+    DirectorHeading("Purchase costs", "Higher rates slow price increases. Off blocks spending in that category.");
+    DrawDirectorRate("challenge_ai", "AI training", "Training and tactical drills share a rising cost per fighter. Each rank always gives the same benefit.", true);
+    DrawDirectorRate("challenge_stats", "Combat stats", "Health, damage, throw speed and throw range share a rising cost per fighter.", true);
+    DrawDirectorRate("challenge_armor", "Armor", "Additional armor pieces get more expensive. Existing gear stays in place.", true);
+    DrawDirectorRate("challenge_weapons", "Weapons", survival ?
+        "Set the premium for stronger weapons above a dagger. Wave weapons unlock at battery 4." :
+        "Set the premium for stronger weapons above a dagger. Authored weapons stay in place.", true);
+    if(survival || LobbyModeIsCampaign())
+        DrawDirectorRate("challenge_count", "Extra enemies", survival ?
+            "Each additional fighter raises the cost of the next. The first fighter is always available." :
+            "Each reinforcement costs more than the last. Story enemies are always present.", true);
+    if(survival)
+        DrawDirectorRate("challenge_species", "Species", "Set the premium for stronger species. Mice are always available.", true);
+    ImGui_Spacing();
+    ImGui_TextWrapped("Changes apply to future plans. Current enemies keep their upgrades.");
 }

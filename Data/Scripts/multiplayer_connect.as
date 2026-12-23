@@ -9,6 +9,7 @@ IMGUI@ imGUI;
 string address;
 string notice;
 bool focus_connect = true;
+bool unconfirmed_mods = false;
 bool editing_host = false, confirm_remove = false;
 string previous_host, host_label;
 JSONValue host_rows;
@@ -35,6 +36,7 @@ bool CanGoBack() {
 
 void Initialize() {
     ClearControllerItems();
+    unconfirmed_mods = Online_HasActiveIncompatibleMods();
     focus_connect = true;
     SetControllerPlayer(0);
     @imGUI = CreateIMGUI();
@@ -179,6 +181,8 @@ void DrawGUI() {
     }
     if(notice != "") {
         ImGui_TextColored(vec4(1.0f, 0.65f, 0.4f, 1.0f), notice);
+    } else if(unconfirmed_mods) {
+        ImGui_TextWrapped("Some mods have no online support declared. Use matching versions. Their scripts may assume a single player.");
     }
     ImGui_Separator();
     if(!editing_host) {

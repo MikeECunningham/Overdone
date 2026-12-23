@@ -35,6 +35,7 @@ string lobby_visible_hint;
 bool lobby_add_as_bot = true;
 JSONValue lobby_party;
 bool lobby_voting = false, auto_start_tried = false;
+bool lobby_unconfirmed_mods = false;
 
 #include "lobby_recap.as"
 
@@ -43,7 +44,7 @@ void LobbyReplayAction(float height, float scale) {}
 
 void UpdatePartyReady() {
     lobby_party = PartySnapshot();
-    lobby_voting = lobby_party["voting"].asBool() && selected_launcher is null;
+    lobby_voting = lobby_party["voting"].asBool();
     if(!lobby_voting || lobby_party["remaining"].asInt() != 0) {
         auto_start_tried = false;
         return;
@@ -96,9 +97,13 @@ void Initialize() {
     SetControllerPlayer(lobby_leader_input);
     setBackGround();
     PlaySong("overgrowth_main");
+    lobby_unconfirmed_mods = !single_player && Online_HasActiveIncompatibleMods();
     LobbyReadModes();
     LobbyRoot(0);
     if(!single_player) { lobby_players = LobbyPlayers(); lobby_party = PartySnapshot(); ReadLastMatch(); }
+    // Backing out of the mod's menu must not immediately start it again.
+    if(selected_launcher !is null && Online_IsHosting() && lobby_party["mine"].asBool())
+        LobbyPartyAction("ready",0,0);
     lobby_revision = LobbySnapshotRevision();
     lobby_displayed_mode = LobbyGetMode();
     focus_lobby_form = true;
@@ -158,6 +163,7 @@ void Update() {
         bool restored_mode = LobbyGetSaveSlot() >= 0 && LobbySelectedMode() < 0;
         bool rebuild = !LobbyMigrationBusy() && (lobby_maps_from_host != Online_IsHosting() || restored_mode);
         if(rebuild) LobbyReadModes();
+        else LobbySyncLauncher();
         lobby_players = LobbyPlayers();
         lobby_revision = revision;
         ReadLastMatch();
@@ -489,7 +495,8 @@ void DrawSeatModal(float scale) {
 
 void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) {
 
-    float footer_height = 76.0f*scale + 30;
+    // ImGui snaps the next window's position to a pixel boundary.
+    float footer_height = ceil(76.0f*scale) + 30;
     bool fixed_footer = size.y >= footer_height + 120.0f * scale;
     float roster_height = fixed_footer ? size.y - footer_height : size.y;
     LobbyForm("Players", position, vec2(size.x, roster_height), scale);
@@ -679,7 +686,7 @@ void LobbyHostingItems(float scale, bool show_mode_settings) {
     LobbyHint("Allow every player to pause. Off: only the host can pause.");
     ImGui_TextColored(kLobbyDim, "Otherwise only the lobby host may pause.");
     ImGui_Spacing();
-    if(!show_mode_settings || LobbyGame(lobby_modes[LobbySelectedMode()]) != "PvP") {
+    if(!show_mode_settings || selected_launcher !is null || LobbyGame(lobby_modes[LobbySelectedMode()]) != "PvP") {
         bool host_controls_teams = LobbyGetHostControlsTeams();
         if(MPCheckbox("Host controls teams", host_controls_teams)) LobbySetHostControlsTeams(host_controls_teams);
         LobbyHint("Allow only the host to change teams, or let each local leader choose teams for their players.");
@@ -705,12 +712,14 @@ void LobbyHostingItems(float scale, bool show_mode_settings) {
 }
 
 void LobbyVisibility(float scale) {
+    if(lobby_unconfirmed_mods) {
+        ImGui_TextWrapped("Some mods have no declared multiplayer support. Use matching mods on each computer. Scripts may assume a single player.");
+    }
     if(LobbyIsHost()) {
         if(LobbyIsLocalOnly()) {
             ImGui_TextWrapped("Local party. Online hosting is off.");
             if(MPButton("Open to online players", vec2(-1.0f, 36.0f * scale))) {
-                if(Online_HasActiveIncompatibleMods()) notice = "Disable online-incompatible mods first. " + Online_GetActiveIncompatibleModsString();
-                else if(!LobbyOpenToNetwork()) notice = "Could not enable online hosting.";
+                if(!LobbyOpenToNetwork()) notice = "Could not enable online hosting.";
             }
             LobbyHint("Allow online players to join this party.");
         } else {
@@ -908,14 +917,9 @@ void DrawGUI() {
     float header_h = floor(min(80*scale,max(48.0f,height*.118f)));
     float cards_h = floor(max(58.0f,min(height*.217f,width*.178f)));
     int selected = LobbySelectedMode();
-    if(lobby_page == lp_difficulty && (!LobbyHasProgression() || selected < 0)) LobbyRoot(0);
+    if(lobby_page == lp_difficulty && (!LobbyHasProgression() || !LobbyHasRules())) LobbyRoot(0);
     if((!lobby_compact && lobby_page == lp_players) ||
        (single_player && (lobby_page == lp_players || lobby_page == lp_host || lobby_page == lp_teams))) LobbyRoot(0);
-    if(selected_launcher !is null && !LobbyCanLaunchMod()) {
-        @selected_launcher = null;
-        LobbyRoot(card_game);
-        notice = "Mod launchers need a solo lobby.";
-    }
     if(selected < 0 && (lobby_page == lp_maps || lobby_page == lp_modes)) LobbyRoot(0);
     ImGui_PushStyleVar(ImGuiStyleVar_WindowPadding,vec2(pad));
     ImGui_PushStyleVar(ImGuiStyleVar_ItemSpacing,vec2(lobby_gap));

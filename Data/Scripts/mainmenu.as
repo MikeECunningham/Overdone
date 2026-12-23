@@ -138,9 +138,7 @@ void Update() {
         }
         else if(message.name == "Join" || message.name == "Multiplayer")
         {
-            if(Online_HasActiveIncompatibleMods()) {
-                QueueBasicPopup("Error", "Unsupported mods detected!\nPlease disable them before trying to play online!\n\n" + Online_GetActiveIncompatibleModsString());
-            } else if(message.name == "Join") {
+            if(message.name == "Join") {
                 LobbyCaptureRoleDevice();
                 this_ui.SendCallback("multiplayer_connect.as");
             } else {

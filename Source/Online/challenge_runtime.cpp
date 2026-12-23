@@ -124,12 +124,7 @@ void Online::CaptureEnemyDifficulty(bool new_match) {
     sample.base = std::max(0.f, std::min(1.f, config["game_difficulty"].toNumber<float>()));
     if (DifficultyScalingEnabled()) {
         sample.pressure = new_match ? ModeChallengeGeneralPressure() : ModeChallengePressure();
-        sample.stats = (CoopCampaign() || IsSurvivalMode() || IsCompetitive()) && config["campaign_mp_scaling"].toBool();
-        sample.ai = config["campaign_ai_scaling"].toBool();
-        sample.ai_rate = std::max(0, std::min(4, config["campaign_ai_scaling_rate"].toNumber<int>()));
-        sample.ai = sample.ai && sample.ai_rate != 0;
-        sample.armor = config["campaign_armor_scaling"].toBool();
-        sample.weapons = config["campaign_weapon_scaling"].toBool();
+        sample.SetRates(DirectorRates::FromLobby(*this));
     }
     state.enemy = sample;
     state.enemy_level = level_name;
@@ -321,7 +316,8 @@ std::string Online::ModeChallengePayload() const {
             e["level"] = state.enemy_level; e["pressure"] = state.enemy.pressure; e["base"] = state.enemy.base;
             e["humans"] = state.enemy.humans; e["bots"] = state.enemy.bots;
             e["stats"] = state.enemy.stats; e["ai"] = state.enemy.ai;
-            e["ai_rate"] = state.enemy.ai_rate;
+            e["ai_rate"] = state.enemy.Rate(DirectorRates::AI);
+            e["rates"] = state.enemy.rates;
             e["armor"] = state.enemy.armor; e["weapons"] = state.enemy.weapons;
         }
         root["wipe_serial"] = Json::UInt64(state.wipe_serial); root["combat_serial"] = Json::UInt64(state.combat_serial);
@@ -378,7 +374,17 @@ bool Online::ReceiveModeChallenge(const std::string& payload, bool validate_only
         enemy.stats = e["stats"].asBool(); enemy.ai = e["ai"].asBool(); enemy.armor = e["armor"].asBool(); enemy.weapons = e["weapons"].asBool();
         const auto rate = e.get("ai_rate", 2);
         if (!rate.isInt() || rate.asInt() < 0 || rate.asInt() > 4) return false;
-        enemy.ai_rate = rate.asInt();
+        if (e.isMember("rates")) {
+            if (!e["rates"].isInt() || !DirectorRates::Valid(e["rates"].asInt())) return false;
+            enemy.SetRates(e["rates"].asInt());
+            if (enemy.stats != e["stats"].asBool() || enemy.ai != e["ai"].asBool() ||
+                enemy.armor != e["armor"].asBool() || enemy.weapons != e["weapons"].asBool() ||
+                enemy.Rate(DirectorRates::AI) != rate.asInt()) return false;
+        } else {
+            const int old_party = enemy.stats ? 2 : 0;
+            enemy.SetRates(DirectorRates::Pack(enemy.ai ? rate.asInt() : 0, old_party, enemy.armor ? 2 : 0,
+                                               enemy.weapons ? 2 : 0, old_party, 2, old_party));
+        }
     }
     ChallengeScaling::State validated;
     if (!validated.Restore(data, Settings(this)) || root["wipe_serial"].asUInt64() < data.wipes.size()) return false;

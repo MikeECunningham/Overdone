@@ -6189,7 +6189,7 @@ bool AS_Online_GetEnemyDifficultySample(float& pressure, int& ai_rate, int& huma
     const auto* online = Online::Instance();
     const auto sample = actor < 0 ? online->EnemyDifficulty() : online->EnemyDifficultyFor(actor);
     pressure = sample.pressure;
-    ai_rate = sample.ai_rate;
+    ai_rate = sample.ai ? DirectorRates::Get(sample.rates, DirectorRates::AI) : 0;
     humans = sample.humans;
     return online->IsHosting() && sample.ai && sample.humans > 0;
 }
@@ -6512,8 +6512,8 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("string SessionArenaRestore()", asFUNCTION(SessionSaves::ArenaRestore), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_CaptureEnemyDifficulty(bool new_match = false)", asFUNCTION(AS_CaptureEnemyDifficulty), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_SurvivalDirectorOptions(int team, int &out credits)", asFUNCTION(AS_SurvivalDirectorOptions), asCALL_CDECL);
-    context->RegisterGlobalFunction("int64 Online_BuyEnemyUpgrades(int credits, int options, uint seed)", asFUNCTION(DifficultyDirector::Buy), asCALL_CDECL);
-    context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int64 plan)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);
+    context->RegisterGlobalFunction("int64 Online_BuyEnemyUpgrades(int credits, int options, uint seed, int prices = -1)", asFUNCTION(DifficultyDirector::Buy), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int64 plan, int prices = -1)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);
     context->RegisterGlobalFunction("float Online_EnemyTacticsBoost(int actor)", asFUNCTION(AS_EnemyTacticsBoost), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_FreezeSurvivalEnemy(int avatar, bool allow_weapons = true)", asFUNCTION(AS_FreezeSurvivalEnemy), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_PrepareSurvivalObject(const string &in path, const vec3 &in parking)", asFUNCTION(AS_PrepareSurvivalObject), asCALL_CDECL);

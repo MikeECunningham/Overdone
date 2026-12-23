@@ -41,16 +41,37 @@ constexpr int RankPrice(Option option, int rank) {
     if (option == Armament) return rank == 1 ? 1 : 4;
     return option == Training || option == Protection ? 2 : 1;
 }
-inline int Cost(Plan plan) {
-    int total = 0;
+inline DirectorRates::Field Category(Option option) {
+    if (option == Armament) return DirectorRates::Weapons;
+    if (option == Protection) return DirectorRates::Armor;
+    if (option == Training || option >= Judgment) return DirectorRates::AI;
+    return DirectorRates::Stats;
+}
+constexpr int WeaponCost(int rank) { return rank == 0 ? 0 : 1 + 4 * (rank - 1); }
+
+inline int Marginal(Option option, int rank, int previous, int prices) {
+    if (prices == -1) return RankPrice(option, rank);
+    const int rate = DirectorRates::Get(prices, Category(option));
+    if (rate == 0 || rate > 4) return -1;
+    if (option == Armament)
+        return DirectorRates::Tier(WeaponCost(rank), rate) - (rank == 1 ? 0 : DirectorRates::Tier(WeaponCost(rank - 1), rate));
+    return RankPrice(option, rank) + DirectorRates::Premium(previous + 1, rate) - DirectorRates::Premium(previous, rate);
+}
+
+inline int Cost(Plan plan, int prices = -1) {
+    int total = 0, counts[4] = {};
     for (int i = 0; i < OptionCount; ++i) {
         const Option option = Option(i);
-        for (int rank = Rank(plan, option); rank > 0; --rank) total += RankPrice(option, rank);
+        for (int rank = 1; rank <= Rank(plan, option); ++rank) {
+            const int price = Marginal(option, rank, counts[Category(option)]++, prices);
+            if (price < 0) return -1;
+            total += price;
+        }
     }
     return total;
 }
 inline int Options(const CampaignDifficulty::Sample& s) {
-    int mask = (s.stats || s.pressure > 0) ? (1 << Endurance) | (1 << Power) | (1 << ThrowDistance) | (1 << ThrowSpeed) : 0;
+    int mask = s.stats ? (1 << Endurance) | (1 << Power) | (1 << ThrowDistance) | (1 << ThrowSpeed) : 0;
     if (s.ai) {
         mask |= 1 << Training;
         for (int i = Judgment; i < OptionCount; ++i) mask |= 1 << i;
@@ -60,34 +81,72 @@ inline int Options(const CampaignDifficulty::Sample& s) {
     return mask;
 }
 inline int Credits(const CampaignDifficulty::Sample& s) {
-    float party = s.stats ? 2.f * CampaignDifficulty::ExtraPlayersForParty(s.humans, s.bots) : 0.f;
-    // AI scaling has its own party thresholds even when party stat scaling is off.
-    if (s.ai) party = std::max(party, 200.f * CampaignDifficulty::HumanAIAmount(s.humans));
+    const float party = DirectorRates::Get(s.rates, DirectorRates::Party) *
+                        CampaignDifficulty::ExtraPlayersForParty(s.humans, s.bots);
     return std::max(-4, std::min(60, int(std::lround(s.pressure * 10.f + party))));
 }
-inline Plan Buy(int credits, int options, uint32_t seed) {
+// Authored fights spend from the same pool as individual loadouts.
+// Leave the original characters intact. Story and boss limits protect
+// authored events and do not depend on party size.
+struct Recruitment {
+    int recruits, remaining;
+};
+inline Recruitment Recruit(const CampaignDifficulty::Sample& sample, int originals, bool boss, int rank,
+                           uint32_t seed, int spawned) {
+    const int rate = sample.Rate(DirectorRates::Count);
+    const int cap = !rate || rate > 4 || originals <= 0 ? 0 : !boss                            ? CampaignDifficulty::kRegularExtraCap
+                                                          : rank >= CampaignDifficulty::BigDog ? 1
+                                                                                               : CampaignDifficulty::kBossExtraCap;
+    const int funds = int(std::min<int64_t>(std::numeric_limits<int>::max(),
+                                            int64_t(std::max(0, Credits(sample))) * std::max(0, originals)));
+    int pool = funds, spent = 0, recruits = 0;
+    const int base = 3 + std::max(0, std::min(rank, int(CampaignDifficulty::Wolf)));
+    const bool other_choices = Options(sample) != 0;
+    for (int offer = 0; offer < cap; ++offer) {
+        const int price = base + DirectorRates::Crowding(recruits, rate, 1);
+        if (price > pool) break;
+        pool -= price;
+        seed = CampaignEquipment::Mix(seed + 1);
+        if (other_choices && seed % 3 == 0) continue;
+        spent += price;
+        ++recruits;
+    }
+    // Turning recruitment off stops new hires. Price any guards still
+    // present at Standard so they neither become free nor absorb the whole pool.
+    if (spawned > CampaignDifficulty::kRegularExtraCap) return {spawned, 0};
+    const int retained = rate >= 1 && rate <= 4 ? rate : DirectorRates::Standard;
+    while (recruits < spawned) spent += base + DirectorRates::Crowding(recruits++, retained, 1);
+    return {recruits, std::max(0, funds - spent)};
+}
+
+inline Plan Buy(int credits, int options, uint32_t seed, int prices = -1) {
     Plan plan = 0;
+    int counts[4] = {};
     while (credits > 0) {
-        int choices[OptionCount], n = 0;
+        int choices[OptionCount], n = 0, costs[OptionCount];
         for (int i = 0; i < OptionCount; ++i) {
             const Option option = Option(i);
             const int next = Rank(plan, option) + 1;
-            if ((options & (1 << i)) && next <= limits[i] && RankPrice(option, next) <= credits) choices[n++] = i;
+            if (!(options & (1 << i)) || next > limits[i]) continue;
+            costs[i] = Marginal(option, next, counts[Category(option)], prices);
+            if (costs[i] > 0 && costs[i] <= credits) choices[n++] = i;
         }
         if (!n) break;
         seed = CampaignEquipment::Mix(seed + 1);
         const Option choice = Option(choices[seed % n]);
         plan += Plan(1) << Shift(choice);
-        credits -= RankPrice(choice, Rank(plan, choice));
+        ++counts[Category(choice)];
+        credits -= costs[choice];
     }
     return plan;
 }
-inline CampaignDifficulty::Factors Factors(Plan plan, float pressure, int ai_rate) {
+// A rank is worth the same in every economy. Relief reduces the money
+// available at the next decision, never a fighter's authored attributes.
+inline CampaignDifficulty::Factors Factors(Plan plan) {
     CampaignDifficulty::Factors out;
-    const float relief = std::min(0.f, pressure);
-    out.vitality = std::max(.75f, 1.f + relief + .22f * Rank(plan, Endurance));
-    out.damage = std::max(.9625f, 1.f + .15f * relief + .025f * Rank(plan, Power));
-    out.ai = std::min(.06f, .006f * ai_rate * Rank(plan, Training));
+    out.vitality = 1.f + .22f * Rank(plan, Endurance);
+    out.damage = 1.f + .025f * Rank(plan, Power);
+    out.ai = std::min(.06f, .012f * Rank(plan, Training));
     return out;
 }
 inline CampaignEquipment::Plan Equipment(Plan plan, uint32_t seed, int reserved) {

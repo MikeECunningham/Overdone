@@ -663,25 +663,26 @@ class DifficultyProgressionConfiguration : DropdownConfigurationBaseClass {
     }
 }
 
-void AddDifficultyRate(const string &in key, const string &in title, bool ai = false) {
-    IMContainer heading(800,30);
-    IMText title_text(title,FontSetup(button_font_small.fontName,30,vec4(1),true));
+void AddDifficultyRate(const string &in key, const string &in title) {
+    IMDivider row("rate_row_"+key,DOHorizontal);
+    IMContainer heading(216,42);
+    IMText title_text(title,FontSetup(button_font_small.fontName,26,vec4(1),true));
     title_text.setZOrdering(4); heading.setAlignment(CALeft,CACenter); heading.setElement(title_text);
-    settings_content.append(heading);
-    int selected = ai ? (GetConfigValueBool("campaign_ai_scaling") ? GetConfigValueInt(key) : 0) : LobbyGetModeSetting(key);
+    row.append(heading);
+    int selected = LobbyGetModeSetting(key);
     array<string> names = {"Off", "Gentle", "Standard", "Brisk", "Nightmare"};
     array<vec4> colors = {vec4(0.45f,0.45f,0.45f,1), HexColor("#49EA86"), HexColor("#FFD53D"), HexColor("#C00000"), HexColor("#944AE8")};
-    IMDivider row("rate_row_"+key,DOHorizontal);
     for(int i=0;i<5;++i) {
-        IMContainer cell(152.0f,40.0f);
+        IMContainer cell(132.0f,42.0f);
         cell.setName("rate_"+key+"_"+i);
         IMImage background(white_background);
-        background.setSize(vec2(148,38));
+        background.setSize(vec2(128,38));
         background.setZOrdering(2);
         background.setColor(i == selected ? colors[i] : vec4(0.12f,0.12f,0.12f,1));
         background.addMouseOverBehavior(mouseover_scale_background,"");
         cell.addFloatingElement(background,"rate_background",vec2(2,2),0);
-        FontSetup rate_font(button_font_small.fontName,30,i==selected && i<3 ? vec4(0.05f,0.05f,0.05f,1) : vec4(1),true);
+        bool dark = i == selected && i < 3;
+        FontSetup rate_font(button_font_small.fontName,26,dark ? vec4(0.05f,0.05f,0.05f,1) : vec4(1),!dark);
         IMText text(names[i],rate_font);
         text.setZOrdering(8);
         text.addMouseOverBehavior(text_color_mouse_over,"");
@@ -692,7 +693,7 @@ void AddDifficultyRate(const string &in key, const string &in title, bool ai = f
         cell.addMouseOverBehavior(button_hover_sound,"");
         AddControllerItem(cell,message);
         row.append(cell);
-        if(i<4) row.appendSpacer(8.0f);
+        if(i<4) row.appendSpacer(6.0f);
     }
     settings_content.append(row); settings_content.appendSpacer(5.0f);
 }
@@ -737,21 +738,26 @@ void AddDifficultyScreen() {
     array<string> armor_labels = {"Legacy", "Weighted", "Localized"};
     AddDropDown("Armor protection", settings_content, DropdownConfiguration(armor_values, armor_labels, "armor_localized"));
     if(ModSessionFeature("scaling") && GetConfigValueBool("difficulty_scaling")) {
-        AddCheckBox("Party stats and reinforcements", settings_content, "campaign_mp_scaling");
-        AddCheckBox("Physical armor", settings_content, "campaign_armor_scaling");
-        AddCheckBox("Weapons for extra enemies", settings_content, "campaign_weapon_scaling");
-        AddDifficultyRate("campaign_ai_scaling_rate","AI scaling",true);
-        if(Online_IsActive()) {
+        string mode = LobbyGetMode();
+        bool survival = mode == "survival";
+        bool campaign = LobbyGetCampaign() != "" && LobbyGetCampaign() != "com-wolfire-sandbox-levels" && mode != "com-wolfire-arena" && mode != "sandbox";
+        if(Online_IsActive() && (survival || campaign || mode == "com-wolfire-arena")) {
+            AddNote("Budget growth - higher adds more credits", settings_content);
+            AddDifficultyRate("challenge_party","Party size");
             AddDifficultyRate("challenge_time","Active time");
-            string campaign = LobbyGetCampaign();
-            if(campaign != "" && campaign != "com-wolfire-sandbox-levels")
-                AddDifficultyRate("challenge_round","Level / match completion");
+            AddDifficultyRate("challenge_round",survival ? "Batteries cleared" : campaign ? "Levels completed" : "Matches completed");
             array<string> performance = {"Off", "On win", "On loss", "Forced-50"};
-            AddDropDown("Performance scaling", settings_content, DropdownConfiguration(DifficultyProgressionConfiguration("challenge_performance", performance)));
+            AddDropDown("Performance", settings_content, DropdownConfiguration(DifficultyProgressionConfiguration("challenge_performance", performance)));
             if(LobbyGetModeSetting("challenge_performance") != 0)
-                AddDifficultyRate("challenge_performance_rate","Performance strength");
-            AddNote("Loss = all human teammates down.", settings_content);
-        } else AddNote("Progression options unlock once play starts.", settings_content);
+                AddDifficultyRate("challenge_performance_rate","Performance rate");
+            AddNote("Purchase costs - higher buys more per credit", settings_content);
+            AddDifficultyRate("challenge_ai","AI training");
+            AddDifficultyRate("challenge_stats","Combat stats");
+            AddDifficultyRate("challenge_armor","Armor");
+            AddDifficultyRate("challenge_weapons","Weapons");
+            if(survival || campaign) AddDifficultyRate("challenge_count","Extra enemies");
+            if(survival) AddDifficultyRate("challenge_species","Species");
+        } else AddNote("Set Director rates in the lobby for each mode.", settings_content);
     }
     AddBasicButton("Back to Game settings", "close_difficulty_settings", 600, settings_content);
 }
@@ -941,8 +947,7 @@ void ProcessSettingsMessage(IMMessage@ message){
         }
         else if(message.name == "difficulty_rate") {
             string key = message.getString(0); int rate = message.getInt(0);
-            if(key == "campaign_ai_scaling_rate") { SetConfigValueInt(key,rate); SetConfigValueBool("campaign_ai_scaling",rate != 0); }
-            else LobbySetModeSetting(key,rate);
+            LobbySetModeSetting(key,rate);
             SwitchSettingsScreen("Difficulty");
         }
         else if(message.name == "open_insane_settings") { SwitchSettingsScreen("Insane AI"); }

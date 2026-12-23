@@ -1,4 +1,6 @@
 // Host-run Survival level script. Apache-2.0.
+#include "encounter_director.as"
+
 const string mod_id = "og-online-survival";
 float WaveInterval(int opponents) { return 20.0f + 3.0f * max(0, opponents - 1); }
 const int deployment_seconds = 4;
@@ -24,6 +26,7 @@ int battery = 1;
 int launched = 0;
 int wave_count = 1;
 float due = 0, next_tick = 0, next_publish = 0;
+int published_orders = 0;
 int last_countdown_second = 0;
 bool host_ready = false;
 bool awaiting_deployment = false;
@@ -57,7 +60,7 @@ class Raider {
     int staged_actor = -1, staged_weapon = -1;
 }
 class Forecast {
-    int battery, wave, team, members, seed, credits, options;
+    int battery, wave, team, members, seed, total;
     array<Raider@> fighters;
 }
 array<Forecast@> forecasts;
@@ -166,11 +169,7 @@ void CountdownTick() {
     last_countdown_second = second;
 }
 
-int WavesForBattery(int number) {
-    int count = 1;
-    for (int threshold = 2; count < 7 && number >= threshold; threshold *= 2) ++count;
-    return count;
-}
+int WavesForBattery(int number) { return DirectorWaves(number); }
 string BatteryKey() { return "survival:" + GetCurrLevelRelPath() + ":battery:" + battery; }
 string WaveKey(int wave) { return BatteryKey() + ":wave:" + wave; }
 
@@ -379,44 +378,6 @@ bool EscortSpot(const array<int> &in targets, vec3 anchor, vec3 leader, uint see
     return false;
 }
 
-// One point buys a rat. The point budget rises within every battery; a new
-// battery can start below the previous finale. Creature and weapon costs are
-// paid from the same pool as any upgrades offered by Difficulty Scaling.
-const array<int> species_cost = {2, 1, 2, 5, 11, 22};
-// Flint knife, staff, rapier, bastard sword. The knife is the minimum paid armament.
-const array<int> weapon_cost = {1, 3, 5, 9};
-const int escort_cost = 2;
-
-int WaveBudget(int number, int wave, int members, int total_waves = 0) {
-    int base = max(1, number);
-    int step = 1 + min(3, (base - 1) / 10);
-    int extra_waves = (total_waves > 0 ? total_waves : WavesForBattery(number)) - 1;
-    // Keep the opening intact, then fund both more bodies and equipment.
-    int64 growth = int64(4) * max(0, base - 11);
-    return BudgetPoints(int64(base) + growth - extra_waves + (int64(wave) - 1) * step
-        + int64(max(1, members) - 1) * min(4, base));
-}
-
-// Saturate at the limits of the script currency, never wrap into free units.
-int BudgetPoints(int64 value) {
-    if (value > 2147483647) return 2147483647;
-    return value < 1 ? 1 : int(value);
-}
-
-int CrowdingCost(int already_planned, int members, int number = 1) {
-    // A doubling per fighter early on becomes a doubling per four fighters
-    // by battery 34. Interpolate the powers in integers, then share the cost.
-    int width = 23 + 3 * (min(34, max(11, number)) - 11);
-    int64 exponent = int64(max(0, already_planned)) * 23;
-    if (exponent / width >= 62) return 2147483647;
-    int64 power = int64(1) << int(exponent / width);
-    int rest = int(exponent % width);
-    int64 portion = (power / width) * rest + ((power % width) * rest + width - 1) / width;
-    int64 price = power - 1 + portion;
-    int64 share = (price + max(1, members) - 1) / max(1, members);
-    return share > 2147483647 ? 2147483647 : int(share);
-}
-
 uint MixSeed(uint x) {
     x = (x ^ (x >> 16)) * 0x7feb352d;
     x = (x ^ (x >> 15)) * 0x846ca68b;
@@ -429,21 +390,14 @@ class WaveRandom {
     float Fraction() { return float(Next() >> 8) / 16777216.0f; }
 }
 
-uint WaveSeed(int seed, int number, int wave) {
-    return MixSeed(MixSeed(MixSeed(uint(seed)) + uint(number)) + uint(wave));
-}
-
-class WaveOffer {
-    int kind, weapon, cost, weight;
-    int64 upgrades;
-}
+uint WaveSeed(int seed, int number, int wave) { return DirectorWaveSeed(seed, number, wave); }
 
 // A saved timer may include fighters already killed. Bound it by what
 // the currency could ever buy, independently of the surviving roster.
 int LongestWaveInterval(int number) {
     int left = 2147483647, count = 0;
     while (left > 0) {
-        int charge = CrowdingCost(count, 2147483647, number);
+        int charge = DirectorCrowding(count, 4, number);
         if (charge >= left) break;
         left -= 1 + charge;
         ++count;
@@ -451,144 +405,21 @@ int LongestWaveInterval(int number) {
     return int(WaveInterval(count));
 }
 
-// Each row gives the best item spend for exactly that many fighters.
-// Its width depends on their possible loadouts, never on the size of a
-// save's budget. Surcharges are paid separately at their actual slot.
-class WavePrices {
-    array<int> extra;
-    array<array<int>> payable;
-    void Build(array<int> &in costs, int budget, int number, int members) {
-        int left = budget;
-        while (left > 0) {
-            int charge = CrowdingCost(extra.length(), members, number);
-            if (charge >= left) break;  // Even an unarmed rat costs one.
-            extra.insertLast(charge);
-            left -= 1 + charge;
-        }
-        costs.sortAsc();
-        payable.resize(extra.length() + 1);
-        payable[0].insertLast(0);
-        for (int n = 1; n <= int(extra.length()); ++n) {
-            int limit = min(budget, costs[costs.length()-1] * n);
-            payable[n].resize(limit + 1);
-            int prev = int(payable[n-1].length()) - 1;
-            for (int points = n; points <= limit; ++points) {
-                int best = 0;
-                for (uint j = 0; j < costs.length(); ++j) {
-                    int price = costs[j];
-                    if (price > points - n + 1) break;
-                    best = max(best, price + payable[n-1][min(prev, points - price)]);
-                    if (best == points) break;
-                }
-                payable[n][points] = best;
-            }
-        }
+// The engine chooses a formation. Survival only owns its deployment and life cycle.
+array<Raider@> Deployment(JSONValue units, int team) {
+    array<Raider@> result;
+    for (int i = 0; i < int(units.size()); ++i) {
+        JSONValue unit = units[i];
+        Raider@ r = Raider();
+        r.team = team;
+        r.slot = i;
+        r.kind = unit["kind"].asInt();
+        r.weapon = unit["weapon"].asInt();
+        r.squad = unit["squad"].asInt();
+        r.upgrades = unit["upgrades"].asInt64();
+        result.insertLast(r);
     }
-    int Spend(int first, int budget) const {
-        int best = 0, charges = 0;
-        for (int i = first; i < int(extra.length()); ++i) {
-            int n = i - first + 1;
-            if (extra[i] > budget - charges - n) break;
-            charges += extra[i];
-            int available = min(budget - charges, int(payable[n].length()) - 1);
-            best = max(best, charges + payable[n][available]);
-            if (best == budget) break;
-        }
-        return best;
-    }
-}
-
-array<Raider@> PlanWave(int seed, int number, int wave, int members, int team, int credits = 0, int options = 0, int total_waves = 0) {
-    members = max(1, members);
-    int budget = BudgetPoints(int64(WaveBudget(number, wave, members, total_waves)) + credits);
-    WaveRandom random;
-    // Equally sized teams face the same draw regardless of roster iteration order.
-    random.state = WaveSeed(seed, number, wave) + uint(members);
-    array<WaveOffer> offers;
-    array<int> costs;
-    const array<int> training_budgets = {1, 2, 4, 7, 12};
-    for (int kind = 0; kind < int(actors.length()); ++kind) {
-        if (kind == 2 || (kind == 3 && number < first_armed_battery) ||
-            (kind == 4 && number < 8) || (kind == 5 && number < 16)) continue;
-        for (int item = -1; item < int(weapons.length()); ++item) {
-            if (item >= 0 && (number < first_armed_battery || kind == 5)) break;
-            WaveOffer offer;
-            offer.kind = kind; offer.weapon = item;
-            offer.cost = species_cost[kind] + (item < 0 ? 0 : weapon_cost[item]);
-            offer.weight = item < 0 ? 6 : 1;
-            if (offer.cost > budget) continue;
-            offers.insertLast(offer);
-            if (costs.find(offer.cost) == -1) costs.insertLast(offer.cost);
-            int mask = options;
-            // Armament is the director's alternative to a stock wave weapon.
-            if (item >= 0 || kind == 5 || number < first_armed_battery) mask &= ~(1 << 4);
-            int base_cost = offer.cost;
-            int remaining = budget - base_cost;
-            array<int64> seen = {0};
-            for (uint b = 0; mask != 0 && remaining > 0 && b < training_budgets.length(); ++b) {
-                // A five-point sword is affordable even when the next sampled budget is seven.
-                int allowance = min(remaining, training_budgets[b]);
-                int64 plan = Online_BuyEnemyUpgrades(allowance, mask,
-                    MixSeed(random.state + uint(kind * 31 + item + 1) + b));
-                if (seen.find(plan) < 0) {
-                    seen.insertLast(plan);
-                    offer.upgrades = plan;
-                    offer.cost = base_cost + Online_EnemyUpgradeCost(plan);
-                    offer.weight = item < 0 ? 3 : 1;
-                    offers.insertLast(offer);
-                    if (costs.find(offer.cost) == -1) costs.insertLast(offer.cost);
-                }
-                if (allowance == remaining) break;
-            }
-        }
-    }
-    WavePrices prices;
-    prices.Build(costs, budget, number, members);
-    array<Raider@> plan;
-    while (budget > 0 && plan.length() < prices.extra.length()) {
-        int n = int(plan.length());
-        int extra = prices.extra[n];
-        int spend = prices.Spend(n, budget);
-        if (spend == 0) break;
-        int join = -1;
-        if (number >= 6 && n > 0 && budget > escort_cost) {
-            int after = prices.Spend(n, budget - escort_cost);
-            if (after > 0 && after + escort_cost >= spend && random.Next() % 3 == 0) {
-                join = plan[n-1].squad < 0 ? n-1 : plan[n-1].squad;
-                budget -= escort_cost;
-                spend = after;
-            }
-        }
-        int weight = 0;
-        array<WaveOffer@> choices;
-        for (uint i = 0; i < offers.length(); ++i) {
-            int left = budget - offers[i].cost - extra;
-            if (left >= 0 && budget - left + prices.Spend(n+1, left) == spend) {
-                choices.insertLast(offers[i]);
-                weight += offers[i].weight;
-            }
-        }
-        if (weight == 0) break;
-        int draw = int(random.Next() % uint(weight));
-        for (uint i = 0; i < choices.length(); ++i) {
-            WaveOffer@ offer = choices[i];
-            int left = budget - offer.cost - extra;
-            draw -= offer.weight;
-            if (draw >= 0) continue;
-            Raider@ r = Raider();
-            r.team = team; r.slot = int(plan.length());
-            r.kind = offer.kind == 0 && (random.Next() & 1) != 0 ? 2 : offer.kind;
-            r.weapon = offer.weapon; r.upgrades = offer.upgrades;
-            if (join >= 0) {
-                plan[n-1].squad = join;
-                r.squad = join;
-            }
-            plan.insertLast(r);
-            budget = left;
-            break;
-        }
-    }
-    return plan;
+    return result;
 }
 
 void DeleteStaged(int id) {
@@ -613,18 +444,18 @@ void DiscardForecast(int index) {
 
 Forecast@ Formation(int number, int wave, int team, int members) {
     int seed = LobbyGetModeSetting("survival_seed");
-    int credits;
-    int options = Online_SurvivalDirectorOptions(team, credits);
+    int total = number == battery ? wave_count : WavesForBattery(number);
+    // Freeze the decision at preparation. Preloading, retries and deployment
+    // must not roll again or repeatedly invoke a mod's decision callbacks.
     for (int i = int(forecasts.length()) - 1; i >= 0; --i) {
         Forecast@ f = forecasts[i];
         if (f.team != team) continue;
-        if (f.battery == number && f.wave == wave && f.members == members && f.seed == seed && f.credits == credits && f.options == options) return f;
+        if (f.battery == number && f.wave == wave && f.members == members && f.seed == seed && f.total == total) return f;
         DiscardForecast(i);
     }
     Forecast@ f = Forecast();
-    f.battery = number; f.wave = wave; f.team = team; f.members = members; f.seed = seed;
-    f.credits = credits; f.options = options;
-    f.fighters = PlanWave(seed, number, wave, members, team, credits, options, number == battery ? wave_count : WavesForBattery(number));
+    f.battery = number; f.wave = wave; f.team = team; f.members = members; f.seed = seed; f.total = total;
+    f.fighters = Deployment(DirectorWave(mod_id, seed, number, wave, total, team, members), team);
     forecasts.insertLast(f);
     return f;
 }
@@ -729,8 +560,7 @@ bool Spawn(Raider@ r, int wave, const array<int> &in targets, const array<int> &
     p.SetInt("Survival Team", r.team);
     p.SetInt("Survival Wave", wave);
     p.SetInt("Survival Slot", r.slot);
-    p.SetInt("Survival Loadout", int(r.upgrades));
-    p.SetInt("Survival Drills", int(r.upgrades >> 32));
+    DirectorInstallOrder(id, r.upgrades);
     // A wolf with zero shields bleeds out on its very first blade hit,
     // regardless of vitality. Campaign wolves carry 3–5 knockout shields.
     if (kind == 5) p.SetInt("Knockout Shield", 3 + min(2, int(r.upgrades & 15)));
@@ -953,6 +783,12 @@ bool SearchActive(TeamScore@ score) {
            the_time - score.last_contact >= 45.0f;
 }
 
+// A save can happen in the same frame as a refit, before the next regular
+// publication. Capture the orders even if the character update is pending.
+void BeforeSessionSave() {
+    if (Online_IsHosting() && host_ready && published_orders != DirectorRevision()) Publish();
+}
+
 void Publish() {
     int total_kills = 0;
     for(uint i=0; i<scores.length(); ++i) total_kills += scores[i].kills;
@@ -988,6 +824,8 @@ void Publish() {
         s["scores"].append(row);
     }
     s["waves"] = JSONValue(JSONarrayValue);
+    int orders = DirectorRevision();
+    bool refits = published_orders != orders;
     int enemies = 0;
     for (uint i = 0; i < waves.length(); ++i) {
         Wave@ w = waves[i];
@@ -996,15 +834,16 @@ void Publish() {
         row["remaining"] = JSONValue(JSONarrayValue);
         row["patrol"] = JSONValue(JSONarrayValue);
         for (uint j = 0; j < w.remaining.length(); ++j) {
+            Raider@ unit = w.remaining[j];
+            if (refits && unit.id >= 0) unit.upgrades = DirectorCurrentOrder(unit.id, unit.upgrades);
             JSONValue pair(JSONarrayValue);
-            pair.append(JSONValue(w.remaining[j].team)); pair.append(JSONValue(w.remaining[j].slot));
-            pair.append(JSONValue(w.remaining[j].kind)); pair.append(JSONValue(w.remaining[j].weapon));
-            pair.append(JSONValue(int(w.remaining[j].upgrades)));
-            pair.append(JSONValue(w.remaining[j].squad));
-            pair.append(JSONValue(int(w.remaining[j].upgrades >> 32)));
+            pair.append(JSONValue(unit.team)); pair.append(JSONValue(unit.slot));
+            pair.append(JSONValue(unit.kind)); pair.append(JSONValue(unit.weapon));
+            pair.append(JSONValue(int(unit.upgrades)));
+            pair.append(JSONValue(unit.squad));
+            pair.append(JSONValue(int(unit.upgrades >> 32)));
             row["remaining"].append(pair);
             JSONValue patrol(JSONarrayValue);
-            Raider@ unit = w.remaining[j];
             patrol.append(JSONValue(unit.patrol));
             patrol.append(JSONValue(min(75.0f, unit.search_elapsed + (unit.deployed_at < 0 ? 0.0f : the_time - unit.deployed_at))));
             row["patrol"].append(patrol);
@@ -1014,7 +853,7 @@ void Publish() {
     }
     s["enemies"] = JSONValue(enemies); s["wave_count"] = JSONValue(wave_count);
     json.getRoot() = s;
-    SessionSetModData(mod_id, json.writeString());
+    if (SessionSetModData(mod_id, json.writeString())) published_orders = orders;
     next_publish = the_time + 3.0f;
 }
 
@@ -1096,6 +935,7 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
                                | ((old & (1<<30)) != 0 ? (5<<9) | (5<<12) : 0);
                     if (pair.size() >= 7 && pair[6].isInt()) drills = pair[6].asInt() & 32767;
                     r.upgrades = int64(old & 0x0fffffff) | (int64(drills) << 32);
+                    if (!DirectorValid(r.upgrades, DirectorAll)) r.upgrades = 0;
                 }
                 if (pair.size() >= 6 && pair[5].isInt() && pair[5].asInt() >= 0 &&
                     pair[5].asInt() <= r.slot)
@@ -1131,7 +971,10 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
             for (uint k = 0; k < waves[j].remaining.length(); ++k) {
                 Raider@ r = waves[j].remaining[k];
                 if (r.team == p.GetInt("Survival Team") && r.slot == p.GetInt("Survival Slot") && r.id < 0) {
-                    r.id = mo.GetID(); adopted = true; break;
+                    r.id = mo.GetID();
+                    DirectorInstallOrder(r.id, r.upgrades);
+                    adopted = true;
+                    break;
                 }
             }
         }
@@ -1305,7 +1148,7 @@ void Fight(const array<PlayerState> &in seats) {
         level.SendMessage("ohl survival battery_complete");
         changed = true;
     }
-    if (changed || the_time >= next_publish) Publish();
+    if (changed || the_time >= next_publish || published_orders != DirectorRevision()) Publish();
     if (phase == victory) SessionAutosave();
 }
 

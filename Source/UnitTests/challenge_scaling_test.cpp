@@ -1,4 +1,5 @@
 #include <Online/challenge_scaling.h>
+#include <Online/difficulty_director.h>
 #include <tut/tut.hpp>
 #include <cmath>
 #include <limits>
@@ -29,11 +30,6 @@ template<> template<> void challenge_test::test<1>() {
     ensure(state.Win("encounter:one", off));
     PressureNear(state, 0);
     ensure_equals(state.Data().active_seconds, 1800.0);
-    const auto factors = state.Evaluate();
-    ensure_equals(factors.vitality, 1.0f);
-    ensure_equals(factors.damage, 1.0f);
-    ensure_equals("armor is physical gear", factors.armor, 1.0f);
-    ensure_equals(factors.ai, 0.0f);
 }
 template<> template<> void challenge_test::test<2>() {
     auto settings = ExampleRules();
@@ -142,17 +138,23 @@ template<> template<> void challenge_test::test<7>() {
     ensure("surviving bots are absent from human counts", sole_human.Observe(1, 0, 100));
 }
 template<> template<> void challenge_test::test<8>() {
-    const auto relieved = ChallengeScaling::Evaluate(-0.25);
-    ensure_equals("retry relief really eases baseline enemies", relieved.vitality, 0.75f);
-    ensure("damage relief is gentle", std::fabs(relieved.damage - 0.9625f) < 1e-6f);
-    ensure_equals(relieved.armor, 1.0f);
-    const auto capped = ChallengeScaling::Evaluate(1e8);
-    ensure_equals(capped.vitality, 2.5f);
-    ensure(std::fabs(capped.damage - 1.225f) < 1e-6f);
-    ensure_equals("no invisible armor multiplier", capped.armor, 1.0f);
-    ensure_equals(capped.ai, 0.0f);
-    ensure_equals(ChallengeScaling::Evaluate(-1e8).vitality, 0.75f);
-    ensure_equals(ChallengeScaling::Evaluate(std::numeric_limits<double>::quiet_NaN()).vitality, 1.0f);
+    // Results buy future plans. A loss cannot subtract authored health or
+    // force a stat purchase when the host has enabled only equipment.
+    CampaignDifficulty::Sample sample;
+    sample.SetRates(DirectorRates::Pack(0, 0, 2, 0, 0, 0, 0));
+    sample.pressure = -ChallengeScaling::kRetryReliefCap;
+    const int mask = DifficultyDirector::Options(sample);
+    auto buy = [&]() {
+        return DifficultyDirector::Buy(DifficultyDirector::Credits(sample), mask, 2, sample.rates);
+    };
+    ensure_equals(buy(), DifficultyDirector::Plan(0));
+    ensure_equals(DifficultyDirector::Factors(buy()).vitality, 1.f);
+    sample.pressure = ChallengeScaling::kPressureCap;
+    ensure_equals(DifficultyDirector::Credits(sample), 15);
+    const auto plan = buy();
+    ensure(DifficultyDirector::Rank(plan, DifficultyDirector::Protection) > 0);
+    ensure_equals(DifficultyDirector::Factors(plan).vitality, 1.f);
+    ensure_equals(DifficultyDirector::Factors(plan).damage, 1.f);
 }
 template<> template<> void challenge_test::test<9>() {
     auto settings = ExampleRules();

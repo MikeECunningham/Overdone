@@ -1,84 +1,88 @@
 # Difficulty modes and progression
 
-In Campaign, Arena and Survival, enable the bundled **Difficulty Scaling** mod, open **Options → Difficulty** in the lobby and choose **Traditional** or **Scaling**. The same controls are under
-**Settings → Game → Difficulty** during play. Traditional offers Casual, Hardcore, Expert and [Insane](Overhaul%20AI.md). Scaling keeps the selected preset as its
-base and enables optional party, physical equipment, AI and progression factors.
-Each scaling category has its own rate buttons, including **AI scaling**.
+Open **Options → Difficulty** in a Campaign, Arena or Survival lobby. In a
+running game the host can use **Settings → Game → Difficulty**. The bundled
+**Difficulty Scaling** mod supplies these options. Its choices travel with
+the lobby, including late joins and host handoffs. A solo game can use the
+same rules without opening a network listener.
 
-The host owns shared difficulty choices. They are replicated to late joiners
-and preserved through a host handoff. Fresh installations start in Traditional;
-existing enabled party/Nightmare settings migrate to Scaling. Scaling also
-uses the private local simulation when a solo game has no multiplayer lobby.
-No network listener is opened for that private session.
+**Traditional** keeps your selected preset and remembers your scaling
+preferences. In Survival the [Director](Director%20and%20session%20economy.md)
+still buys a seeded formation from the battery and wave number.
+**Scaling** starts from the same preset and gives the host two sets of
+controls. The Director can spend income from any source on any enabled
+purchase. For example, to fight a small number of tough enemies, raise
+**Party size** and **Combat stats** and turn **Extra enemies** off.
 
-## Progression rules
+## Budget growth
 
-Time, completion and AI use Standard by default. Performance scaling starts Off.
-Gentle runs at half the Standard rate, Brisk at 1.5× and Nightmare at 2×. Time counts active gameplay and excludes
-loading, ready screens, upgrade shops, shared pauses, editor sessions and cinematics.
+Choose how much each source contributes. **Gentle** gives half the Standard
+amount, **Brisk** gives 1.5× and **Nightmare** gives twice the amount.
+**Off** removes that source. Rates start at Standard, with Performance off.
 
-| Rule | Standard behavior |
+| Source | At Standard |
 | --- | --- |
-| Active time | +5% enemy durability per five active minutes |
-| Level / match completion | +8% per completed campaign level, Arena match or Survival battery |
-| Performance: On win | +4% per encounter victory |
-| Performance: On loss | +5% per complete human-party wipe |
-| Performance: Forced-50 | +8% per victory; each wipe eases that encounter's retries by 2.5%, up to 25% |
+| Party size | More credits per ally. Humans contribute more than bots. Survival also reserves credits for each team's peak strength in numbers. |
+| Active time | 0.5 credits per five minutes of play |
+| Levels, matches or batteries completed | 0.8 credits per completion |
+| Performance on win | 0.4 credits per encounter won |
+| Performance on loss | 0.5 credits per wipe |
+| Performance Forced-50 | 0.8 credits per win. Each wipe deducts 0.25 credits from retries of that encounter, up to 2.5. |
 
-A loss means every human on the reference side is down. Friendly bots do not
-prevent it, and individual human knockouts do not count as separate losses.
-An attempt is rearmed after the human party recovers. Repeated dead frames and
-knockout-to-death transitions cannot count another wipe.
+Time pauses during loading, menus that pause play, shopping and cinematics.
+Fractional earnings accumulate before the Director rounds the budget. Time,
+completion and results can contribute up to 15 credits together. Party size
+is calculated separately. A fresh run starts a new ledger. Changing rates
+only affects future events and a win can only pay once. Forced-50 relief
+expires when that encounter is won.
 
-**Forced-50** replaces the old adaptive option. Its retry relief belongs only
-to that unfinished encounter, applies to its subsequent attempts, and clears
-when the encounter is won. It can make an initial encounter easier even before
-any run pressure has accumulated. The name describes the feedback option;
-its asymmetric adjustments do not guarantee a measured 50% victory rate.
+Campaign counts a wipe when all humans on the reference side go down.
+Survival counts a wave win when all surviving teams finish that wave and
+a wipe when the last team falls. Arena reports its own results.
 
-General run pressure survives retries and level transitions, and caps at +150%.
-It primarily changes enemy durability, with damage growing at 15% of that rate.
-Physical armor and extra-enemy weapons use their own delayed equipment curves;
-there is no numerical armor/passive-block multiplier. The optional AI factor is
-separate. Player progression can independently grant purchased upgrades.
+## Purchase costs
 
-The original story player anchors the reference side. In other modes its
-current effective team determines the relevant opponents. Campaign objectives
-and Arena results provide authored encounters. Survival counts a wave victory
-once every surviving team has cleared that wave, and reports a wipe when the
-last team falls. Modes without those events use combat groups. Only future events use changed settings: enabling a driver does
-not reprice old wins or losses, and retries cannot farm a credited victory.
-Starting a fresh game from the lobby or adopting a fresh solo run resets the
-ledger. Host snapshots carry the current run and retry relief to other clients.
+Each rate changes how fast the price rises. **Gentle** makes repeat
+purchases and higher tiers expensive. **Nightmare** makes their prices
+rise most slowly. **Off** leaves the money available for other purchases.
+A purchased rank gives the same benefit at every rate.
+
+| Purchase | What gets more expensive |
+| --- | --- |
+| AI training | Additional training and tactical drills for the same fighter |
+| Combat stats | Further health, damage, throwing speed and throwing range ranks on that fighter |
+| Armor | Additional pieces on that fighter |
+| Weapons | Higher tiers above a dagger |
+| Extra enemies | Each additional opponent in Survival or a supported campaign encounter |
+| Species | Stronger animals in Survival |
+
+Authored enemies and their gear stay in place. With Extra enemies off,
+Survival always has a first opponent. With Species off it uses the cheapest
+animal. Turning off extra enemies stops new recruits. Existing campaign
+guards still count against the budget at Standard prices.
+Changes apply at the next planning boundary. A prepared wave keeps
+its purchases, even if the host edits a rate before the enemies arrive.
 
 ## Host readout
 
-**Settings → Game → Show difficulty scaling readout** controls the larger Cella/edosz
-readout in the designated host's view. It follows that player's screen
-assignment and remains hidden in unscaled contexts, regardless of the checkbox.
-Cinematics, loading and the host's personal menu hide it too.
+Turn on **Settings → Game → Scaling HUD** to see the host's current
+encounter, its estimated threat and the next forecast. The display follows
+the host's screen assignment and hides during loading, cinematics and
+personal menus. **Growth credits** shows the contribution from time,
+completions and results used for the current sample. **Pending** shows
+the accrued amount for the next decision. Party income depends on the
+roster and the mode.
 
-The host samples enemy base difficulty, pressure, party size and scaling options on level load, checkpoint
-save, retry and the start of each Arena match. Survival samples new waves and uses
-the size of the team each enemy faces. Enemies from earlier waves keep their stats.
-During a fight, time and results
-accumulate toward the next sample. Later spawns use the same sample and
-existing enemies keep their injuries when the sample changes. **Applied** is
-the pressure used on this attempt. **Pending** shows accumulated pressure for
-the next boundary when it differs. Current encounters use installed actor modifiers and actual equipment and
-reinforcements. The next forecast assumes the present party and the pending
-victory result; it does not assume extra elapsed time, losses or level awards.
-An unknown upcoming lineup is labeled as an estimate.
+Campaign takes a new sample on load, checkpoint or retry. Arena samples
+at match start. Survival plans each team's upcoming wave separately.
+Enemy injuries survive a settings change. A forecast can include a pending
+win but assumes no more elapsed time, losses or completion awards.
 
-**Threat ~2.0x** estimates twice the enemy burden of that same authored encounter
-at the selected preset without scaling. It multiplies the enemy-count ratio by
-the average durability-times-damage multiplier. Armor coverage, weapon matchups,
-AI, terrain, player skill and the additional strength of allies are outside this
-estimate. The configured wave includes its defeated members; it is not a
-remaining-enemy counter. Actual equipment is reported separately.
-
-All participants need the matching prerelease and protocol. The new progression
-and equipment replication are incompatible with older clients.
+**Threat ~2.0x** means about twice the enemy burden of the same authored
+encounter at the base preset. It multiplies the enemy-count ratio by
+average durability times damage. It includes defeated members of the wave.
+Gear, AI, terrain, player skill and ally strength are outside the estimate.
+The readout lists actual equipment separately.
 
 ## Player progression
 
@@ -165,7 +169,7 @@ deploys, or mark themselves ready earlier. Infinite waits for players to finish.
 The Survival director pays for each fighter, weapon, upgrade and squad escort
 from one budget. Each additional fighter costs more. After battery 11, the
 budget grows faster and the crowding surcharge climbs more slowly. By
-battery 34 the underlying cost doubles every four fighters. Wave size has
+battery 34 the Standard surcharge follows a doubling curve every four fighters. Wave size has
 no fixed limit. Escorts travel with a leader and can regroup under a survivor
 if the leader dies. Wolves start with three knockout shields and can gain
 up to two more through Endurance.

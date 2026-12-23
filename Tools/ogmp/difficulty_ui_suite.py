@@ -48,6 +48,8 @@ def ledge_grab_defaults(ctx):
 
 
 def difficulty_ui(ctx):
+    from .newcampaign_local_suite import CAMPAIGN, FIRST
+
     g = GUI(ctx, 'campaign_difficulty_ui')
     metrics = {}
     try:
@@ -132,14 +134,21 @@ def difficulty_ui(ctx):
         focus_message('Back')
         g.pad(0)
         assert g.probe('GetConfigValueBool("tutorials")') == 'false', 'Back committed a checkbox draft'
+        # Rates belong to the selected mode, even when edited in Settings.
+        g.code('LobbyCaptureRoleDevice();LobbyBeginHost(true);'
+               f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);')
+        g.wait(lambda: g.probe('LobbyGetCampaign()') == CAMPAIGN, 'select a campaign for the Director')
         g.inst.bridge.call('menu', script='main_menu_settings.as')
         g.code('SwitchSettingsScreen("Difficulty");')
+        g.pad(14)  # The new menu starts with mouse focus.
+        party = g.probe('LobbyGetModeSetting("challenge_party")')
         for rate in (1, 4):
-            g.code(f'SetCurrentControllerItem("rate_campaign_ai_scaling_rate_{rate}");')
+            g.code(f'SetCurrentControllerItem("rate_challenge_ai_{rate}");')
+            assert g.probe('GetCurrentControllerItemName()') == f'rate_challenge_ai_{rate}'
             g.pad(0)
-            g.wait(lambda: g.probe('GetConfigValueInt("campaign_ai_scaling_rate")') == str(rate),
-                   'controller selects compact AI rate card')
-        assert g.probe('GetConfigValueBool("campaign_ai_scaling")') == 'true'
+            g.wait(lambda rate=rate: g.probe('LobbyGetModeSetting("challenge_ai")') == str(rate),
+                   'controller selects AI training price')
+            assert g.probe('LobbyGetModeSetting("challenge_party")') == party
         metrics['rate_cards_screenshot'] = g.shot('compact_ai_rate_controller')
         assert not script_errors(g.inst), script_errors(g.inst)
         metrics.update({'right_navigation': navigation, 'down_navigation': down,

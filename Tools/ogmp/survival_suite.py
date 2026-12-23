@@ -6,10 +6,37 @@ import re
 import time
 from pathlib import Path
 
+from .bridge import BridgeError
 from .campaign_scaling_suite import RENDER_KEYS
 from .mode_settings_suite import ARENA_MAP, SANDBOX_MAP, _code, _probe
 from .newcampaign_local_suite import _ready, _rows
 from .scenarios import script_errors
+
+
+def _resume(host, slot, *guests):
+    # An unchanged party can go straight back into the match on Lichenthrope.
+    # Mark the old level after capture so a slow teardown cannot pass as a load.
+    _code(host, 'level.GetScriptParams().SetInt("pre_load_marker",1);'
+          f'SessionLoad({slot});', "level", "level_specific")
+
+    def loading():
+        status = host.bridge.status()
+        if status["online"]["lobby_waiting"] and not status["level_loaded"]:
+            if any(not p.bridge.status()["online"]["lobby_waiting"] or p.bridge.status()["level_loaded"]
+                   for p in guests):
+                return False
+            try:
+                _code(host, "LobbyStart();")
+            except BridgeError as err:
+                # The automatic route can cross this state during teardown.
+                if "no scriptable menu" in str(err):
+                    return False
+                raise
+            return True
+        return (status["level_loaded"] and not status["online"]["lobby_waiting"] and
+                _probe(host, 'level.GetScriptParams().HasParam("pre_load_marker")', "level") == "false")
+
+    host.bridge.wait(loading, 75, step=.15, what="saved party resumes or reopens its lobby")
 
 
 def survival_waves(ctx):
@@ -124,39 +151,53 @@ def survival_waves(ctx):
            'level.SendMessage("locator_projection "+(ok && abs(near.x-far.x)<2 && '
            'abs(near.y-far.y)<2 && abs(behind.y-8)<1));')
     assert host.bridge.call("level_messages", prefix="locator_projection ")["messages"] == ["locator_projection true"]
-    assert _probe(host, "WaveBudget(1,1,1)==1 && WaveBudget(2,1,1)==1 && WaveBudget(2,2,1)==2"
-                        " && WaveBudget(4,1,1,1)-WaveBudget(4,1,1,3)==2", "level","level_specific") == "true"
-    assert _probe(host, "WaveBudget(11,4,9)==46 && WaveBudget(11,4,12)==58"
-                        " && CrowdingCost(4,1)==15 && CrowdingCost(4,9)==2", "level", "level_specific") == "true"
+    assert _probe(host, "DirectorWaveBudget(1,1)==1 && DirectorWaveBudget(2,1)==1 && DirectorWaveBudget(2,2)==2"
+                        " && DirectorWaveBudget(4,1,1)-DirectorWaveBudget(4,1,3)==2", "level","level_specific") == "true"
+    assert _probe(host, "DirectorWaveBudget(11,4)==14 && DirectorCrowding(4,1)==255"
+                        " && DirectorCrowding(4,2)==15 && DirectorCrowding(4,4)==3", "level", "level_specific") == "true"
+    # The selected Scaling hook funds one shared shop. More teammates
+    # change the grant without altering the seed or any purchase price.
+    script('int extras=0; int mask=Online_SurvivalDirectorOptions(1,extras);'
+           'int prices=0;array<string> categories={"ai","stats","armor","weapons","count","species"};'
+           'for(uint k=0;k<categories.length();++k)prices|=LobbyGetModeSetting("challenge_"+categories[k])<<(3*k);'
+           'int bonus=(LobbyGetModeSetting("challenge_party")*7*8+1)/2;'
+           'bool same=Online_DifficultyScalingEnabled() && mask!=0, trained=false;'
+           'for(int seed=1;seed<=8;++seed){JSON expected,actual;'
+           'expected.getRoot()=DirectorStock(seed,20,3,DirectorWaveBudget(20,3,5)+extras+bonus,mask,prices);'
+           'actual.getRoot()=DirectorWave(mod_id,seed,20,3,5,1,8);'
+           'if(expected.writeString()!=actual.writeString())same=false;'
+           'array<Raider@> group=Deployment(actual.getRoot(),1);'
+           'for(uint i=0;i<group.length();++i)if(group[i].upgrades!=0)trained=true;}'
+           'level.SendMessage("scaling_order "+same+" "+trained);')
+    assert host.bridge.call("level_messages", prefix="scaling_order ")["messages"] == ["scaling_order true true"]
     # Exercise the actual director, including squads, equally matched teams,
     # the midgame price curve and waves larger than the old fixed-size buffer.
     script('array<int> batteries={1,2,3,4,8,16,34,40,80,150}; int errors=0, largest=0, joined=0; '
            'for(uint b=0;b<batteries.length();++b){int number=batteries[b];'
-           'for(int members=1;members<=9;members+=4){int previous=0;'
+           'for(int rate=1;rate<=4;++rate){int previous=0;JSONValue row;row["prices"]["count"]=JSONValue(rate);int prices=DirectorPrices(row);'
            'for(int wave=1;wave<=WavesForBattery(number);++wave){'
-           'int cost=WaveBudget(number,wave,members); if(cost<=previous)++errors; previous=cost;'
-           'array<Raider@> a=PlanWave(8901,number,wave,members,1), z=PlanWave(8901,number,wave,members,2);'
+           'int cost=DirectorWaveBudget(number,wave); if(cost<=previous)++errors; previous=cost;'
+           'array<Raider@> a=Deployment(DirectorStock(8901,number,wave,cost,0,prices),1), z=Deployment(DirectorStock(8901,number,wave,cost,0,prices),2);'
            'int spent=0; if(a.length()!=z.length())++errors; largest=max(largest,a.length());'
-           'for(uint j=0;j<a.length();++j){Raider@ r=a[j]; spent+=species_cost[r.kind]+CrowdingCost(j,members,number);'
-           'if(r.squad>=0 && r.squad!=int(j)){spent+=escort_cost; ++joined;'
+           'for(uint j=0;j<a.length();++j){Raider@ r=a[j]; spent+=DirectorUnitPrice(r.kind,r.weapon)+DirectorCrowding(j,rate,number);'
+           'if(r.squad>=0 && r.squad!=int(j)){spent+=DirectorEscortPrice; ++joined;'
            'if(j==0 || a[j-1].squad!=r.squad)++errors;}'
-           'if(r.weapon>=0)spent+=weapon_cost[r.weapon];'
            'if(number<4 && (r.kind>2 || r.weapon>=0))++errors;'
            'if(z[j].kind!=r.kind || z[j].weapon!=r.weapon || z[j].squad!=r.squad)++errors;}'
-           'if(spent>cost || cost-spent>CrowdingCost(a.length(),members,number))++errors;}}}'
+           'if(spent>cost || cost-spent>DirectorCrowding(a.length(),rate,number))++errors;}}}'
            'if(largest<=20 || joined==0)++errors; level.SendMessage("test_budget " + errors);')
     assert host.bridge.call("level_messages", prefix="test_budget ")["messages"] == ["test_budget 0"]
     party_sizes = {}
     for members in (9, 12):
         script(f'int members={members}, low=2147483647, high=0, total=0;'
-               'for(int seed=0;seed<64;++seed){int n=PlanWave(seed,11,4,members,1).length();'
+               'for(int seed=0;seed<64;++seed){int n=Deployment(DirectorWave(mod_id,seed,11,4,4,1,members),1).length();'
                'low=min(low,n);high=max(high,n);total+=n;}'
                'level.SendMessage("large_party "+low+" "+high+" "+total);')
         low, high, total = map(int, host.bridge.call("level_messages", prefix="large_party ")["messages"][-1].split()[1:])
         assert total > 64 * 4, (members, low, high, total)
         party_sizes[members] = dict(minimum=low, maximum=high, mean=total / 64)
     script('int total=0; for(int seed=0;seed<128;++seed){'
-           'total+=PlanWave(seed,34,1+seed%6,1,1,0,seed%3==0?0:127).length();}'
+           'total+=Deployment(DirectorStock(seed,34,1+seed%6,-1,seed%3==0?0:127),1).length();}'
            'level.SendMessage("midgame_roster "+total);')
     assert host.bridge.call("level_messages", prefix="midgame_roster ")["messages"] == ["midgame_roster 1338"]
     # The armament purchase and the budget charged for it must use the same
@@ -167,19 +208,19 @@ def survival_waves(ctx):
            'level.SendMessage("armament_cost "+errors);')
     assert host.bridge.call("level_messages", prefix="armament_cost ")["messages"] == ["armament_cost 0"]
     script('for(int rank=2;rank<=3;++rank){bool found=false; int credits=rank==2?4:8;'
-           'for(int seed=0;seed<256 && !found;++seed){array<Raider@> wave=PlanWave(seed,4,1,1,1,credits,16);'
+           'for(int seed=0;seed<256 && !found;++seed){array<Raider@> wave=Deployment(DirectorStock(seed,4,1,DirectorWaveBudget(4,1)+credits,16),1);'
            'found=wave.length()==1 && wave[0].kind==1 && wave[0].upgrades==(rank<<16);}'
            'level.SendMessage("armament_offer "+rank+" "+found);}')
     assert host.bridge.call("level_messages", prefix="armament_offer ")["messages"] == ["armament_offer 2 true", "armament_offer 3 true"]
-    script('for(int seed=0;seed<24;++seed){array<Raider@> p=PlanWave(seed,2,1,1,1);'
+    script('for(int seed=0;seed<24;++seed){array<Raider@> p=Deployment(DirectorStock(seed,2,1,1),1);'
            'level.SendMessage("test_draw " + p.length());}')
     sizes = set(host.bridge.call("level_messages", prefix="test_draw ")["messages"])
     assert sizes == {"test_draw 1"}, sizes  # Two rats cost three with the second-fighter surcharge.
     # At equal total spend the director can choose another fighter or train one.
     script('int failures=0; bool trained=false, pair=false; for(int seed=0;seed<100;++seed){'
-           'array<Raider@> a=PlanWave(seed,2,1,1,1,3,4); int spend=0;'
+           'array<Raider@> a=Deployment(DirectorStock(seed,2,1,4,4),1); int spend=0;'
            'for(uint j=0;j<a.length();++j){Raider@ r=a[j];'
-           'spend+=species_cost[r.kind]+(1<<j)-1+Online_EnemyUpgradeCost(r.upgrades);'
+           'spend+=DirectorUnitPrice(r.kind,r.weapon)+(1<<j)-1+Online_EnemyUpgradeCost(r.upgrades);'
            'if(r.weapon!=-1 || (r.upgrades & ~0xf00)!=0)++failures;}'
            'if(spend!=4)++failures; if(a.length()==1 && a[0].upgrades!=0)trained=true;'
            'if(a.length()==2)pair=true;}level.SendMessage("director_trade "+failures+" "+trained+" "+pair);')
@@ -244,7 +285,8 @@ def survival_waves(ctx):
     counts = [len(w["remaining"]) for w in saved["waves"]]
     assert len(counts) == 2 and all(n >= 2 for n in counts) and saved["phase"] == 1, saved
     assert [score["peak_members"] for score in saved["scores"]] == [1, 1]
-    assert all(len(raider) == 5 for w in saved["waves"] for raider in w["remaining"]), saved
+    # Both the squad slot and the high word of training ranks are saved.
+    assert all(len(raider) == 7 for w in saved["waves"] for raider in w["remaining"]), saved
     team_one_count = sum(counts) // 2
 
     # An earlier release could already have two waves alive in its first battery.
@@ -285,10 +327,7 @@ def survival_waves(ctx):
     next_wave(2)
     unarmed_opening()
 
-    script("SessionLoad(1);")
-    wait(lambda: all(p.bridge.status()["online"]["lobby_waiting"] and not p.bridge.status()["level_loaded"]
-                     for p in (host, guest)), "save restored its lobby")
-    _code(host, "LobbyStart();")
+    _resume(host, 1, guest)
     for peer in (host, guest):
         _ready(peer, SANDBOX_MAP)
     wait(lambda: all_spawned(2), "restored both surviving waves and targets")
@@ -297,7 +336,7 @@ def survival_waves(ctx):
     assert state()["wave_count"] == 3
     restored_waves = state()["waves"]
     assert restored_waves[1]["remaining"] == saved["waves"][1]["remaining"]
-    assert all(len(fighter) == 5 for fighter in restored_waves[0]["remaining"])
+    assert all(len(fighter) == 7 for fighter in restored_waves[0]["remaining"])
     next_wave(3)
     after_first_wave = len(enemies()) - counts[0]
     for row in enemies():
@@ -365,8 +404,10 @@ def survival_waves(ctx):
     final_wave = next(w for w in state()["waves"] if w["number"] == 2)
     script('int credits; Online_SurvivalDirectorOptions(1,credits);level.SendMessage("director_credits "+credits);')
     credits = int(host.bridge.call("level_messages", prefix="director_credits")["messages"][-1].split()[-1])
-    spend = sum((1 if r[2] == 1 else 2) + ((1 << i) // 2) +
-                int(_probe(host, f"Online_EnemyUpgradeCost({r[4]})", "level"))
+    # One tier field per category. The party grant never discounts a purchase.
+    quote = sum(2 << (3 * i) for i in range(6))
+    spend = sum((1 if r[2] == 1 else 2) + ((1 << i) - 1) +
+                int(_probe(host, f"Online_EnemyUpgradeCost({r[4]} | (int64({r[6]}) << 32), {quote})", "level"))
                 for i, r in enumerate(final_wave["remaining"]))
     assert spend == 4 + credits, (spend, credits, final_wave)
     for peer in (host, guest):
@@ -377,7 +418,7 @@ def survival_waves(ctx):
 
 def survival_team_clocks(ctx):
     """Unequal formations keep independent deadlines across a host save/load."""
-    host = ctx.instance("team_clocks", keys={**RENDER_KEYS, "mp_port":"29284","player_invincible":"true","difficulty_scaling":"false"})
+    host = ctx.instance("team_clocks", keys={**RENDER_KEYS, "mp_port":"29284","player_invincible":"true","difficulty_scaling":"true"})
     _code(host, 'LobbyBeginHost();LobbyAddBot();')
     bot = next(row["id"] for row in _rows(host) if row["bot"])
     _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);LobbySetPlayerTeam({bot},2);'
@@ -398,7 +439,7 @@ def survival_team_clocks(ctx):
     # Set up before deployment and choose a seed that actually buys extra bodies.
     run('battery=2;StartBattery(GetPlayerStates());due=the_time+60;'
         'ScoreFor(2).peak_members=5;'
-        'for(int seed=1;seed<200;++seed){if(PlanWave(seed,2,1,5,2).length()>1){'
+        'for(int seed=1;seed<200;++seed){if(DirectorWave(mod_id,seed,2,1,2,2,5).size()>DirectorWave(mod_id,seed,2,1,2,1,1).size()){'
         'LobbySetModeSetting("survival_seed",seed);break;}}due=the_time;')
     wait("ScoreFor(1).launched==1 && ScoreFor(2).launched==1")
     delay = float(probe("ScoreFor(2).delay"))
@@ -411,9 +452,7 @@ def survival_team_clocks(ctx):
     host.bridge.wait(card.exists, 10, what="staggered wave save")
     saved = json.loads(card.read_text())["session_mods"]["og-online-survival"]["data"]
     assert {r["team"]:r["launched"] for r in saved["scores"]} == {1:2,2:1}
-    run("SessionLoad(3);")
-    host.bridge.wait(lambda:host.bridge.status()["online"]["lobby_waiting"],30,what="saved lobby")
-    _code(host, "LobbyStart();")
+    _resume(host, 3)
     _ready(host,SANDBOX_MAP)
     wait("host_ready && phase==fighting && ScoreFor(1).launched==2 && ScoreFor(2).launched==1")
     assert 0 < float(probe("due-the_time")) <= 16
@@ -476,12 +515,9 @@ def survival_formation(ctx):
     assert count > 20, count
     wait(lambda: deployed(count), "entire formation visible to the guest")
     formation = save(1)
-    squads = {r[5] for r in formation if len(r) > 5}
+    squads = {r[5] for r in formation if len(r) > 5 and r[5] >= 0}
     assert squads
-    director("SessionLoad(1);")
-    wait(lambda: all(peer.bridge.status()["online"]["lobby_waiting"] and
-                     not peer.bridge.status()["level_loaded"] for peer in peers), "formation lobby")
-    _code(host, "LobbyStart();")
+    _resume(host, 1, guest)
     ready()
     _ready(guest, SANDBOX_MAP)
     wait(lambda: deployed(count), "restored formation visible to the guest")

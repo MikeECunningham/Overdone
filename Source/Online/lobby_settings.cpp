@@ -2,6 +2,7 @@
 #include <Online/online.h>
 #include <Online/pvp_settings.h>
 #include <Internal/modloading.h>
+#include <Internal/config.h>
 #include <JSON/json.h>
 #include <random>
 
@@ -39,6 +40,15 @@ const ModInstance::LobbySetting* FindModeSetting(const std::string& stored_key, 
             if (stored_key.compare(0, separator, option.key) == 0 && (option.placement == "team") == (team != 0)) return &option;
     }
     return nullptr;
+}
+// Original preferences provide initial values only. Once edited, a rate
+// belongs to the mode and travels with the host's variant and save.
+int InitialChoice(const std::string& key, int fallback) {
+    if (key == "challenge_party" && !config["campaign_mp_scaling"].toBool()) return 0;
+    if (key == "challenge_armor" && !config["campaign_armor_scaling"].toBool()) return 0;
+    if (key == "challenge_weapons" && !config["campaign_weapon_scaling"].toBool()) return 0;
+    if (key == "challenge_ai") return config["campaign_ai_scaling"].toBool() ? std::max(0, std::min(4, config["campaign_ai_scaling_rate"].toNumber<int>())) : 0;
+    return fallback;
 }
 bool ValidChoice(const ModInstance::LobbySetting* setting, int value, const std::string& mode) {
     return setting && value >= 0 && (setting->IsSeed() || static_cast<size_t>(value) < setting->ChoiceCount(mode == "survival"));
@@ -132,7 +142,7 @@ int Online::ModeSetting(const std::string& key) const {
     int team = 0;
     const auto* option = FindModeSetting(key, &team);
     if (!option) return 0;
-    const int fallback = team && !(team % 2) && option->even_team_default >= 0 ? option->even_team_default : option->default_value;
+    const int fallback = team && !(team % 2) && option->even_team_default >= 0 ? option->even_team_default : InitialChoice(key, option->default_value);
     const auto mode = mode_settings_.find(ModeSettingsKey());
     if (mode == mode_settings_.end()) return fallback;
     const auto setting = mode->second.find(key);

@@ -57,6 +57,9 @@
 #include <Logging/logdata.h>
 #include <Online/online.h>
 #include <Online/friendly_progression.h>
+#include <Online/director_shop.h>
+#include <JSON/json.h>
+#include <set>
 #include <Testing/test_bridge.h>
 
 extern std::string script_dir_path;
@@ -73,6 +76,7 @@ Level::~Level() {
 namespace {
 // Per-context user data. Slot zero is reserved for ASContext itself.
 constexpr asPWORD kHookFloatParameters = 1;
+void AttachDirector(ASContext* ctx);
 const char* kAdaptHookFloat = "bool AdaptLevelHookFloat(int, const string &in, float &out)";
 }
 
@@ -231,6 +235,7 @@ void Level::Initialize(SceneGraph* scenegraph, GUI* gui) {
         ASContext* ctx = new ASContext(as_context.context_name.c_str(), as_data);
 
         AttachASNetwork(ctx);
+        AttachDirector(ctx);
         AttachUIQueries(ctx);
         AttachActiveCamera(ctx);
         AttachScreenWidth(ctx);
@@ -864,6 +869,61 @@ Level::HookedASContext* FindLevelHook(Level* level, const std::string& path) {
     return nullptr;
 }
 
+// Mods receive independent snapshots in portable script-path order. Never
+// retain a context or a reference into the hook vector across script calls.
+void ASDirectorHooks(Level* level, const Json::Value& request, Json::Value& replies) {
+    replies = Json::Value(Json::arrayValue);
+    static thread_local bool active = false;
+    if (active || !Online::Instance()->IsHosting() || !request.isObject()) return;
+    struct Dispatch {
+        bool& flag;
+        explicit Dispatch(bool& f) : flag(f) { flag = true; }
+        ~Dispatch() { flag = false; }
+    } dispatch(active);
+    const std::string function = "void OnDirector(const JSONValue &in, JSONValue &out)";
+    std::set<std::string> paths;
+    for (const auto& hook : level->as_contexts_) {
+        if (hook.context_name == "mod_level_hook") paths.insert(hook.path.GetOriginalPath());
+    }
+    for (const auto& path : paths) {
+        auto* hook = FindLevelHook(level, path);
+        auto* context = hook ? hook->ctx : nullptr;
+        if (!context || context->ctx->GetState() == asEXECUTION_ACTIVE || !context->HasFunction(function)) continue;
+        Json::Value copy = request, reply;
+        ASArglist args;
+        args.AddAddress(&copy);
+        args.AddAddress(&reply);
+        if (context->CallScriptFunction(function, &args, nullptr, false) && reply.isObject()) replies.append(reply);
+    }
+}
+
+bool ASDirectorScaling() { return Online::Instance()->DifficultyScalingEnabled(); }
+void ASDirectorShop(int seed, int battery, int wave, int budget, int options, int prices, CScriptArray& rows) {
+    auto result = DifficultyDirector::Shop(seed, battery, wave, budget, options, prices);
+    rows.Resize(asUINT(result.size() * 5));
+    auto* values = static_cast<int*>(rows.GetBuffer());
+    for (const auto& unit : result) {
+        *values++ = unit.kind;
+        *values++ = unit.weapon;
+        *values++ = int(unit.upgrades & 0x0fffffff);
+        *values++ = unit.squad;
+        *values++ = DifficultyDirector::Drills(unit.upgrades);
+    }
+}
+
+void AttachDirector(ASContext* ctx) {
+    ctx->RegisterGlobalFunction("bool Online_DifficultyScalingEnabled()", asFUNCTION(ASDirectorScaling), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("int DirectorWaves(int battery)", asFUNCTION(DifficultyDirector::Waves), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("int DirectorWaveBudget(int battery, int wave, int total = 0)", asFUNCTION(DifficultyDirector::Budget), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("int DirectorCrowding(int planned, int rate = 2, int battery = 1)", asFUNCTION(DifficultyDirector::Crowding), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("uint DirectorWaveSeed(int seed, int battery, int wave)", asFUNCTION(DifficultyDirector::WaveSeed), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("int DirectorUnitPrice(int kind, int weapon = -1, int prices = -1)", asFUNCTION(DifficultyDirector::UnitPrice), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("int DirectorRank(int64 plan, int option)", asFUNCTION(DifficultyDirector::GetRank), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("int64 DirectorWithRank(int64 plan, int option, int rank)", asFUNCTION(DifficultyDirector::WithRank), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("bool DirectorValid(int64 plan, int options)", asFUNCTION(DifficultyDirector::Valid), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("void DirectorShop(int seed, int battery, int wave, int budget, int options, int prices, array<int> &out rows)", asFUNCTION(ASDirectorShop), asCALL_CDECL);
+}
+
 bool ASAdaptHookParameter(Level* level, const std::string& path, const std::string& key) {
     auto* target = FindLevelHook(level, path);
     asIScriptContext* active = asGetActiveContext();
@@ -915,6 +975,8 @@ bool ReadLevelHookFloatParameter(const ScriptParams& params, const std::string& 
 void Level::DefineLevelTypePublic(ASContext* as_context) {
     as_context->RegisterObjectType("Level", 0, asOBJ_REF | asOBJ_NOCOUNT);
     as_context->RegisterObjectProperty("Level", "bool showing_results", asOFFSET(Level, showing_results));
+    as_context->RegisterObjectMethod("Level", "void DirectorHooks(const JSONValue &in request, JSONValue &out replies)", asFUNCTION(ASDirectorHooks), asCALL_CDECL_OBJFIRST,
+                                     "Collect responses from level hooks implementing void OnDirector(const JSONValue &in, JSONValue &out).");
     as_context->RegisterObjectMethod("Level", "bool AdaptHookFloatParameter(const string &in path, const string &in key)", asFUNCTION(ASAdaptHookParameter), asCALL_CDECL_OBJFIRST,
         "Supply a runtime float to another level hook's HasParam/GetFloat reads through bool AdaptLevelHookFloat(int object_id, const string &in key, float &out value).");
     as_context->RegisterObjectMethod("Level", "bool GetHookFloat(const string &in path, const string &in name, float &out value)", asFUNCTION(ASGetHookFloat), asCALL_CDECL_OBJFIRST,

@@ -403,7 +403,8 @@ void Online::PrepareSinglePlayerLevel() {
     const bool track_unlocks = (IsCampaignPlayMode() || lobby_mode_ == "com-wolfire-arena") && LocalProfiles::HasPrimary() &&
         (LocalProfiles::GetModSetting("og-online-progression", "meta_progression") ||
          LocalProfiles::GetModSetting("og-online-progression", "upgrade_progression"));
-    if (CanAdoptLocalSession() && (IsSurvivalMode() || ModeSetting("progression") || track_unlocks || SessionSaves::HasSoloRoster()))
+    if (CanAdoptLocalSession() && (IsSurvivalMode() || ModeSetting("progression") || track_unlocks ||
+                                   SessionMods::NeedsLocalRoster(lobby_mode_) || SessionSaves::HasSoloRoster()))
         EnsureLocalSession();
     if (IsLocalOnlySession()) SessionSaves::RestoreSoloRoster();
 }
@@ -466,7 +467,7 @@ bool Online::EnsureLocalSession() {
 }
 
 bool Online::OpenLobbyToNetwork(PlayerID actor) {
-    if (!IsHosting() || !IsLobbyHost(ResolveLobbyActor(actor)) || OnlineUtility::HasActiveIncompatibleMods()) return false;
+    if (!IsHosting() || !IsLobbyHost(ResolveLobbyActor(actor))) return false;
     StartHostingMultiplayer();
     return !local_only_session_;
 }
@@ -2102,6 +2103,9 @@ bool Online::StartLobbyGame(const std::string& level, const std::string& campaig
         SubmitLobbyRequest(Encode(request)); return true;
     }
     if (!party_.CanStart()) return false;
+    // A mod's own menu has already asked the engine to load this path.
+    // Commit the roster and real map here, without dispatching it twice.
+    const bool from_launcher = !level.empty() && lobby_map_.compare(0, 10, "@launcher:") == 0;
     std::string selected = level.empty() ? lobby_map_ : level;
     if (selected.find("@generate:") == 0) {
         std::set<int> teams;
@@ -2125,14 +2129,15 @@ bool Online::StartLobbyGame(const std::string& level, const std::string& campaig
     // Local parties, competitive rules, saved parties and session mods use
     // the local seat table. An ordinary one-player game can discard it and
     // run the authored campaign/arena scripts on the original offline path.
-    if (choose_transport_on_start_ && IsLocalOnlySession() && !restoring &&
+    if (!from_launcher && choose_transport_on_start_ && IsLocalOnlySession() && !restoring &&
         !IsCompetitive() && online_session->player_states.size() == 1 &&
         lobby_slots_.size() == 1 && LobbyPlayerIDForLocalIndex(0) == 255) {
         if (lobby_mode_.empty() || !FileExists(selected, kAnyPath)) return false;
         const bool unlocks = LocalProfiles::HasPrimary() &&
             (LocalProfiles::GetModSetting("og-online-progression", "meta_progression") ||
              LocalProfiles::GetModSetting("og-online-progression", "upgrade_progression"));
-        if (!IsSurvivalMode() && !ModeSetting("progression") && !unlocks) {
+        if (!IsSurvivalMode() && !ModeSetting("progression") && !unlocks &&
+            !SessionMods::NeedsLocalRoster(lobby_mode_)) {
             LocalProfiles::RememberSoloSeat(LobbyPlayerIDForLocalIndex(0));
             StopMultiplayer();
             single_player_setup_ = true;
@@ -2142,6 +2147,7 @@ bool Online::StartLobbyGame(const std::string& level, const std::string& campaig
         }
         single_player_run_ = true;
     }
+    if (from_launcher) lobby_map_ = selected;
     lobby_waiting_ = false;
     if (lobby_honour_mode_) BeginHonourCampaignSave(Engine::Instance()->save_file_);
     mode_teams_.clear();
@@ -2154,7 +2160,7 @@ bool Online::StartLobbyGame(const std::string& level, const std::string& campaig
     if (building) BuildOnLoad();
     SetBuildSession(building);
     BroadcastLobby();
-    QueueSelectedLevel(camp, selected);
+    if (!from_launcher) QueueSelectedLevel(camp, selected);
     return true;
 }
 

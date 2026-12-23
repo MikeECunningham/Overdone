@@ -92,12 +92,14 @@ def campaign_scaling(ctx):
         assert len(messages) == 1, ("one authored encounter hotspot", messages)
         return tuple(int(v) for v in messages[0].split()[1:])
 
-    code(host, 'LobbyBeginHost(); LobbySetSelection("' + CAMPAIGN + '","' + CAMPAIGN + '","' + LEVEL + '",false); LobbyStart();', "menu")
+    code(host, 'LobbyBeginHost(); LobbySetSelection("' + CAMPAIGN + '","' + CAMPAIGN + '","' + LEVEL + '",false);'
+         'LobbySetModeSetting("challenge_time",0);LobbyStart();', "menu")
     _ready(host)
     _skip(host)
     freeze_humans(host)
     # Keep the authored boss alive and stationary while measuring its stats.
     code(host, 'Object@ o=ReadObjectFromID(67);o.SetEnabled(true);o.GetScriptParams().SetInt("Campaign Boss",1);'
+         'o.GetScriptParams().SetInt("Campaign Scaling Seed",334);'
          'ReadCharacterID(67).ReceiveScriptMessage("set_combat_allowed false");')
     boss = 67
     wait(lambda: FACTORS[0] in stats(host, boss), "campaign scaling variables on the authored wolf")
@@ -108,25 +110,23 @@ def campaign_scaling(ctx):
     hero = host.bridge.me()
     base = next(c["pos"] for c in world(host) if c["id"] == hero["id"])
     regulars = []
-    # Keep at least four ordinary fixtures and one deterministic AI scaling
-    # candidate. Selection uses stable shared IDs, never a probabilistic roll.
-    def ai_trait(shared_id):
-        identity = (shared_id * 1664525 + 1013904223) & 0xffffffff
-        return 0 if identity & 7 else 1 + ((identity >> 3) % 3)
+    # Fix both the number of actors receiving credits and their loadout
+    # seeds. Transient object IDs vary with the renderer.
+    def ai_trait(seed):
+        identity = (seed * 1664525 + 1013904223) & 0xffffffff
+        return 1 + ((identity >> 3) % 3)
 
-    for index in range(12):
+    for index in range(6):
         pos = [base[0] + 2.0 + index * 0.7, base[1] + 0.2, base[2] + 2.0]
         common = host.bridge.call("spawn", path="Data/Objects/IGF_Characters/IGF_GuardActor.xml", pos=pos, teams="scaling_enemy")["object_id"]
         code(host, f'ScriptParams@ p=ReadObjectFromID({common}).GetScriptParams();p.SetInt("Campaign Boss",0);'
+             f'p.SetInt("Campaign Scaling Seed",{335+index});'
              'p.SetInt("Wearing Metal Armor",1);p.SetFloat("Aggression",0.23f);p.SetFloat("Block Skill",0.31f);'
              'p.SetFloat("Attack Damage",1.2f);p.SetFloat("Damage Resistance",1.3f);'
              'p.SetFloat("Throw Counter Probability",0.17f);p.SetFloat("Weapon Catch Skill",0.27f);'
              f'ReadCharacterID({common}).Execute("SetParameters();");'
              f'ReadCharacterID({common}).ReceiveScriptMessage("set_combat_allowed false");')
         regulars.append(common)
-        if len(regulars) >= 4 and any(ai_trait(n) for n in regulars):
-            break
-    assert any(ai_trait(n) for n in regulars), ("fixture needs a sparse shared-ID AI candidate", regulars)
     regular = regulars[0]
     baseline_regular = stats(host, regular).copy()
     assert factors(host, regular) == (1.0, 1.0, 1.0, 0.0), factors(host, regular)
@@ -140,23 +140,44 @@ def campaign_scaling(ctx):
     def checkpoint_sample():
         code(host, 'Online_CaptureEnemyDifficulty();')
 
-    # Equal headcounts must not imply equal difficulty: AI allies provide only
-    # a quarter of an additional human's scaling contribution.
+    def prices(**rates):
+        for key, value in rates.items():
+            assert probe(host, f'LobbySetModeSetting("challenge_{key}",{value})') == "true"
+        checkpoint_sample()
+
+    def purchases():
+        live = {actor["common_id"]: actor for actor in world(host)}
+        result = []
+        for actor_id in [boss, *regulars]:
+            combat = live[actor_id]["combat_stats"]
+            health = (combat[FACTORS[0]] - 1) / .22
+            damage = (combat[FACTORS[1]] - 1) / .025
+            assert abs(round(health) - health) < 1e-4 and abs(round(damage) - damage) < 1e-4
+            result.append((round(health), round(damage)))
+        return result
+
+    def recruits():
+        return {c["common_id"] for c in world(host) if c.get("campaign_scaling_source", -1) in regulars}
+
+    # Three bots earn two credits per original. A second human earns
+    # three. The remaining purchases depend on both hiring and gear.
+    first = [(0, 0), (1, 0), (0, 1), (0, 0), (0, 0), (0, 0), (0, 0)]
+    third = [(0, 0), (1, 1), (0, 2), (0, 1), (1, 1), (1, 1), (0, 2)]
+    fourth = [(1, 0), *third[1:]]
     code(host, "for(int i=0;i<3;++i)LobbyAddBot();")
     wait(lambda: len(rows(host)) == 4 and len([p for p in rows(host) if p.get("bot")]) == 3,
          "one human with three friendly bots")
     time.sleep(.8)
     assert factors(host, regular)[0] == 1, "joining allies buffed a living enemy mid-fight"
     checkpoint_sample()
-    wait(lambda: math.isclose(factors(host, regular)[0], 1.1918875, abs_tol=1e-5) and
-         math.isclose(factors(host, boss)[0], 1.865725, abs_tol=1e-5), "bot-heavy party uses lighter stat growth")
+    wait(lambda: purchases() == first, "seeded companion-heavy purchases")
     bot_heavy_boss, bot_heavy_regular = factors(host, boss), factors(host, regular)
     for player in rows(host):
         if player.get("bot"):
             bot_actor = next(c for c in world(host) if c["id"] == player["avatar_id"])
             assert factors(host, bot_actor["common_id"]) == (1.0, 1.0, 1.0, 0.0), bot_actor
     wait(lambda: len([c for c in world(host) if c.get("campaign_scaling_source", -1) in regulars]) == 2,
-         "three friendly bots receive two early logarithmic reinforcements")
+         "three friendly bots fund two reinforcements")
     early_additions = {c["common_id"] for c in world(host) if c.get("campaign_scaling_source", -1) in regulars}
     metrics["one_human_three_bots"] = {"boss": bot_heavy_boss, "regular": bot_heavy_regular,
                                        "reinforcements": sorted(early_additions)}
@@ -189,16 +210,12 @@ def campaign_scaling(ctx):
 
     code(host, "LobbyAddLocalPlayer();")
     checkpoint_sample()
-    wait(lambda: len(rows(host)) == 2 and all(factors(host, n)[0] > 1 for n in (boss, regular)), "two-local-human scaling")
+    wait(lambda: len(rows(host)) == 2 and len(recruits()) == 3, "two locals fund a third guard")
+    assert purchases() == first, purchases()
     two_boss, two_regular = factors(host, boss), factors(host, regular)
-    assert math.isclose(two_regular[0], 1.25585, abs_tol=1e-5), two_regular
-    assert math.isclose(two_boss[0], 2.1543, abs_tol=1e-5), two_boss
-    assert two_boss[0] > two_regular[0] and two_boss[1] > 1 and two_boss[2] == 1, (two_boss, two_regular)
     no_ai_change(boss, baseline_boss)
     no_ai_change(regular, baseline_regular)
-    time.sleep(0.8)  # allow multiple normal difficulty update intervals
-    assert {c["common_id"] for c in world(host) if c.get("campaign_scaling_source", -1) in regulars} == early_additions, \
-        "a smaller party should retain the existing encounter enemies without spawning more"
+    assert early_additions.issubset(recruits()), "purchases replaced existing guards"
     freeze_humans(host)
     metrics["two_humans"] = {"boss": two_boss, "regular": two_regular}
 
@@ -212,23 +229,15 @@ def campaign_scaling(ctx):
     wait(lambda: len(rows(host)) == len(rows(guest)) == 3, "late guest campaign roster")
     wait(lambda: settings(guest) == settings(host), "authoritative host difficulty reaches the late guest")
     checkpoint_sample()
-    wait(lambda: math.isclose(factors(host, regular)[0], 1.5117, abs_tol=1e-5) and
-         math.isclose(factors(host, boss)[0], 3.3086, abs_tol=1e-5), "three-human difficulty reacts")
-    assert {c["common_id"] for c in world(host) if c.get("campaign_scaling_source", -1) in regulars} == early_additions, \
-        "two additional humans retain the encounter's two existing reinforcements"
+    wait(lambda: purchases() == third and len(recruits()) == 3, "three-human purchases")
+    assert early_additions.issubset(recruits())
     code(guest, "LobbyAddLocalPlayer();")
-    wait(lambda: len(rows(host)) == len(rows(guest)) == 4, "guest's second local human")
+    wait(lambda: len(rows(host)) == len(rows(guest)) == 4, "two humans on each machine")
     checkpoint_sample()
-    wait(lambda: math.isclose(factors(host, boss)[0], 4.3766945, abs_tol=1e-5) and
-         math.isclose(factors(host, regular)[0], 1.7484426, abs_tol=1e-5), "four-human difficulty reacts")
+    wait(lambda: purchases() == fourth and len(recruits()) == 4, "four-human purchases")
     wait(lambda: all(factors(host, n) == factors(guest, n) for n in (boss, regular)), "late guest receives current actor scaling")
     four_boss, four_regular = factors(host, boss), factors(host, regular)
-    assert math.isclose(four_regular[0], 1.7484426, abs_tol=1e-5), ("four-human rabbit durability", four_regular)
-    assert math.isclose(four_boss[0], 4.3766945, abs_tol=1e-5), ("four-human boss durability", four_boss)
-    assert four_regular[0] > bot_heavy_regular[0] and four_boss[0] > bot_heavy_boss[0], \
-        "four humans must scale more strongly than one human with three bots"
-    wait(lambda: len([c for c in world(host) if c.get("campaign_scaling_source", -1) in regulars]) == 3,
-         "three additional humans receive three safely placed same-race reinforcements")
+    assert four_boss[0] > bot_heavy_boss[0], "four humans should fund more than one human and three bots"
     no_ai_change(boss, baseline_boss)
     no_ai_change(regular, baseline_regular)
     freeze_humans(host)
@@ -245,21 +254,23 @@ def campaign_scaling(ctx):
     # refill its spent knockout protection.
     code(host, 'ReadCharacterID(67).Execute("permanent_health=0.4f;temp_health=0.4f;blood_health=0.4f;ko_shield=1;");')
     code(host, 'SetConfigValueBool("campaign_mp_scaling",false);Online_CaptureEnemyDifficulty();')
-    wait(lambda: all(factors(host, n) == (1.0, 1.0, 1.0, 0.0) for n in (boss, regular)), "stat scaling checkbox disables both encounters")
+    wait(lambda: all(factors(host, n) == (1.0, 1.0, 1.0, 0.0) for n in (boss, regular)), "disabling party income leaves no credits")
     wait(lambda: settings(guest)[:3] == ["Expert", "false", "false"], "checkbox is shared with the guest")
     no_ai_change(boss, baseline_boss)
     no_ai_change(regular, baseline_regular)
     assert actor(host, boss)["permanent_health"] <= 0.4001 and stats(host, boss)["ko_shield"] == 1
 
     ai_baselines = {n: stats(host, n).copy() for n in [boss] + regulars}
-    code(host, 'SetConfigValueBool("campaign_ai_scaling",true);Online_CaptureEnemyDifficulty();')
-    wait(lambda: all(math.isclose(factors(host, n)[3], 0.01 if ai_trait(n) else 0.0, abs_tol=1e-5)
-                     for n in [boss] + regulars), "AI scaling applies sparse one-percent offensive variation")
-    assert factors(host, boss)[:3] == (1.0, 1.0, 1.0), factors(host, boss)
+    # Direct the same budget exclusively into training. Once recruitment
+    # stops, existing guards remain but no new guards can be hired.
+    previous = recruits()
+    prices(party=4, stats=0, count=0, ai=4)
+    wait(lambda: any(factors(host, n)[3] > 0 for n in regulars), "training paid from party income")
+    assert purchases() == [(0, 0)] * 7 and recruits() == previous
     tweaked = []
     for common, baseline in ai_baselines.items():
         current = stats(host, common)
-        trait = ai_trait(common)
+        trait = ai_trait(334 + ([boss] + regulars).index(common)) if current["campaign_ai_bonus"] else 0
         field = AI_TRAITS.get(trait)
         # Explicit authored zero/one stays exact, including training actors.
         expected_trait = trait if field and 0 < baseline[field] < 1 else 0
@@ -267,25 +278,21 @@ def campaign_scaling(ctx):
         changed = [key for key in AI_FIELDS if not math.isclose(current[key], baseline[key], abs_tol=1e-5)]
         assert changed == ([field] if expected_trait else []), ("AI scaling changed unrelated AI", common, changed)
         if expected_trait:
-            expected = baseline[field] + (1.0 - baseline[field]) * 0.01
+            expected = baseline[field] + (1.0 - baseline[field]) * current["campaign_ai_bonus"]
             assert math.isclose(current[field], expected, abs_tol=1e-5), (common, field, current[field], expected)
             tweaked.append(common)
     assert tweaked, "selected ordinary AI fixture should have one small offensive change"
-    wait(lambda: settings(guest)[:3] == ["Expert", "false", "true"], "AI scaling preference is shared independently of base difficulty")
+    wait(lambda: probe(guest, 'LobbyGetModeSetting("challenge_ai")') == "4", "guest reads training prices")
     metrics["ai_scaling"] = {"boss": stats(host, boss), "regular": stats(host, regular), "tweaked_ids": tweaked}
-    code(host, 'SetConfigValueString("difficulty_preset","Expert");SetConfigValueBool("campaign_ai_scaling",false);SetConfigValueBool("campaign_mp_scaling",true);Online_CaptureEnemyDifficulty();')
-    wait(lambda: factors(host, boss) == four_boss and factors(host, regular) == four_regular, "restoring Expert does not compound stat multipliers")
-    no_ai_change(boss, baseline_boss)
+    prices(party=2, stats=2, count=2, ai=0)
+    wait(lambda: purchases() == fourth and factors(host, regular)[3] == 0, "restore the previous purchase policy")
     no_ai_change(regular, baseline_regular)
-
     code(host, "LobbyAddBot();")
-    wait(lambda: any(p.get("bot") for p in rows(host)), "friendly lobby bot")
+    wait(lambda: any(p.get("bot") and p["avatar_id"] >= 0 for p in rows(host)), "friendly lobby bot")
     checkpoint_sample()
-    wait(lambda: factors(host, boss)[0] > four_boss[0] and factors(host, regular)[0] > four_regular[0],
-         "friendly bot contributes one party member to encounter difficulty")
+    wait(lambda: host.bridge.status()["difficulty_hud"]["party"]["bots"] == 1, "one companion contributes")
+    time.sleep(.8)
     party_boss, party_regular = factors(host, boss), factors(host, regular)
-    assert math.isclose(party_boss[0], 4.4999942, abs_tol=1e-5), ("one friendly bot adds only modest boss difficulty", party_boss)
-    assert math.isclose(party_regular[0], 1.7757719, abs_tol=1e-5), party_regular
     friendly_bot = next(p for p in rows(host) if p.get("bot"))
     friendly_bot_actor = next(c for c in world(host) if c["id"] == friendly_bot["avatar_id"])
     assert factors(host, friendly_bot_actor["common_id"]) == (1.0, 1.0, 1.0, 0.0), friendly_bot_actor
@@ -332,8 +339,9 @@ def campaign_scaling(ctx):
     checkpoint_sample()
     wait(lambda: len([p for p in rows(host) if p.get("bot")]) == 3, "weighted party for boss bodyguard coverage")
     temporary_bots = [p["id"] for p in rows(host) if p.get("bot") and p["id"] not in original_bot_ids]
-    wait(lambda: math.isclose(factors(host, boss)[0], 4.71025, abs_tol=1e-5),
-         "temporary friendly bots contribute their lighter party weights")
+    wait(lambda: host.bridge.status()["difficulty_hud"]["party"]["bots"] == 3, "all three companions contribute")
+    prices(stats=0, count=4)
+    wait(lambda: purchases() == [(0, 0)] * 7, "the director spends only on recruiting")
     boss_dog = host.bridge.call("spawn", path="Data/Objects/characters/dogs/dog_soldier_actor.xml",
                                pos=[base[0] + 5, base[1] + 0.2, base[2] + 1], teams="scaling_enemy")["object_id"]
     code(host, f'ReadObjectFromID({boss_dog}).GetScriptParams().SetInt("Campaign Boss",1);'
@@ -343,8 +351,8 @@ def campaign_scaling(ctx):
     guards = [c for c in world(host) if c.get("campaign_scaling_source", -1) == boss_dog]
     assert len(guards) == 1, ("weighted party receives exactly one ordinary boss guard", guards)
     assert guards[0]["char_path"] == actor(host, boss_dog)["char_path"]
-    assert factors(host, boss_dog)[0] > party_regular[0]
-    assert factors(host, guards[0]["common_id"])[0] < factors(host, boss_dog)[0], "bodyguard inherited boss durability"
+    for fighter in [boss_dog, guards[0]["common_id"]]:
+        assert factors(host, fighter) == (1, 1, 1, 0), "no stat purchases during a recruitment-only fight"
     code(host, "SetKnockedOut(_dead);Ragdoll(_RGDL_LIMP);", boss_dog)
     time.sleep(0.8)
     gate = f'""+Online_CampaignEncounterDefeated({boss_encounter[0]},{boss_encounter[1]})'
@@ -354,10 +362,8 @@ def campaign_scaling(ctx):
     wait(lambda: probe(host, gate) == "true", "boss encounter finishes after its bodyguard")
     metrics["boss_bodyguard"] = {"encounter": boss_encounter, "boss": boss_dog, "guard": guards[0]["common_id"]}
     code(host, "".join(f"LobbyRemovePlayer({ident});" for ident in temporary_bots))
-    checkpoint_sample()
-    wait(lambda: len([p for p in rows(host) if p.get("bot")]) == 1 and
-         factors(host, boss) == party_boss and factors(host, regular) == party_regular,
-         "temporary bot removal restores the original four-human one-bot party")
+    wait(lambda: len([p for p in rows(host) if p.get("bot")]) == 1, "remove temporary bots")
+    prices(party=4)
 
     # The allowance is concurrent, so completed encounters must not consume a
     # chapter's entire budget. Keep a history after clearing fixture bodies
@@ -375,43 +381,49 @@ def campaign_scaling(ctx):
                                     pos=[base[0] + 5, base[1] + 0.2, base[2] + 1], teams="scaling_enemy")["object_id"]
         code(host, f'ReadObjectFromID({original}).GetScriptParams().SetInt("Campaign Boss",0);'
              f'ReadCharacterID({original}).ReceiveScriptMessage("set_combat_allowed false");')
+        host.bridge.call("level_messages", prefix="scaling_queued_gate")
         encounter = set_encounter([original], advance=True)
 
         def wave_extras():
             return [c for c in world(host) if c.get("campaign_scaling_source", -1) == original]
 
-        if wave in (0, 1):
-            # One frame creates at most two. Kill them and their template in
-            # one script call before the reserved third can be allocated.
-            host.bridge.wait(lambda: len(wave_extras()) >= 2, 25, step=0.02, what="first batch of a reserved wave")
-            host.bridge.call("level_messages", prefix="scaling_queued_gate")
-            code(host, 'int count=0;for(int i=0;i<GetNumCharacters();++i){MovementObject@ c=ReadCharacter(i);'
+        # Reserve three. Check the size, defeat the first batch, query the
+        # gate and optionally cancel the last hire in the same engine tick.
+        # Round-tripping the full world between those actions races the
+        # 350 ms deployment interval, especially on lower-end machines.
+        def defeat_batch():
+            cancel = ""
+            if wave == 1:
+                cancel = (f'ReadObjectFromID({encounter[0]}).GetScriptParams().SetString("goal_{encounter[1] + 1}","reach 999999");'
+                          'LobbySetModeSetting("challenge_count",0);Online_CaptureEnemyDifficulty();')
+            code(host, 'array<int> extras;for(int i=0;i<GetNumCharacters();++i){MovementObject@ c=ReadCharacter(i);'
                  'ScriptParams@ p=ReadObjectFromID(c.GetID()).GetScriptParams();'
-                 f'bool extra=p.HasParam("Campaign Scaling Source")&&p.GetInt("Campaign Scaling Source")=={original};'
-                 f'if(c.GetID()=={original}||extra){{if(extra)++count;'
-                 'c.Execute("SetKnockedOut(_dead);Ragdoll(_RGDL_LIMP);");}}'
-                 f'level.SendMessage("scaling_queued_gate "+count+"|"+Online_CampaignEncounterDefeated({encounter[0]},{encounter[1]}));')
-            queued = host.bridge.call("level_messages", prefix="scaling_queued_gate")["messages"]
-            assert queued and queued[-1].split(" ", 1)[1] == "2|false", ("reserved third actor must gate victory", queued)
-            if wave == 0:
-                wait(lambda: len(wave_extras()) == 3, "reserved final reinforcement still spawns after its template is defeated")
-                assert probe(host, f'Online_CampaignEncounterDefeated({encounter[0]},{encounter[1]})') == "false"
-            else:
-                # No new KO event occurs after this change. Cancelling the
-                # reserved third must recheck the already-defeated real goal.
-                code(host, f'ReadObjectFromID({encounter[0]}).GetScriptParams().SetString("goal_{encounter[1] + 1}","reach 999999");'
-                     'SetConfigValueBool("campaign_mp_scaling",false);Online_CaptureEnemyDifficulty();')
+                 f'if(p.HasParam("Campaign Scaling Source")&&p.GetInt("Campaign Scaling Source")=={original})extras.insertLast(c.GetID());}}'
+                 'if(extras.length()>=2){uint count=extras.length();'
+                 f'extras.insertLast({original});'
+                 'for(uint i=0;i<extras.length();++i)ReadCharacterID(extras[i]).Execute("SetKnockedOut(_dead);Ragdoll(_RGDL_LIMP);");'
+                 f'level.SendMessage("scaling_queued_gate "+count+"|"+Online_CampaignEncounterDefeated({encounter[0]},{encounter[1]}));'
+                 + cancel + '}')
+            return host.bridge.call("level_messages", prefix="scaling_queued_gate")["messages"]
 
-                def wave_progress():
-                    host.bridge.call("level_messages", prefix="scaling_recheck_progress")
-                    code(host, 'for(int i=0;i<GetNumHotspots();++i){Hotspot@ h=ReadHotspot(i);'
-                         f'if(h.GetID()=={encounter[0]})level.SendMessage("scaling_recheck_progress "+h.GetIntVar("progress"));}}')
-                    messages = host.bridge.call("level_messages", prefix="scaling_recheck_progress")["messages"]
-                    return int(messages[-1].split(" ", 1)[1])
+        queued = host.bridge.wait(defeat_batch, 25, step=0.02, what="first batch of a reserved wave")
+        assert queued[-1].split(" ", 1)[1] == "2|false", ("reserved third actor must gate victory", queued)
+        if wave == 0:
+            wait(lambda: len(wave_extras()) == 3, "reserved final reinforcement still spawns after its template is defeated")
+            assert probe(host, f'Online_CampaignEncounterDefeated({encounter[0]},{encounter[1]})') == "false"
+        else:
+            # No new KO event occurs after this change. Cancelling the
+            # reserved third must recheck the already-defeated real goal.
+            def wave_progress():
+                host.bridge.call("level_messages", prefix="scaling_recheck_progress")
+                code(host, 'for(int i=0;i<GetNumHotspots();++i){Hotspot@ h=ReadHotspot(i);'
+                     f'if(h.GetID()=={encounter[0]})level.SendMessage("scaling_recheck_progress "+h.GetIntVar("progress"));}}')
+                messages = host.bridge.call("level_messages", prefix="scaling_recheck_progress")["messages"]
+                return int(messages[-1].split(" ", 1)[1])
 
-                wait(lambda: wave_progress() == encounter[1] + 1,
-                     "cancelling the pending guard automatically rechecks the completed story goal")
-                assert len(wave_extras()) == 2, "disabled scaling still produced the cancelled third guard"
+            wait(lambda: wave_progress() == encounter[1] + 1,
+                 "cancelling the pending guard automatically rechecks the completed story goal")
+            assert len(wave_extras()) == 2, "disabled scaling still produced the cancelled third guard"
         additions = wave_extras()
         chapter_additions.extend(c["common_id"] for c in additions)
         awake_additions = [c for c in world(host) if c.get("campaign_scaling_source", -1) >= 0 and
@@ -431,9 +443,8 @@ def campaign_scaling(ctx):
     assert len(chapter_additions) >= 9, ("encounters still share the old lifetime budget", chapter_additions)
     metrics["later_waves"] = later_waves
     metrics["chapter_reinforcement_births"] = len(chapter_additions)
-    code(host, 'SetConfigValueBool("campaign_mp_scaling",true);Online_CaptureEnemyDifficulty();')
-    wait(lambda: factors(host, boss) == party_boss and factors(host, regular) == party_regular,
-         "reenabling difficulty after pending-wave cancellation restores party factors")
+    prices(party=2, stats=2, count=2)
+    wait(lambda: factors(host, boss) == party_boss, "restored party policy on an active boss")
 
     old_additions = {c["common_id"] for c in world(host) if c.get("campaign_scaling_source", -1) >= 0}
     before_retry = len(old_additions)
@@ -441,7 +452,7 @@ def campaign_scaling(ctx):
     _skip(host)
     wait(lambda: not old_additions.intersection(c["common_id"] for c in world(host)),
          "retry removes the previous attempt's reinforcements and corpses")
-    wait(lambda: factors(host, boss) == party_boss and factors(host, regular) == party_regular, "retry preserves party scaling without compounding")
+    wait(lambda: factors(host, boss) == party_boss, "retry preserves boss purchases without compounding")
     after_retry = [c for c in world(host) if c.get("campaign_scaling_source", -1) >= 0]
     assert len(after_retry) <= 4, ("retry accumulated reinforcements", len(after_retry))
     assert len([p for p in rows(host) if not p.get("bot")]) == 4
@@ -459,7 +470,7 @@ def campaign_first_level_reinforcements(ctx):
     Checkpoint messages skip the platforming route, while combat is held so
     automated observations cannot race the party defeating an encounter.
     """
-    from .newcampaign_local_suite import FIRST
+    from ogmp.newcampaign_local_suite import FIRST
 
     host = ctx.instance("first_level_reinforcements", width=640, height=360,
                         keys={**RENDER_KEYS, "mp_port": "28064", "difficulty_preset": "Expert",
@@ -528,24 +539,35 @@ def campaign_first_level_reinforcements(ctx):
             original = current[actor["campaign_scaling_source"]]
             assert actor["char_path"] == original["char_path"], (phase, actor, original)
             assert actor["combat_stats"]["species"] == original["combat_stats"]["species"], (phase, actor)
-        # Seven allied bots earn five points per authored rabbit. Each extra
-        # costs four, leaving only single-point endurance or power purchases.
+        # Seven companions fund five credits per original. A rabbit costs
+        # four and the second recruit adds one credit of crowding. Spend
+        # the remainder on a stat, including either throwing rank.
         fighters = [current[source] for source in sources] + added
+
         def spent(actor):
             stats = actor["combat_stats"]
             assert stats["campaign_ai_bonus"] == 0
-            endurance = (stats["campaign_vitality_mult"] - 1) / .22
-            power = (stats["campaign_damage_mult"] - 1) / .025
-            assert abs(endurance - round(endurance)) < 1e-4 and abs(power-round(power)) < 1e-4
-            return round(endurance) + round(power)
-        assert sum(spent(actor) for actor in fighters) + len(added) * 4 == len(sources) * 5, phase
+            mo = f'ReadCharacterID({actor["id"]})'
+            distance, speed = map(float, probe(f'{mo}.GetFloatVar("scaling_throw_distance")+"|"+'
+                                               f'{mo}.GetFloatVar("scaling_throw_speed")').split("|"))
+            ranks = [(stats["campaign_vitality_mult"] - 1) / .22,
+                     (stats["campaign_damage_mult"] - 1) / .025, (distance - 1) / .03, (speed - 1) / .02]
+            assert all(abs(x - round(x)) < 1e-4 for x in ranks), ranks
+            return sum(map(round, ranks))
+
+        purchases = [spent(c) for c in fighters]
+        recruiting = sum(4 + (1 << i) - 1 for i in range(len(added)))
+        assert sum(purchases) + recruiting == len(sources) * 5, (phase, purchases, recruiting)
         metrics[phase] = [{k: c[k] for k in ("common_id", "campaign_scaling_source", "char_path", "pos")}
                           for c in added]
         return added
 
     try:
         code('LobbyBeginHost();for(int i=0;i<7;++i)LobbyAddBot();'
-             f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);LobbyStart();', "menu")
+             f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
+             'LobbySetModeSetting("challenge_ai",0);LobbySetModeSetting("challenge_armor",0);'
+             'LobbySetModeSetting("challenge_weapons",0);LobbySetModeSetting("challenge_time",0);'
+             'LobbyStart();', "menu")
         _ready(host, FIRST)
         _skip(host)
         wait(lambda: len(host.bridge.status()["online"]["players"]) == 8, "one human with seven friendly bots")

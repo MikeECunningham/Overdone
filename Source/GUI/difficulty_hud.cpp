@@ -126,14 +126,14 @@ void Draw(Engine& engine) {
     const bool compact = survival_shop && (view_width < 1180.0f || view_height < 320.0f);
     const float scale = std::max(0.9f, std::min(1.25f, view_height / 720.0f));
     const float margin = (compact ? 4.0f : 16.0f) * scale;
-    const float padding = (compact ? 5.0f : 14.0f) * scale, gap = (compact ? 2.0f : 6.0f) * scale;
-    const float font_size = (compact ? 17.0f : 22.0f) * scale, title_size = (compact ? 19.0f : 30.0f) * scale;
+    float padding = (compact ? 5.0f : 14.0f) * scale, gap = (compact ? 2.0f : 6.0f) * scale;
+    float font_size = (compact ? 17.0f : 22.0f) * scale, title_size = (compact ? 19.0f : 30.0f) * scale;
     float panel_width = std::min(540.0f * scale, view_width - 2.0f * margin);
     if (compact) {
         // Leave the equipment lists and controller actions room in small or split viewports.
         char next[96];
-        std::snprintf(next, sizeof(next), "Next wave ~%.1fx  |  Pressure %+.1f%%",
-                      cached_snapshot["rating"]["next"].asDouble(), 100.0 * cached_snapshot["progression"]["pressure"].asDouble());
+        std::snprintf(next, sizeof(next), "Next wave ~%.1fx  |  Growth %+.2f credits",
+                      cached_snapshot["rating"]["next"].asDouble(), 10.0 * cached_snapshot["progression"]["pressure"].asDouble());
         const auto title = rows.front();
         panel_width = view_width - 2 * margin;
         const auto summary = title + "  |  " + next;
@@ -144,17 +144,28 @@ void Draw(Engine& engine) {
     } else if (survival_shop) {
         panel_width = std::min(panel_width, view_width * 0.32f);
     }
-    const float text_width = panel_width - 2.0f * padding;
-    std::vector<float> row_heights;
-    float panel_height = 2.0f * padding;
-    for (size_t i = 0; i < rows.size(); ++i) {
-        ImFont* font = i == 0 ? heading : body;
-        const float size = i == 0 ? title_size : font_size;
-        const float row_height = font->CalcTextSizeA(size, FLT_MAX, text_width, rows[i].c_str()).y;
-        row_heights.push_back(row_height);
-        panel_height += row_height + (i + 1 < rows.size() ? gap : 0.0f);
+    // Measure actual wrapped text. A fixed window height used to cut off
+    // the budget rows in short split-screen views and with wider fonts.
+    const float room = view_height - 2.0f * margin;
+    const float target = survival_shop ? room : std::min(room, std::max(240.0f, view_height * 0.72f));
+    float text_width, panel_height;
+    std::vector<float> row_heights(rows.size());
+    for (;;) {
+        text_width = panel_width - 2.0f * padding;
+        panel_height = 2.0f * padding + gap * (rows.size() - 1);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            ImFont* font = i == 0 ? heading : body;
+            const float size = i == 0 ? title_size : font_size;
+            row_heights[i] = font->CalcTextSizeA(size, FLT_MAX, text_width, rows[i].c_str()).y;
+            panel_height += row_heights[i];
+        }
+        if (panel_height <= target || font_size <= 11.0f) break;
+        font_size *= 0.9f;
+        title_size *= 0.9f;
+        padding *= 0.9f;
+        gap *= 0.9f;
     }
-    panel_height = std::min(panel_height, view_height - 2.0f * margin);
+    panel_height = std::min(panel_height, room);
     const ImVec2 at(bottom_right.x - margin - panel_width,
                     compact ? bottom_right.y - margin - panel_height : top_left.y + margin);
     const ImVec2 end(at.x + panel_width, at.y + panel_height);

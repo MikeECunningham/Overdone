@@ -1,6 +1,6 @@
 #include <Online/campaign_equipment.h>
 #include <Online/armor_protection.h>
-#include <Online/campaign_difficulty.h>
+#include <Online/director_shop.h>
 #include <tut/tut.hpp>
 
 namespace tut {
@@ -17,51 +17,67 @@ template<> template<> void equipment_test::test<1>() {
     ensure("late marginal growth falls away", ArmoredFraction(10) - ArmoredFraction(9) < ArmoredFraction(3) - ArmoredFraction(2));
     for (uint32_t seed = 0; seed < 5000; ++seed) {
         int previous = 0;
-        for (double intensity : {0.0, 0.3, 0.5, 1.0, 1.5, 3.0, 1000.0}) {
-            const auto plan = ForUnit(seed, intensity, true, true, false);
-            ensure("fixed percentiles never reroll/remove pieces as difficulty grows", (plan.armor_regions & previous) == previous);
-            ensure("only valid body regions", (plan.armor_regions & ~kAllRegions) == 0);
-            previous = plan.armor_regions;
+        for (int rank = 0; rank <= DifficultyDirector::limits[DifficultyDirector::Protection]; ++rank) {
+            auto plan = DifficultyDirector::Plan(rank) << DifficultyDirector::Shift(DifficultyDirector::Protection);
+            int mask = DifficultyDirector::Equipment(plan, seed, 0).armor_regions;
+            ensure("buying a piece never removes an earlier piece", (mask & previous) == previous);
+            ensure_equals("one physical region per purchased rank", Pieces(mask), rank);
+            ensure_equals(mask & ~kAllRegions, 0);
+            previous = mask;
         }
     }
 }
 
 template<> template<> void equipment_test::test<2>() {
-    using namespace CampaignEquipment;
-    constexpr int count = 50000;
-    int armored = 0, full = 0, pieces = 0;
-    for (uint32_t seed = 0; seed < count; ++seed) {
-        const auto plan = ForUnit(seed, 1.5, true, false, false);
-        armored += plan.armor_regions != 0; full += plan.armor_regions == kAllRegions; pieces += Pieces(plan.armor_regions);
+    using namespace DifficultyDirector;
+    const int budget = 9;
+    for (int rate = 0; rate <= 4; ++rate) {
+        int prices = DirectorRates::Pack(0, 0, rate, 0, 0, 0);
+        for (uint32_t seed = 0; seed < 512; ++seed) {
+            const auto plan = Buy(budget, 1 << Protection, seed, prices);
+            const int reserved = int(seed);
+            const int mask = Equipment(plan, seed, reserved).armor_regions;
+            ensure_equals("authored slots cannot be double booked", mask & reserved, 0);
+            ensure_equals(CampaignEquipment::Pieces(mask),
+                          std::min(Rank(plan, Protection), 9 - CampaignEquipment::Pieces(reserved)));
+            ensure(Cost(plan, prices) <= budget);
+            if (!rate) ensure_equals(mask, 0);
+        }
     }
-    const double maturity = ArmoredFraction(1.5);
-    ensure("many late enemies have armor", std::fabs(double(armored) / count - maturity) < 0.012);
-    ensure("full suits remain rare at ordinary late-game intensity", double(full) / count > 0.003 && double(full) / count < 0.025);
-    ensure("coverage follows the planned curve", std::fabs(double(pieces) / count - maturity * (1 + 8 * maturity)) < 0.1);
 }
 
 template<> template<> void equipment_test::test<3>() {
-    using namespace CampaignEquipment;
-    for (uint32_t seed = 0; seed < 10000; ++seed) {
-        ensure_equals("wolves never receive weapons", int(ForUnit(seed, 20, true, true, true).weapon), int(Unarmed));
-        ensure_equals("weapon checkbox off means unarmed", int(ForUnit(seed, 20, true, false, false).weapon), int(Unarmed));
-        for (int slot = 0; slot < 6; ++slot) ensure_equals(int(WaveWeapon(seed, slot, 6, 20, true)), int(Unarmed));
+    using namespace DifficultyDirector;
+    for (int rate = 0; rate <= 4; ++rate) {
+        int prices = DirectorRates::Pack(0, 0, 0, rate, 2, 2);
+        bool saw_wolf = false, saw_weapon = false;
+        for (const auto& offer : Stock(20, 100, 1 << Armament, 423, prices)) {
+            const auto& unit = offer.unit;
+            bool armed = unit.weapon >= 0 || Rank(unit.upgrades, Armament) != 0;
+            saw_weapon |= armed;
+            saw_wolf |= unit.kind == 5;
+            ensure("wolves never receive weapons", !armed || unit.kind != 5);
+            ensure("one weapon per offer", unit.weapon < 0 || Rank(unit.upgrades, Armament) == 0);
+        }
+        ensure(saw_wolf);
+        ensure_equals("weapon purchases follow the weapon rate alone", saw_weapon, rate != 0);
     }
 }
 
 template<> template<> void equipment_test::test<4>() {
-    using namespace CampaignEquipment;
-    for (uint32_t seed = 0; seed < 1000; ++seed) for (int count = 1; count <= 6; ++count) {
-        for (double intensity : {0.0, 0.4, 0.8, 1.5, 3.0}) {
-            int armed = 0;
-            for (int slot = 0; slot < count; ++slot) {
-                const auto weapon = WaveWeapon(seed, slot, count, intensity, false);
-                armed += weapon != Unarmed;
-                if (intensity < 1.15) ensure("early/mid equipment consists of single daggers", weapon == Unarmed || weapon == Dagger);
-            }
-            ensure_equals("wave allocation obeys its bounded armed-enemy budget", armed, ArmedCount(count, intensity));
-            if (intensity == 0.4) ensure_equals("one early-mid extra has a dagger", armed, 1);
-            if (intensity == 0.8) ensure("two mid extras can have one dagger each", armed >= std::min(2, count));
+    using namespace DifficultyDirector;
+    for (int tier = 1; tier <= limits[Armament]; ++tier) {
+        int previous = 100;
+        for (int rate = 1; rate <= 4; ++rate) {
+            const int prices = DirectorRates::Pack(0, 0, 0, rate, 0, 0);
+            const int cost = Cost(Plan(tier) << Shift(Armament), prices);
+            const int item = tier == 1 ? 0 : tier;
+            ensure_equals("same price in a wave and a campaign", UnitPrice(1, item, prices) - 1, cost);
+            ensure(cost > 0 && cost <= previous);
+            const auto affordable = Buy(cost, 1 << Armament, 31, prices);
+            ensure_equals(Rank(affordable, Armament), tier);
+            ensure_equals(Rank(Buy(cost - 1, 1 << Armament, 31, prices), Armament), tier - 1);
+            previous = cost;
         }
     }
 }
@@ -72,18 +88,12 @@ template<> template<> void equipment_test::test<5>() {
     ensure_equals("retry identities do not depend on newly allocated clone object IDs", ExtraSeed(363, 14, 2, 1), original);
     ensure("distinct wave slots receive distinct identities", ExtraSeed(363, 14, 2, 2) != original);
     ensure("different encounters don't repeat a wave plan", ExtraSeed(363, 14, 4, 1) != original);
-    for (int humans = 1; humans <= 64; ++humans) {
-        ensure_equals("armor never becomes a passive-block multiplier", CampaignDifficulty::ForParty(humans, 7, true, CampaignDifficulty::Wolf, true, false).armor, 1.0f);
+    using namespace DifficultyDirector;
+    for (int rank = 0; rank <= limits[Protection]; ++rank) {
+        const auto plan = DifficultyDirector::Plan(rank) << Shift(Protection);
+        ensure_equals("armor stays physical", Factors(plan).armor, 1.0f);
+        ensure_equals(Pieces(Equipment(plan, original, 0).armor_regions), rank);
     }
-    ensure_equals(CampaignDifficulty::AIAmount(1, 0.59), 0.0f);
-    ensure_equals(CampaignDifficulty::AIAmount(1, 0.6), 0.01f);
-    ensure_equals(CampaignDifficulty::AIAmount(1, 1.1), 0.02f);
-    ensure_equals(CampaignDifficulty::AIAmount(1, 1.5), 0.03f);
-    ensure_equals(CampaignDifficulty::AIAmount(1,1.5,0),0.f);
-    ensure_equals(CampaignDifficulty::AIAmount(1,1.5,1),0.015f);
-    ensure_equals(CampaignDifficulty::AIAmount(1,1.5,4),0.06f);
-    ensure("AI strength rises between Standard and Nightmare",CampaignDifficulty::AIAmount(1,1.5,3) > CampaignDifficulty::AIAmount(1,1.5,2));
-    ensure_equals(CampaignDifficulty::AIAmount(4, 0), 0.01f);
 }
 template<> template<> void equipment_test::test<6>() {
     using CampaignEquipment::RetargetAnchor;
@@ -132,7 +142,7 @@ template<> template<> void equipment_test::test<8>() {
             int previous = minimum;
             for (double intensity : {0.0, 0.5, 1.0, 1.5, 2.5, 4.0}) {
                 const int tier = CampaignEquipment::ArmorTier(seed, slot, intensity);
-                ensure("increasing pressure keeps or upgrades the material", previous <= tier && tier <= Grey);
+                ensure("increasing armor ranks keeps or upgrades the material", previous <= tier && tier <= Grey);
                 observed |= 1u << tier;
                 previous = tier;
             }

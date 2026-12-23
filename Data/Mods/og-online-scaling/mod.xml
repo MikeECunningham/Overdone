@@ -3,17 +3,17 @@
     <Id>og-online-scaling</Id>
     <Name>Difficulty Scaling</Name>
     <Author>Overgrowth Online</Author>
-    <Description>Spend a difficulty budget on enemy endurance, damage, throwing range and speed, combat training, armor, weapons and campaign reinforcements. Party size and encounter pressure set the budget. Survival spends it alongside its wave budget. The AI scaling rate also adjusts hostile fighters in compatible versions of Overhaul, Dynamic AI Aggression and Smarter Deaths when installed. The host selects rates in Difficulty. Peers match the active mods and their network schemas. Session saves preserve settings and encounter pressure.</Description>
+    <Description>Give the Director a budget based on party size, active time, milestones and performance. Set independent price curves for AI training, combat stats, armor, weapons, enemy numbers and species. Survival adds those credits to its normal wave budget. Training purchases can also affect compatible AI mods. Hosts set rates under Difficulty. Session saves keep the rules and encounter state.</Description>
     <Category>Gameplay</Category>
     <Thumbnail>Data/Images/og-online-scaling.jpg</Thumbnail>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <SupportedVersion>0.41.36</SupportedVersion>
     <EnabledByDefault>true</EnabledByDefault>
     <SupportsOnline>true</SupportsOnline>
     <NeedsRestart>false</NeedsRestart>
     <LevelHookFile>Data/Scripts/scaling_ai_adapters.as</LevelHookFile>
     <LevelHookFile>Data/Scripts/scaling_overhaul_xp.as</LevelHookFile>
-    <Session feature="scaling" network_version="6" save_version="1">
+    <Session feature="scaling" network_version="8" save_version="1">
         <OnlineAdapter mod="crxhvrd-overhaul" version="0.41.36"/>
         <OnlineAdapter mod="com-dynamicai" version="1.5.1"/>
         <OnlineAdapter mod="seans-smarter-deaths" version="1.2.5" host_level_hooks="true"/>
@@ -23,21 +23,24 @@
         <Rule key="wipe_gain" value="0.05"/>
         <Rule key="forced_win_gain" value="0.08"/>
         <Rule key="retry_relief" value="0.025"/>
-        <LobbySetting key="challenge_time" label="Active time" description="Increase enemy difficulty as active play time passes." default="2" live="true" placement="difficulty">
+        <LobbySetting key="challenge_party" label="Party size" description="More players add credits. Companions contribute less than humans." default="2" live="true" placement="difficulty">
+            <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
+        </LobbySetting>
+        <LobbySetting key="challenge_time" label="Active time" description="Add credits as active play time passes." default="2" live="true" placement="difficulty">
             <Choice>Off</Choice>
             <Choice>Gentle</Choice>
             <Choice>Standard</Choice>
             <Choice>Brisk</Choice>
             <Choice>Nightmare</Choice>
         </LobbySetting>
-        <LobbySetting key="challenge_round" label="Level or match completion" description="Increase difficulty after a campaign level, Arena match or Survival battery." default="2" live="true" placement="difficulty" modes="campaign,arena,survival">
+        <LobbySetting key="challenge_round" label="Level or match completion" description="Add credits for each completed campaign level, Arena match or Survival battery." default="2" live="true" placement="difficulty" modes="campaign,arena,survival">
             <Choice>Off</Choice>
             <Choice>Gentle</Choice>
             <Choice>Standard</Choice>
             <Choice>Brisk</Choice>
             <Choice>Nightmare</Choice>
         </LobbySetting>
-        <LobbySetting key="challenge_performance" label="Performance scaling" description="Adjust difficulty after wins, party wipes or both." default="0" live="true" placement="difficulty">
+        <LobbySetting key="challenge_performance" label="Performance scaling" description="Adjust the budget after wins, party wipes or both." default="0" live="true" placement="difficulty">
             <Choice>Off</Choice>
             <Choice>On win</Choice>
             <Choice>On loss</Choice>
@@ -49,6 +52,24 @@
             <Choice>Standard</Choice>
             <Choice>Brisk</Choice>
             <Choice>Nightmare</Choice>
+        </LobbySetting>
+        <LobbySetting key="challenge_ai" label="AI training" description="Training and combat drills for a fighter share a price curve." default="2" live="true" placement="difficulty">
+            <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
+        </LobbySetting>
+        <LobbySetting key="challenge_stats" label="Combat stats" description="Health, damage and throwing upgrades share a price curve." default="2" live="true" placement="difficulty">
+            <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
+        </LobbySetting>
+        <LobbySetting key="challenge_armor" label="Armor" description="Set how quickly the cost of each extra armor piece rises." default="2" live="true" placement="difficulty">
+            <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
+        </LobbySetting>
+        <LobbySetting key="challenge_weapons" label="Weapons" description="Set the premium for stronger weapons above a dagger." default="2" live="true" placement="difficulty">
+            <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
+        </LobbySetting>
+        <LobbySetting key="challenge_count" label="Extra enemies" description="Set how quickly each extra fighter becomes more expensive." default="2" live="true" placement="difficulty" modes="campaign,survival">
+            <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
+        </LobbySetting>
+        <LobbySetting key="challenge_species" label="Species" description="Set the premium for stronger species above a mouse." default="2" live="true" placement="difficulty" modes="survival">
+            <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
         </LobbySetting>
         <LobbySetting key="og-online-scaling.competitive_death" label="Update scaling on respawn" description="Apply current difficulty pressure to a bot when it respawns." modes="deathmatch,ctf" default="0">
             <Choice>Off</Choice><Choice>On</Choice>

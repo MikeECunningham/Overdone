@@ -1,6 +1,7 @@
 // Data behind the lobby's mode cards and map selector. Picking never starts
 // hosting or loads a world. Start owns that transition.
 // License: Apache-2.0.
+#include "campaign_entry.as"
 
 class LobbyMapChoice {
     string path;
@@ -120,16 +121,34 @@ class LobbyModeChoice {
 }
 
 array<LobbyModeChoice@> lobby_modes;
-array<LevelInfo@> solo_mod_menus;
+array<LevelInfo@> lobby_launchers;
 LevelInfo@ selected_launcher;
 
 bool LobbyCanLaunchMod() {
-    return single_player || (LobbyIsHost() && LobbyIsLocalOnly() && !LobbyMigrationBusy() &&
-                             lobby_players.length() == 1 && LobbyGetSaveSlot() < 0);
+    return single_player || (LobbyIsHost() && !LobbyMigrationBusy());
+}
+
+// Advertise the choice, never execute a path received from another peer.
+// Each machine resolves the name against its own installed menu items.
+const string kLauncherPrefix = "@launcher:";
+void LobbySyncLauncher() {
+    if(single_player) return;
+    string path = LobbyGetMap();
+    @selected_launcher = null;
+    if(path.findFirst(kLauncherPrefix) != 0) return;
+    for(uint i=0; i<lobby_launchers.length(); ++i) {
+        LevelInfo@ entry = lobby_launchers[i];
+        if(entry.campaign_id == LobbyGetCampaign() && kLauncherPrefix + entry.file == path) {
+            @selected_launcher = entry;
+            return;
+        }
+    }
 }
 
 void LobbyQueueMod(LevelInfo@ menu) {
     if(!LobbyCanLaunchMod()) return;
+    if(!single_player && !LobbySetSelection(menu.campaign_id == "" ? "freeplay" : menu.campaign_id,
+                                            menu.campaign_id, kLauncherPrefix + menu.file, false)) return;
     @selected_launcher = menu;
     LobbyRoot(card_start);
 }
@@ -147,14 +166,6 @@ string LobbyGame(LobbyModeChoice@ mode) {
     if(mode.id == "freeplay" || mode.id == "sandbox" || mode.build) return "Workshop";
     if(mode.campaign != "") return "Campaign";
     return "PvP";
-}
-
-bool LobbyCoopCampaign(Campaign &in camp) {
-    if(camp.GetID() == "com-wolfire-drika" || camp.GetID() == "com-wolfire-timbles-therium") {
-        return true;
-    }
-    return camp.GetMainScript().findFirst("linear_campaign") >= 0 &&
-        camp.GetMenuScript().findFirst("arena") < 0 && camp.GetMenuScript().findFirst("aio_battle") < 0;
 }
 
 string LobbyTexturePath(const string &in path) {
@@ -259,7 +270,7 @@ void LobbyGeneratedMaps(LobbyModeChoice@ mode, bool arena = false) {
 void LobbyReadModes() {
     lobby_modes.resize(0);
     @selected_launcher = null;
-    solo_mod_menus.resize(0);
+    lobby_launchers.resize(0);
     lobby_maps_from_host = Online_IsHosting();
     LobbyModeChoice@ freeplay = LobbyModeChoice();
     freeplay.id = "freeplay";
@@ -272,18 +283,15 @@ void LobbyReadModes() {
         bool arena = camp.GetID() == "com-wolfire-arena";
         bool sandbox = camp.GetID() == kLobbySandboxCampaign;
         bool saved_mode = LobbyGetSaveSlot() >= 0 && LobbyGetMode() == camp.GetID();
-        if(single_player || (LobbyIsLocalOnly() && !camp.GetRequiresOnline() && camp.GetID() != "com-wolfire-versus")) {
-            if(camp.GetRequiresOnline() || camp.GetID() == "com-wolfire-versus") continue;
-            // Keep custom launchers from the former Play menu accessible.
+        if(single_player && (camp.GetRequiresOnline() || camp.GetID() == "com-wolfire-versus")) continue;
+        if(!saved_mode) {
+            // A mod can choose its own entry map for the whole party.
             string menu = camp.GetMenuScript();
-            if(menu != "" && menu != "standard_campaign_menu.as" && menu != "therium_campaign_menu.as" &&
-               menu != "arena_campaign_menu.as") {
-                solo_mod_menus.insertLast(LevelInfo(menu, camp.GetTitle(), LobbyTexturePath(camp.GetThumbnail()),
+            if(CampaignHasCustomEntry(menu)) {
+                lobby_launchers.insertLast(LevelInfo(menu, camp.GetTitle(), LobbyTexturePath(camp.GetThumbnail()),
                                                   camp.GetID(), 0, false, true, false, -1, -1));
                 continue;
             }
-        } else if(!LobbyCoopCampaign(camp) && !arena && !sandbox && !saved_mode) {
-            continue;
         }
         LobbyModeChoice@ mode = LobbyModeChoice();
         mode.id = sandbox ? "sandbox" : camp.GetID();
@@ -332,14 +340,12 @@ void LobbyReadModes() {
     }
     array<ModID>@ active_sids = GetActiveModSids();
     for(uint i = 0; i < active_sids.length(); ++i) {
-        if(single_player || LobbyIsLocalOnly()) {
-            array<MenuItem>@ menu = ModGetMenuItems(active_sids[i]);
-            for(uint k=0; k<menu.length(); ++k) {
-                if(menu[k].GetCategory() != "play") continue;
-                string image = menu[k].GetThumbnail();
-                if(image == "") image = ModGetThumbnail(active_sids[i]);
-                solo_mod_menus.insertLast(LevelInfo(menu[k].GetPath(),menu[k].GetTitle(),LobbyTexturePath(image),true,false));
-            }
+        array<MenuItem>@ menu = ModGetMenuItems(active_sids[i]);
+        for(uint k=0; k<menu.length(); ++k) {
+            if(menu[k].GetCategory() != "play") continue;
+            string image = menu[k].GetThumbnail();
+            if(image == "") image = ModGetThumbnail(active_sids[i]);
+            lobby_launchers.insertLast(LevelInfo(menu[k].GetPath(),menu[k].GetTitle(),LobbyTexturePath(image),true,false));
         }
         array<ModLevel>@ levels = ModGetSingleLevels(active_sids[i]);
         for(uint j = 0; j < levels.length(); ++j) {
@@ -393,6 +399,7 @@ void LobbyReadModes() {
     }
     lobby_modes.insertLast(freeplay);
     lobby_modes.insertLast(build);
+    LobbySyncLauncher();
 }
 
 int LobbySelectedMode() {
@@ -463,14 +470,14 @@ bool LobbyChooseRandomMap(int mode_index, const string &in filter) {
     return LobbySetSelection(mode.id, mode.campaign, kRandomMapPrefix + filter, mode.build, LobbyGame(mode) == "PvP" && LobbyLayoutAvailable(2) ? 2 : 0);
 }
 
-bool StartSelectedLobbyMap() {
-    // Scripted main menus own the transition out of the local lobby. Only
-    // dispatch them here, after Start, with the current roster rechecked.
+bool StartSelectedLobbyMap(bool keep_party = false) {
+    // Only the host runs setup. A party stays in the lobby until the mod
+    // supplies a map. A lone offline player can use the original launcher.
     if(selected_launcher !is null) {
         if(!LobbyCanLaunchMod()) return false;
         LevelInfo@ menu = selected_launcher;
         if(single_player) CancelSinglePlayerSetup();
-        else if(!LobbyTryLeave()) return false;
+        else if(!keep_party && LobbyIsLocalOnly() && LobbyPlayers().length() == 1 && !LobbyTryLeave()) return false;
         @selected_launcher = null;
         if(menu.campaign_id != "") SetCampaignID(menu.campaign_id);
         this_ui.SendCallback(menu.file);

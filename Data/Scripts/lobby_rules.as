@@ -4,6 +4,13 @@ bool LobbyHasProgression() {
     return LobbyModeIsCampaign() || LobbyModeIsArena() || LobbyGetMode() == "survival";
 }
 
+// A script-driven campaign owns its map choice but can still use the
+// lobby's team rules, difficulty and any options registered for its ID.
+bool LobbyHasRules() {
+    return !LobbyGetBuildMode() && (LobbySelectedMode() >= 0 ||
+        (!single_player && selected_launcher !is null && selected_launcher.campaign_id != ""));
+}
+
 void LobbyEditOption(const string &in key, int value) {
     if(LobbySetModeSetting(key,value)) {
         lobby_options_revision = lobby_revision-1;
@@ -79,7 +86,7 @@ void LobbyOptionControl(const LobbyOption &in option) {
 
 void LobbyRulesList() {
     bool root = lobby_path == "";
-    bool mode = LobbySelectedMode() >= 0 && !LobbyGetBuildMode();
+    bool mode = LobbyHasRules();
     if(root && mode && LobbyHasProgression()) {
         if(LobbyOptionRow("difficulty","Difficulty",LobbyScalingDifficulty() ? "Scaling" : GetConfigValueString("difficulty_preset"),
                           "Select a difficulty preset and configure optional enemy scaling.")) {
@@ -142,7 +149,7 @@ void LobbyRulesList() {
             LobbyOpen(lp_host);
             return;
         }
-        if(mode && LobbyEditing() && LobbyVariantIsCustom(LobbyVariant()) &&
+        if(mode && selected_launcher is null && LobbyEditing() && LobbyVariantIsCustom(LobbyVariant()) &&
            LobbyOptionRow("delete","Delete current variant",">","Delete this ruleset from your saved variants.")) {
             lobby_rules_name = LobbyVariant();
             LobbyOpen(lp_delete);
@@ -249,7 +256,7 @@ void LobbyRulesScreen(float scale) {
             ImGui_SetKeyboardFocusHere();
         focus_lobby_form = false;
     }
-    if(lobby_page == lp_host) LobbyHostingItems(scale,LobbySelectedMode() >= 0);
+    if(lobby_page == lp_host) LobbyHostingItems(scale,LobbySelectedMode() >= 0 || LobbyHasRules());
     else if(lobby_page == lp_teams) LobbyTeamItems();
     else if(lobby_page == lp_difficulty) {
         ImGui_BeginDisabled(!LobbyEditing());

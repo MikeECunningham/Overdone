@@ -133,7 +133,7 @@ def difficulty_hud(ctx):
     try:
         code(host, 'LobbyBeginHost();LobbyAddLocalPlayer();LobbyAddBot();'
              f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
-             'LobbySetModeSetting("challenge_time",0);LobbySetModeSetting("challenge_round",0);'
+             'LobbySetModeSetting("challenge_party",0);LobbySetModeSetting("challenge_time",0);LobbySetModeSetting("challenge_round",0);'
              'LobbySetModeSetting("challenge_performance",1);LobbySetModeSetting("challenge_performance_rate",2);', "menu")
         guest.bridge.call("connect", ip="127.0.0.1:28084")
         wait(lambda: len(rows()) == len(rows(guest)) == 4, "three humans and one friendly bot")
@@ -161,19 +161,22 @@ def difficulty_hud(ctx):
         ctx.shot(host, "host_p2_screen2")
         wait(applied_matches, "HUD current factors match actual installed NPC modifiers")
         assert data()["party"]["humans"] == 3 and data()["party"]["bots"] == 1
-        assert data()["base"]["name"] == "Expert" and not data()["party"]["stats_enabled"]
+        assert data()["base"]["name"] == "Expert" and data()["party"]["budget_rate"] == 0
+        assert data()["prices"]["stats"] == 2 and data()["current"]["extras_spawned"] == 0
         metrics["unscaled_fight"] = data()
         metrics["host_screen2"] = assert_layout(2)
         ctx.shot(guest, "guest_no_readout")
 
         owner(1)
-        code(host, 'SetConfigValueBool("campaign_mp_scaling",true);Online_CaptureEnemyDifficulty();')
-        wait(lambda: data()["party"]["stats_enabled"] and data()["current"]["extras_spawned"] == 2,
-             "party scaling adds the real first encounter's two reinforcements")
+        code(host, 'LobbySetModeSetting("challenge_party",2);Online_CaptureEnemyDifficulty();')
+        wait(lambda: data()["party"]["budget_rate"] == 2 and data()["current"]["extras_spawned"] > 0,
+             "party income funds reinforcements in the first encounter")
+        assert data()["prices"] == metrics["unscaled_fight"]["prices"]
         wait(applied_matches, "HUD reads applied party factors rather than a stale forecast")
         scaled = data()
         assert scaled["current"]["threat"] > metrics["unscaled_fight"]["current"]["threat"]
-        assert scaled["next"]["extras_expected"] == 2 and scaled["current"]["extras_alive"] == 2
+        assert scaled["current"]["extras_alive"] == scaled["current"]["extras_spawned"]
+        ctx.shot(host, "party_income")
         metrics["party_scaled"] = scaled
 
         # Display preference changes presentation, preserving all modifiers.
@@ -193,19 +196,24 @@ def difficulty_hud(ctx):
         assert math.isclose(data()["current"]["threat"],scaled["current"]["threat"],abs_tol=.0001)
         assert data()["progression"]["applied_pressure"] == 0, "HUD repriced the current fight after a win"
         code(host, 'Online_CaptureEnemyDifficulty();')
-        wait(lambda: data()["current"]["threat"] > scaled["current"]["threat"], "applied encounter estimate reflects progression")
+        wait(lambda: math.isclose(data()["progression"]["applied_pressure"], .04, abs_tol=.0002),
+             "fractional earnings move from pending to applied")
         wait(applied_matches, "HUD follows the authoritative progression snapshot")
-        assert data()["current"]["threat"] > scaled["current"]["threat"]
+        assert any("Growth credits +0.4" in line for line in data()["lines"]), data()["lines"]
         assert data()["progression"]["next_pressure"] >= data()["progression"]["pressure"]
         metrics["progression_scaled"] = data()
 
-        code(host, 'SetConfigValueBool("campaign_mp_scaling",false);Online_CaptureEnemyDifficulty();')
-        wait(lambda: not data()["party"]["stats_enabled"], "party scaling disabled live")
-        wait(lambda: data()["current"]["threat"] < metrics["progression_scaled"]["current"]["threat"],
-             "applied encounter estimate reflects disabled party scaling")
-        wait(applied_matches, "disabled party scaling still shows actual retained enemies and progression")
-        assert data()["current"]["extras_spawned"] == 2 and data()["next"]["extras_expected"] == 0
-        assert data()["current"]["threat"] < metrics["progression_scaled"]["current"]["threat"]
+        code(host, 'LobbySetModeSetting("challenge_party",0);Online_CaptureEnemyDifficulty();')
+        wait(lambda: data()["party"]["budget_rate"] == 0, "party income disabled live")
+        assert data()["prices"] == scaled["prices"] and data()["party"]["stats_enabled"]
+        # Disabling the source changes future budgets. The current
+        # reinforcement remains alive and must still count toward threat.
+        wait(lambda: data()["next"]["extras_expected"] == 0 and
+             data()["next"]["threat"] < scaled["next"]["threat"],
+             "the preview no longer includes allies' funding")
+        wait(applied_matches, "retained enemies still show their actual modifiers")
+        assert data()["current"]["extras_spawned"] == scaled["current"]["extras_spawned"]
+        assert data()["current"]["threat"] >= metrics["unscaled_fight"]["current"]["threat"]
         metrics["party_disabled_with_existing_enemies"] = data()
 
         owner(0)  # P1 stays this computer's local leader despite P2 hosting.
@@ -231,13 +239,13 @@ def difficulty_hud(ctx):
         assert probe('LobbyPromoteHost(255)', "menu") == "true"
         code(host, 'SetConfigValueInt("controller_menu_owner",0);', "menu")
         code(host, ''.join(f'LobbyRemovePlayer({p["id"]});' for p in rows() if p["id"] != 255) +
-             'SetConfigValueBool("campaign_mp_scaling",false);LobbySetModeSetting("challenge_performance",0);LobbyStart();', "menu")
+             'LobbySetModeSetting("challenge_party",0);LobbySetModeSetting("challenge_performance",0);LobbyStart();', "menu")
         _ready(host, FIRST)
         drain_dialogue("solo opening scene")
         wait(lambda: not status()["coop_cutscene"], "solo intro ends")
         wait(lambda: not data().get("scaled_context", True) and not layout().get("drawn", False),
              "unscaled solo gameplay has no readout despite its enabled display setting")
-        code(host, 'SetConfigValueBool("campaign_mp_scaling",true);Online_CaptureEnemyDifficulty();')
+        code(host, 'LobbySetModeSetting("challenge_party",2);Online_CaptureEnemyDifficulty();')
         time.sleep(0.5)
         assert not data()["scaled_context"] and not layout().get("drawn", False), "solo party toggle showed an unchanged difficulty"
         metrics["unscaled_solo"] = data()

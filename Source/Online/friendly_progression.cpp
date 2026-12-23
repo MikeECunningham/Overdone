@@ -8,6 +8,7 @@
 #include <Online/session_mods.h>
 #include <Online/armor_protection.h>
 #include <Online/progression_economy.h>
+#include <Online/wallet_json.h>
 #include <Online/campaign_difficulty.h>
 #include <Online/online.h>
 #include <Online/online_utility.h>
@@ -337,13 +338,19 @@ void SampleXPScales(SceneGraph* graph) {
         }
     }
 }
+// Catalog and training prices always use the purchased ranks in GetBuild.
+Build EffectiveBuild(ID id) {
+    auto build = GetBuild(id);
+    SessionMods::ApplyStatModifiers(id, build);
+    return build;
+}
 Json::Value PlayerStats(const PlayerState& player) {
     auto& cache = stats_cache[player.player_id];
     const double now = OnlineClockMs();
     if (now < cache.first && !cache.second.isNull()) return cache.second;
     cache.first = now + 200;
     Json::Value stats;
-    const auto build = GetBuild(player.player_id);
+    const auto build = EffectiveBuild(player.player_id);
     stats["player"] = player.player_id;
     stats["name"] = player.playername;
     stats["damage_rank"] = build.damage; stats["speed_rank"] = build.speed;
@@ -357,7 +364,7 @@ Json::Value PlayerStats(const PlayerState& player) {
         if (Shared()) {
             double miss = 1.0;
             for (const auto& entry : Net()->online_session->player_states)
-                if (entry.second.connected || entry.second.is_bot) miss *= 1.0 - FreeRewardChance(GetBuild(entry.first).luck);
+                if (entry.second.connected || entry.second.is_bot) miss *= 1.0 - FreeRewardChance(EffectiveBuild(entry.first).luck);
             stats["shared_reward_chance"] = 1.0 - miss;
         }
     }
@@ -947,7 +954,7 @@ void CommitRestore(ID recipient, const PendingRestore& restore) {
         ConsumeReward(restore.buyer, restore.hand);
     } else {
         Wallet& wallet = restore.team_wallet ? run.teams[restore.team_wallet].wallet : run.players[restore.buyer].wallet;
-        wallet.Earn(-restore.cost, true);
+        wallet.Spend(std::min(wallet.held, restore.cost));
         if (restore.team_wallet) {
             ++run.purchase_serial;
             run.purchase_key = "restore_health";
@@ -1086,7 +1093,7 @@ bool GrantOffer(const PlayerState& buyer, const Offer& offer) {
 bool Buy(const PlayerState& buyer, const PlayerState& target, const std::string& key) {
     const auto offers = Catalog(buyer, target);
     const auto it = std::find_if(offers.begin(), offers.end(), [&](const Offer& offer) { return offer.id == key; });
-    if (it == offers.end() || Spendable(buyer) < it->cost) return false;
+    if (it == offers.end() || !Wallet::Valid(it->cost) || Spendable(buyer) < it->cost) return false;
     if (key == "restore_health") return it->cost > 0 && GrantRestore(buyer, target, *it, 0);
     if (!GrantOffer(buyer, *it)) return false;
     if (Shared()) {
@@ -1094,8 +1101,7 @@ bool Buy(const PlayerState& buyer, const PlayerState& target, const std::string&
         run.purchase_key = key;
         run.purchase_label = it->label;
     }
-    Balance(buyer).held -= it->cost;
-    return true;
+    return Balance(buyer).Spend(it->cost);
 }
 
 std::vector<Offer> RewardPool(const PlayerState& buyer) {
@@ -1118,7 +1124,7 @@ std::vector<Offer> RewardPool(const PlayerState& buyer) {
 void DealReward(const PlayerState& roller, std::mt19937& random) {
     const bool shared = Shared();
     const bool automatic = roller.is_bot && !shared;
-    const double budget = FreeRewardBudget(GetBuild(roller.player_id).luck, Rule("recruit_base"));
+    const double budget = FreeRewardBudget(EffectiveBuild(roller.player_id).luck, Rule("recruit_base"));
     const auto pool = RewardPool(roller);
     std::map<double, std::vector<std::string>> tiers;
     for (const auto& offer : pool) {
@@ -1156,7 +1162,7 @@ void DealReward(const PlayerState& roller, std::mt19937& random) {
     }
     const ID owner = shared ? Net()->LobbyHostPlayerID() : roller.player_id;
     auto& hand = run.players[owner].reward_hands[run.reward_generation];
-    hand.choices = FreeRewardChoices(GetBuild(roller.player_id).luck);
+    hand.choices = FreeRewardChoices(EffectiveBuild(roller.player_id).luck);
     if (shared) hand.team = ShopTeam(roller);
     for (const auto& entry : order) hand.order.push_back(entry);
 }
@@ -1170,7 +1176,7 @@ void RollCheckpointRewards(const std::set<int>* participants = nullptr) {
     for (const auto& entry : Net()->online_session->player_states) {
         const auto& seat = entry.second;
         if ((!seat.connected && !seat.is_bot) || (participants && !participants->count(seat.object_id))) continue;
-        if (!std::bernoulli_distribution(FreeRewardChance(GetBuild(seat.player_id).luck))(random)) continue;
+        if (!std::bernoulli_distribution(FreeRewardChance(EffectiveBuild(seat.player_id).luck))(random)) continue;
         if (shared) winners.push_back(&seat);
         else DealReward(seat, random);
     }
@@ -1256,8 +1262,7 @@ void TrainBots() {
                 int& rank = build.*stat.rank;
                 if (!lowest || rank < *lowest) lowest = &rank;
             }
-            if (!lowest || *lowest >= kMaxRank || account.wallet.held < UpgradePrice(*lowest)) break;
-            account.wallet.held -= UpgradePrice(*lowest);
+            if (!lowest || *lowest >= kMaxRank || !account.wallet.Spend(UpgradePrice(*lowest))) break;
             ++*lowest;
         }
     }
@@ -1420,11 +1425,10 @@ Build GetBuild(ID id) {
     return b;
 }
 float AttackMultiplier(int attacker, bool flesh) {
-    if (attacker < 0 || !Enabled()) return 1.0f;
+    if (attacker < 0) return 1.0f;
     PlayerState seat;
     if (!Net()->TryGetPlayerState(seat, attacker)) return 1.0f;
-    const auto build = GetBuild(seat.player_id);
-    return DamageMultiplier(build.damage);
+    return DamageMultiplier(SessionMods::StatRank(seat.player_id, "damage"));
 }
 void SetSavedProfileRun(const std::string& run_id) {
     run.profile_run_id = run_id;
@@ -1473,8 +1477,8 @@ void ResetAttempt() {
         // The remote owner's last hit report can arrive during the winner camera.
         CommitPooledXP();
     } else {
-        for (auto& p : run.players) p.second.wallet.pooled = 0;
-        for (auto& t : run.teams) t.second.wallet.pooled = 0;
+        for (auto& p : run.players) p.second.wallet.Discard();
+        for (auto& t : run.teams) t.second.wallet.Discard();
     }
     spawns.clear();
     run.round_completed = run.match_completed = false;
@@ -2096,19 +2100,6 @@ bool Act(ID actor, ID target, const std::string& action, const std::string& key,
     return true;
 }
 namespace {
-Json::Value WriteWallet(const Wallet& w) {
-    Json::Value j;
-    j["held"] = w.held; j["pooled"] = w.pooled;
-    j["serial"] = w.commit_serial; j["amount"] = w.commit_amount;
-    return j;
-}
-bool ReadWallet(const Json::Value& j, Wallet& w) {
-    if (!j.isObject() || !j["held"].isNumeric() || !j["pooled"].isNumeric() || !j["amount"].isNumeric() || !j["serial"].isUInt()) return false;
-    auto balance = [](double v) { return std::isfinite(v) && v >= 0 && v <= Wallet::kMaxExactXP; };
-    w.held = j["held"].asDouble(); w.pooled = j["pooled"].asDouble(); w.commit_amount = j["amount"].asDouble();
-    w.commit_serial = j["serial"].asUInt();
-    return balance(w.held) && balance(w.pooled) && balance(w.commit_amount);
-}
 bool ReadInt(const Json::Value& v, int min, int max, int& result) {
     if (!v.isInt() || v.asInt() < min || v.asInt() > max) return false;
     result = v.asInt(); return true;
@@ -2139,7 +2130,7 @@ bool ReadCombatRanks(const Json::Value& row, StatRanks& ranks) {
     ranks.damage = std::max(bone,flesh);
     return true;
 }
-}
+}  // namespace
 Json::Value Snapshot(bool include_purchase_notice) {
     if (Net()->IsHosting()) FinishRemoteRestores();
     Json::Value j;

@@ -13,6 +13,30 @@ void Init(string level_name) {
     }
 }
 
+// Scaling contributes to the same shop as every other director extension.
+// No party multiplier or adaptive inputs are active on a traditional preset.
+void OnDirector(const JSONValue &in request, JSONValue &out edit) {
+    JSONValue q = request;
+    if (!Online_DifficultyScalingEnabled() || q["stage"].asString() != "budget" ||
+        q["task"].asString() != "wave" || q["source"].asString() != "og-online-survival") return;
+    int credits;
+    int options = Online_SurvivalDirectorOptions(q["team"].asInt(), credits);
+    // Party growth only funds the common pool. The mode reserves for
+    // the largest party seen this battery even after a teammate falls.
+    int party_rate = LobbyGetModeSetting("challenge_party");
+    int allies = max(0, min(4096, q["party"].asInt()) - 1);
+    // Keep funding larger parties past the opening batteries. Once the
+    // crowd discount is gone, a flat four credits barely buys a fifth enemy.
+    int battery = max(1, min(12, q["battery"].asInt()));
+    int grant = min(4, battery) + max(0, battery - 4) / 2;
+    int bonus = (party_rate * allies * grant + 1) / 2;
+    edit["bonus"] = JSONValue(credits + bonus);
+    edit["options"] = JSONValue(options);
+    array<string> categories = {"ai", "stats", "armor", "weapons", "count", "species"};
+    for (uint i = 0; i < categories.length(); ++i)
+        edit["prices"][categories[i]] = JSONValue(LobbyGetModeSetting("challenge_" + categories[i]));
+}
+
 // Smarter Deaths rolls its own random duration between two bounds at KO.
 // Its separate WakeupTime pin takes precedence and stays map-authored.
 bool AdaptLevelHookFloat(int id, const string &in key, float &out value) {

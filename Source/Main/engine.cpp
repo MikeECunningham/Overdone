@@ -6109,9 +6109,16 @@ void Engine::GetAvatarIds(std::vector<ObjectID>& avatars) {
 }
 
 void Engine::QueueLevelToLoad(const Path& level) {
-    if (Online::Instance()->IsHosting()) {
-        Online::Instance()->PerformLevelChangeCleanUp();
-        Online::Instance()->ChangeLevel(level.GetOriginalPathStr());
+    Online* online = Online::Instance();
+    if (online->IsHosting()) {
+        const auto path = level.GetOriginalPathStr();
+        if (online->LobbyWaiting() && online->LobbyMap().compare(0, 10, "@launcher:") == 0 &&
+            !online->StartLobbyGame(path)) {
+            ReturnToLobby();
+            return;
+        }
+        online->PerformLevelChangeCleanUp();
+        online->ChangeLevel(path);
     }
 
     queued_level_ = level;
@@ -6573,7 +6580,7 @@ void Engine::ScriptableUICallback(const std::string& level) {
     // they set "ohl_host_on_load" before loading a map (Large Battles)
     if (config["ohl_host_on_load"].toNumber<bool>() && (hasEnding(level, ".xml") || hasBeginning(level, "load_campaign_level"))) {
         config.GetRef("ohl_host_on_load") = false;
-        if (!Online::Instance()->SinglePlayerRun()) {
+        if (!Online::Instance()->SinglePlayerRun() && !Online::Instance()->IsHosting()) {
             LOGI << "Hosting the next level online (ohl_host_on_load)" << std::endl;
             Online::Instance()->StartHostingMultiplayer();
         }

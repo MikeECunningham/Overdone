@@ -5,17 +5,49 @@
 #include <Online/Message/lobby_control.h>
 #include <Online/friendly_progression.h>
 #include <Online/online.h>
+#include <Online/wallet_json.h>
 
 #include <map>
+#include <utility>
 
 namespace SessionMods {
 namespace {
 constexpr size_t kMaxScriptBytes = 64 * 1024;
 constexpr size_t kMaxTotalScriptBytes = 256 * 1024;
-std::map<std::string, Json::Value> script_data;
-
 size_t DataBytes(const Json::Value& value) {
     return value.empty() ? 0 : Json::FastWriter().write(value).size();
+}
+
+// Updating one wallet should not serialize every other mod's data just to
+// check the shared storage limit. Replace a part and its byte count together.
+struct Part {
+    Json::Value value{Json::objectValue};
+    size_t bytes = 0;
+    Part() = default;
+    explicit Part(Json::Value next) : value(std::move(next)), bytes(DataBytes(value)) {}
+};
+struct Publication {
+    Part data, wallets, modifiers;
+    size_t Size() const { return data.bytes + wallets.bytes + modifiers.bytes; }
+};
+std::map<std::string, Publication> publications;
+
+const Publication& Current(const std::string& id) {
+    static const Publication empty;
+    auto it = publications.find(id);
+    return it == publications.end() ? empty : it->second;
+}
+
+bool CanWrite() {
+    auto* online = Online::Instance();
+    return online->IsHosting() || (online->CanAdoptLocalSession() && Engine::Instance()->IsLevelLoaded());
+}
+
+size_t Retained(const std::string& except) {
+    size_t bytes = 0;
+    for (const auto& entry : publications)
+        if (entry.first != except) bytes += entry.second.Size();
+    return bytes;
 }
 
 ModInstance* ActiveMod(const std::string& id) {
@@ -33,8 +65,10 @@ const std::string& Version(const ModInstance& mod, Scope scope) {
 Json::Value Section(const ModInstance& mod, Scope scope) {
     Json::Value section;
     section["version"] = Version(mod, scope);
-    const auto found = script_data.find(mod.id.str());
-    section["data"] = found == script_data.end() ? Json::Value(Json::objectValue) : found->second;
+    const auto& state = Current(mod.id.str());
+    section["data"] = state.data.value;
+    if (!state.wallets.value.empty()) section["wallets"] = state.wallets.value;
+    if (!state.modifiers.value.empty()) section["modifiers"] = state.modifiers.value;
     if (mod.session.feature == "progression") section["runtime"] = FriendlyProgression::Snapshot(scope == Scope::Network);
     if (mod.session.feature == "scaling")
         Json::Reader().parse(Online::Instance()->ModeChallengePayload(), section["runtime"], false);
@@ -67,9 +101,13 @@ bool Check(const Json::Value& mods, Scope scope, bool partial, std::string& erro
             return false;
         }
         const auto& data = section["data"];
-        const size_t bytes = DataBytes(data);
+        if (partial) data_bytes = Retained(id);
+        const size_t bytes = DataBytes(data) + DataBytes(section["wallets"]) + DataBytes(section["modifiers"]);
         data_bytes += bytes;
-        if (!data.isObject() || bytes > kMaxScriptBytes || data_bytes > kMaxTotalScriptBytes || !Runtime(*mod, section, true)) {
+        if (!data.isObject() || bytes > kMaxScriptBytes || data_bytes > kMaxTotalScriptBytes ||
+            (section.isMember("wallets") && !Currency::ValidBook(section["wallets"])) ||
+            (section.isMember("modifiers") && (mod->session.network_version.empty() || !SessionStats::Valid(section["modifiers"]))) ||
+            !Runtime(*mod, section, true)) {
             error = "Invalid session data for mod " + id + ".";
             return false;
         }
@@ -87,7 +125,10 @@ void Apply(const Json::Value& mods) {
     for (const auto& id : mods.getMemberNames()) {
         const auto& section = mods[id];
         if (const auto* mod = ActiveMod(id)) {
-            script_data[id] = section["data"];
+            auto& state = publications[id];
+            state.data = Part(section["data"]);
+            state.wallets = Part(section.get("wallets", Json::Value(Json::objectValue)));
+            state.modifiers = Part(section.get("modifiers", Json::Value(Json::objectValue)));
             Runtime(*mod, section, false);
         }
     }
@@ -98,6 +139,16 @@ void Publish(const ModInstance& mod) {
     message["action"] = "mod_state";
     message["session_mods"][mod.id.str()] = Section(mod, Scope::Network);
     Online::Instance()->Send<OnlineMessages::LobbyControl>(Json::FastWriter().write(message));
+}
+bool Store(const ModInstance& mod, Part Publication::*field, Json::Value next) {
+    const auto& id = mod.id.str();
+    const auto& current = Current(id);
+    Part replacement(std::move(next));
+    const size_t bytes = current.Size() - (current.*field).bytes + replacement.bytes;
+    if (bytes > kMaxScriptBytes || bytes + Retained(id) > kMaxTotalScriptBytes) return false;
+    publications[id].*field = std::move(replacement);
+    Publish(mod);
+    return true;
 }
 }
 
@@ -116,7 +167,7 @@ bool Validate(const Json::Value& mods, Scope scope, std::string& error) {
 void Restore(const Json::Value& mods, Scope scope) {
     if (scope == Scope::Save) {
         // Extra installed mods start fresh when opening a card made without them.
-        script_data.clear();
+        Clear();
         for (const auto* mod : ModLoading::Instance().GetMods()) {
             if (!mod->IsActive() || mods.isMember(mod->id.str())) continue;
             if (mod->session.feature == "progression") FriendlyProgression::NewSession();
@@ -145,34 +196,127 @@ void PublishFeature(const std::string& feature) {
     for (const auto* mod : ModLoading::Instance().GetMods())
         if (mod->IsActive() && mod->session.feature == feature) Publish(*mod);
 }
-void Clear() { script_data.clear(); }
+void Clear() { publications.clear(); }
+
+// Keep local slots for a mod that needs the authority and actor mapping of
+// a host in solo play. This never makes the lobby visible to the network.
+bool NeedsLocalRoster(const std::string& mode) {
+    const std::string key = "local_roster." + mode;
+    for (const auto* mod : ModLoading::Instance().GetMods()) {
+        if (mod->IsActive() && (mod->session.Rule("local_roster") == 1 ||
+                                mod->session.Rule(key) == 1)) return true;
+    }
+    return false;
+}
 
 std::string GetData(const std::string& id) {
     auto* mod = ActiveMod(id);
     if (!mod || (mod->session.network_version.empty() && mod->session.save_version.empty())) return "";
-    const auto found = script_data.find(id);
-    if (found == script_data.end()) return "{}";
-    std::string json = Json::FastWriter().write(found->second);
+    std::string json = Json::FastWriter().write(Current(id).data.value);
     json.pop_back();  // FastWriter terminates its document with a newline.
     return json;
 }
 bool SetData(const std::string& id, const std::string& json) {
-    auto* online = Online::Instance();
-    if (!online->IsHosting() && !(online->CanAdoptLocalSession() && Engine::Instance()->IsLevelLoaded())) return false;
+    if (!CanWrite()) return false;
     const auto* mod = ActiveMod(id);
     if (!mod || (mod->session.network_version.empty() && mod->session.save_version.empty()) || json.size() > kMaxScriptBytes) return false;
     Json::Value data;
     if (!Json::Reader().parse(json, data, false) || !data.isObject()) return false;
-    size_t bytes = DataBytes(data);
-    if (bytes > kMaxScriptBytes) return false;
-    for (const auto& entry : script_data)
-        if (entry.first != id) bytes += DataBytes(entry.second);
-    if (bytes > kMaxTotalScriptBytes) return false;
-    const auto previous = script_data.find(id);
-    if (previous != script_data.end() && previous->second == data) return true;
-    script_data[id] = std::move(data);
-    Publish(*mod);
-    return true;
+    if (Current(id).data.value == data) return true;
+    return Store(*mod, &Publication::data, std::move(data));
+}
+
+bool SetStatModifier(const std::string& id, uint32_t player, const std::string& stat, int ranks) {
+    if (!CanWrite() || player == UINT32_MAX || !SessionStats::Find(stat) ||
+        ranks < -SessionStats::Limit || ranks > SessionStats::Limit) return false;
+    const auto* mod = ActiveMod(id);
+    if (!mod || mod->session.network_version.empty()) return false;
+    const auto& current = Current(id).modifiers.value;
+    const auto slot = std::to_string(player);
+    if (current[slot].get(stat, 0).asInt() == ranks) return true;
+    auto next = current;
+    if (ranks == 0) {
+        next[slot].removeMember(stat);
+        if (next[slot].empty()) next.removeMember(slot);
+    } else
+        next[slot][stat] = ranks;
+    return Store(*mod, &Publication::modifiers, std::move(next));
+}
+
+int StatModifier(const std::string& id, uint32_t player, const std::string& stat) {
+    return Current(id).modifiers.value[std::to_string(player)].get(stat, 0).asInt();
+}
+
+bool ApplyStatModifiers(uint32_t player, SessionStats::Ranks& ranks) {
+    const auto slot = std::to_string(player);
+    SessionStats::Ranks sum;
+    bool active = false;
+    for (const auto& mod : publications) {
+        if (mod.second.modifiers.value.empty()) continue;
+        const auto& row = mod.second.modifiers.value[slot];
+        if (!row.isObject()) continue;
+        active = true;
+        for (const auto& field : SessionStats::fields)
+            sum.*field.rank += row.get(field.key, 0).asInt();
+    }
+    if (active) SessionStats::Apply(ranks, sum);
+    return active;
+}
+
+int StatRank(uint32_t player, const std::string& stat) {
+    const auto field = SessionStats::Find(stat);
+    if (player == UINT32_MAX || !field) return -1;
+    auto ranks = FriendlyProgression::Enabled() ? FriendlyProgression::GetBuild(player) : FriendlyProgression::Build{};
+    ApplyStatModifiers(player, ranks);
+    return ranks.*field;
+}
+
+namespace {
+const ModInstance* LookupWallet(const std::string& id, const std::string& currency, const std::string& account, Currency::Wallet& w) {
+    if (!Currency::ValidKey(currency) || !Currency::ValidKey(account)) return nullptr;
+    const auto* mod = ActiveMod(id);
+    if (!mod || (mod->session.network_version.empty() && mod->session.save_version.empty())) return nullptr;
+    const auto& row = Current(id).wallets.value[currency][account];
+    return row.isNull() || Currency::ReadWallet(row, w) ? mod : nullptr;
+}
+
+template <typename Change>
+bool Transact(const std::string& id, const std::string& currency, const std::string& account, Change change) {
+    if (!CanWrite()) return false;
+    Currency::Wallet w;
+    auto* mod = LookupWallet(id, currency, account, w);
+    if (!mod) return false;
+    const auto old = w;
+    if (!change(w)) return false;
+    if (old.held == w.held && old.pooled == w.pooled && old.commit_serial == w.commit_serial) return true;
+    auto next = Current(id).wallets.value;
+    next[currency][account] = Currency::WriteWallet(w);
+    return Store(*mod, &Publication::wallets, std::move(next));
+}
+}  // namespace
+
+double WalletBalance(const std::string& id, const std::string& currency, const std::string& account, bool pending) {
+    Currency::Wallet w;
+    if (!LookupWallet(id, currency, account, w)) return -1;
+    return pending ? w.pooled : w.held;
+}
+bool WalletCredit(const std::string& id, const std::string& currency, const std::string& account, double amount, bool pending) {
+    return Transact(id, currency, account, [&](Currency::Wallet& w) { return w.Credit(amount, !pending); });
+}
+bool WalletSpend(const std::string& id, const std::string& currency, const std::string& account, double amount) {
+    return Transact(id, currency, account, [&](Currency::Wallet& w) { return w.Spend(amount); });
+}
+bool WalletLose(const std::string& id, const std::string& currency, const std::string& account, double amount, bool use_held) {
+    return Currency::Wallet::Valid(amount) && Transact(id, currency, account, [&](Currency::Wallet& w) {
+               w.Lose(amount, use_held);
+               return true;
+           });
+}
+bool WalletCommit(const std::string& id, const std::string& currency, const std::string& account) {
+    return Transact(id, currency, account, [](Currency::Wallet& w) { w.Commit(); return true; });
+}
+bool WalletDiscard(const std::string& id, const std::string& currency, const std::string& account) {
+    return Transact(id, currency, account, [](Currency::Wallet& w) { w.Discard(); return true; });
 }
 
 // Version 1 predated mod descriptors. Its two built-in providers used these

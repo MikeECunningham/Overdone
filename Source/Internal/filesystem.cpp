@@ -276,6 +276,8 @@ int FindImagePath(const char* path, char* buf, int buf_size, PathFlagsBitfield f
 
 int FindFilePath(const char* path, char* buf, int buf_size, PathFlagsBitfield flags, bool is_necessary, PathFlags* resulting_path, ModID* modsource) {
     PROFILER_ZONE(g_profiler_ctx, "FindFilePath");
+#if !defined(OGDA) && !defined(OG_WORKER)
+    // Only the game links the map generator. Workers read the materialized files.
     if ((flags & (kDataPaths | kWriteDir)) && Generated::IsAsset(path)) {
         std::string recipe(path);
         if (!Generated::Resolve(recipe)) {
@@ -285,6 +287,7 @@ int FindFilePath(const char* path, char* buf, int buf_size, PathFlagsBitfield fl
         }
         flags = kWriteDir;
     }
+#endif
     if (flags & kModPaths) {
         for (int i = 0; i < mod_paths.num_paths; ++i) {
             AssemblePath(mod_paths.paths[i], path, buf, buf_size);

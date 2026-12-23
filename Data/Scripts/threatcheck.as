@@ -22,12 +22,27 @@
 //
 //-----------------------------------------------------------------------------
 
-// Our own character: online every player's is "controlled", ours is not "remote"
+#include "campaign_entry.as"
+
+// A single-player campaign's shared story scripts refer to the first
+// controlled actor on every machine. Keep local control and cameras separate
+// from that choice. Multiplayer-aware scripts still prefer a local actor.
+bool StoryUsesFirstCharacter() {
+    if(!Online_IsActive()) return false;
+    string id = LobbyGetCampaign();
+    if(id == "") return false;
+    Campaign story = GetCampaign(id);
+    return !story.GetSupportsOnline() && !story.GetRequiresOnline() &&
+           CampaignHasCustomEntry(story.GetMenuScript());
+}
+
+const bool story_uses_first_character = StoryUsesFirstCharacter();
+
 int GetPlayerCharacterID() {
     int num = GetNumCharacters();
     for(int i=0; i<num; ++i){
         MovementObject@ char = ReadCharacter(i);
-        if(char.controlled && !char.remote && Online_CampaignIsMainCharacter(char.GetID())){
+        if(char.controlled && (story_uses_first_character || !char.remote) && Online_CampaignIsMainCharacter(char.GetID())){
             return i;
         }
     }

@@ -27,8 +27,10 @@
 #include <Internal/file_descriptor.h>
 #include <Internal/modid.h>
 
-#include <string>
+#include <deque>
 #include <map>
+#include <string>
+#include <vector>
 
 struct uint128_holder {
     uint8_t val[16];
@@ -102,7 +104,9 @@ class SaveFile {
     static const uint16_t kCurrentVersion;
 
    private:
-    std::vector<SavedLevel> levels_;
+    // AngelScript keeps SavedLevel@ references while a campaign asks for
+    // additional saves. Appending a level must leave those references valid.
+    std::deque<SavedLevel> levels_;
     std::string filepath_;
     uint16_t loaded_version;
     bool queue_write_in_place_;

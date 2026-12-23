@@ -1,4 +1,5 @@
 #include <Online/campaign_difficulty.h>
+#include <Online/director_shop.h>
 #include <tut/tut.hpp>
 
 namespace tut {
@@ -7,190 +8,245 @@ typedef test_group<campaign_difficulty_data> campaign_difficulty_group;
 campaign_difficulty_group campaign_difficulty_tests("CampaignDifficulty");
 typedef campaign_difficulty_group::object campaign_test;
 
-template<> template<> void campaign_test::test<1>() {
-    for (int rank = CampaignDifficulty::Rat; rank <= CampaignDifficulty::Wolf; ++rank) {
-        const auto solo = CampaignDifficulty::ForPlayers(1, true, rank, true, true);
-        ensure_equals(solo.vitality, 1.0f);
-        ensure_equals(solo.damage, 1.0f);
-        ensure_equals(solo.armor, 1.0f);
-        ensure_equals(solo.ai, 0.0f);
-        const auto disabled = CampaignDifficulty::ForPlayers(8, false, rank, false, false);
-        ensure_equals(disabled.vitality, 1.0f);
-        ensure_equals(disabled.damage, 1.0f);
-        ensure_equals(disabled.armor, 1.0f);
-        ensure_equals(disabled.ai, 0.0f);
+template <>
+template <>
+void campaign_test::test<10>() {
+    using namespace DifficultyDirector;
+    // The Rust client checks the same quotes and rows, including both rank words.
+    uint64_t digest = 0;
+    auto word = [&](int value) { digest = digest * 1000003u + uint32_t(value); };
+    for (int battery : {1, 2, 3, 4, 6, 11, 15, 16, 34, 64, 90}) {
+        for (int wave = 1; wave <= Waves(battery); ++wave) {
+            for (int rate = 0; rate <= 4; ++rate) {
+                int prices = DirectorRates::Pack(rate, rate, rate, rate, rate, rate);
+                for (int mask : {0, 31, 3968, AllOptions}) {
+                    for (int credit : {-4, 0, 7}) {
+                        int seed = -257 * wave + battery * rate + credit;
+                        int total = Waves(battery) + (credit > 0);
+                        int left = Points(int64_t(Budget(battery, wave, total)) + credit);
+                        auto units = Shop(seed, battery, wave, left, mask, prices);
+                        word(left);
+                        word(int(units.size()));
+                        ensure(!units.empty());
+                        int i = 0;
+                        for (const auto& u : units) {
+                            ensure(Valid(u.upgrades, mask));
+                            ensure(UnitPrice(u.kind, u.weapon, prices) >= 1 && Cost(u.upgrades, prices) >= 0);
+                            if (u.squad >= 0 && u.squad != i) {
+                                ensure(u.squad < i && units[u.squad].squad == u.squad);
+                                left -= EscortPrice;
+                            }
+                            left -= UnitPrice(u.kind, u.weapon, prices) + Cost(u.upgrades, prices) + Crowding(i++, rate, battery);
+                            word(u.kind);
+                            word(u.weapon);
+                            word(int(u.upgrades & 0x0fffffff));
+                            word(u.squad);
+                            word(Drills(u.upgrades));
+                        }
+                        ensure(left >= 0);
+                    }
+                }
+            }
+        }
     }
-    ensure_equals(CampaignDifficulty::ExtraEnemiesForParty(1, 0, 12, false, CampaignDifficulty::Rat), 0);
-    ensure_equals(CampaignDifficulty::ExtraEnemiesForParty(8, 0, 0, false, CampaignDifficulty::Rat), 0);
+    ensure_equals(digest, uint64_t(14609690834043637064ULL));
+}
+
+template <>
+template <>
+void campaign_test::test<11>() {
+    using namespace DifficultyDirector;
+    for (int option = 0; option < OptionCount; ++option) {
+        Plan plan = WithRank(0, option, limits[option]);
+        ensure_equals(GetRank(plan, option), limits[option]);
+        ensure(Valid(plan, 1 << option));
+        ensure(!Valid(plan, AllOptions ^ (1 << option)));
+        ensure_equals(WithRank(plan, option, 0), Plan(0));
+        ensure_equals(WithRank(plan, option, limits[option] + 1), Plan(-1));
+    }
+    ensure(!Valid(Plan(1) << 28, AllOptions));
+    ensure(!Valid(Plan(1) << 48, AllOptions));
+    ensure_equals(UnitPrice(5, 0), -1);
+    ensure_equals(UnitPrice(-1, -1), -1);
+    ensure_equals(Crowding(INT_MAX, 1, INT_MAX), INT_MAX);
+    ensure_equals(Budget(INT_MAX, INT_MAX, 0), INT_MAX);
+}
+
+namespace {
+using namespace DifficultyDirector;
+CampaignDifficulty::Sample Policy(int income, int price) {
+    CampaignDifficulty::Sample s;
+    s.humans = 1;
+    s.SetRates(DirectorRates::Pack(price, price, price, price, price, price, income));
+    return s;
+}
+}  // namespace
+
+template<> template<> void campaign_test::test<1>() {
+    for (int income = 0; income <= 4; ++income) {
+        auto s = Policy(income, 2);
+        ensure_equals("a solo player is the baseline", Credits(s), 0);
+        ensure_equals(Buy(Credits(s), Options(s), 31, s.rates), Plan(0));
+        ensure_equals(Recruit(s, 20, false, 0, 31, 0).recruits, 0);
+        ensure_equals(Recruit(s, 0, false, 0, 31, 0).remaining, 0);
+        ensure_equals(Options(s), AllOptions);
+    }
 }
 
 template<> template<> void campaign_test::test<2>() {
-    for (int humans = 2; humans <= 16; ++humans) {
-        const auto regular = CampaignDifficulty::ForPlayers(humans, false, CampaignDifficulty::CatOrDog, true, false);
-        const auto boss = CampaignDifficulty::ForPlayers(humans, true, CampaignDifficulty::CatOrDog, true, false);
-        ensure("boss durability is the principal scaling lever", boss.vitality > regular.vitality);
-        ensure("boss damage remains a gentler increase than effective health", boss.vitality > boss.damage);
-        ensure_equals("the normal difficulties never alter authored AI", regular.ai, 0.0f);
+    for (int income = 0; income <= 4; ++income) {
+        auto s = Policy(income, 0);
+        s.humans = 5;
+        s.bots = 11;
+        s.pressure = 1.5f;
+        int grant = Credits(s);
+        ensure_equals("positive growth cannot re-enable a disabled stat", Options(s), 0);
+        for (int price = 0; price <= 4; ++price) {
+            s.SetRates(Policy(income, price).rates);
+            ensure_equals("the price curve does not mint money", Credits(s), grant);
+            if (!income) ensure_equals(grant, 15);
+        }
     }
-    const auto ai_scaled = CampaignDifficulty::ForPlayers(4, true, CampaignDifficulty::CatOrDog, false, true, 5);
-    ensure_equals("AI scaling is independent from the stat checkbox", ai_scaled.vitality, 1.0f);
-    ensure("The AI checkbox permits a small selected-unit variation", ai_scaled.ai > 0.0f && ai_scaled.ai <= 0.01f);
+    for (int price = 0; price <= 4; ++price) {
+        const auto reference = Policy(0, price);
+        for (int income = 1; income <= 4; ++income) {
+            const auto s = Policy(income, price);
+            ensure_equals(Options(s), Options(reference));
+            ensure_equals(Buy(30, AllOptions, 11, s.rates), Buy(30, AllOptions, 11, reference.rates));
+        }
+    }
 }
 
 template<> template<> void campaign_test::test<3>() {
-    for (int rank = CampaignDifficulty::Rat; rank <= CampaignDifficulty::Wolf; ++rank) {
-        auto previous = CampaignDifficulty::ForPlayers(1, true, rank, true, true);
-        int previous_adds = 0;
-        for (int humans = 2; humans <= 128; ++humans) {
-            const auto current = CampaignDifficulty::ForPlayers(humans, true, rank, true, true);
-            ensure("durability never falls with another human", current.vitality >= previous.vitality);
-            ensure("damage never falls with another human", current.damage >= previous.damage);
-            ensure("armor is physical, not a multiplier", current.armor == 1.0f);
-            ensure("AI never falls with another human", current.ai >= previous.ai);
-            ensure("boss durability and damage have hard caps", current.vitality <= 6.0f && current.damage <= 1.225f);
-            ensure("armor and AI have hard caps", current.armor <= 1.9f && current.ai <= 0.03f);
-            const int adds = CampaignDifficulty::ExtraEnemiesForParty(humans, 0, 30, false, rank);
-            ensure("regular encounter additions have a hard cap", adds >= previous_adds && adds <= CampaignDifficulty::kRegularExtraCap);
-            ensure("boss bodyguards have a hard cap", CampaignDifficulty::ExtraEnemiesForParty(humans, 0, 1, true, rank) <= CampaignDifficulty::kBossExtraCap);
-            previous = current;
-            previous_adds = adds;
+    auto s = Policy(2, 2);
+    for (s.humans = 1; s.humans <= 128; ++s.humans) {
+        int previous = 0;
+        for (s.bots = 0; s.bots <= 128; ++s.bots) {
+            const int income = Credits(s);
+            ensure(income >= previous && income <= 60);
+            previous = income;
         }
     }
-    ensure("large parties have diminishing marginal scaling",
-        CampaignDifficulty::ExtraPlayers(6) - CampaignDifficulty::ExtraPlayers(5) <
-        CampaignDifficulty::ExtraPlayers(4) - CampaignDifficulty::ExtraPlayers(3));
+    ensure_equals(CampaignDifficulty::PartyAllyUnits(2, 0), CampaignDifficulty::PartyAllyUnits(1, 4));
+    ensure_equals(CampaignDifficulty::PartyAllyUnits(INT_MIN, INT_MIN), 0);
+    ensure_equals(CampaignDifficulty::PartyAllyUnits(INT_MAX, INT_MAX), 63 * 20);
+    auto extra = [](int humans) { return CampaignDifficulty::ExtraPlayersForParty(humans, 0); };
+    ensure("large parties taper off", extra(7) - extra(6) < extra(3) - extra(2));
 }
 
 template<> template<> void campaign_test::test<4>() {
-    ensure("weak regulars gain more numbers than strong regulars", CampaignDifficulty::ExtraEnemiesForParty(4, 0, 4, false, CampaignDifficulty::Rat) >
-        CampaignDifficulty::ExtraEnemiesForParty(4, 0, 4, false, CampaignDifficulty::Wolf));
-    ensure_equals("two humans do not duplicate a wolf boss", CampaignDifficulty::ExtraEnemiesForParty(2, 0, 1, true, CampaignDifficulty::Wolf), 0);
-    ensure_equals("three humans may face one same-species wolf bodyguard", CampaignDifficulty::ExtraEnemiesForParty(3, 0, 1, true, CampaignDifficulty::Wolf), 1);
-    ensure_equals("large wolf parties still add at most one wolf", CampaignDifficulty::ExtraEnemiesForParty(64, 0, 1, true, CampaignDifficulty::Wolf), 1);
-    ensure_equals("large dog bosses also retain the one-guard cap", CampaignDifficulty::ExtraEnemiesForParty(64, 0, 1, true, CampaignDifficulty::BigDog), 1);
-    ensure_equals("ordinary bosses gain one guard before they gain two", CampaignDifficulty::ExtraEnemiesForParty(3, 0, 1, true, CampaignDifficulty::CatOrDog), 1);
-    ensure_equals("ordinary bosses may gain two guards for a larger human party", CampaignDifficulty::ExtraEnemiesForParty(8, 0, 1, true, CampaignDifficulty::CatOrDog), 2);
-    ensure_equals("ordinary boss groups never exceed two guards", CampaignDifficulty::ExtraEnemiesForParty(64, 0, 1, true, CampaignDifficulty::CatOrDog), 2);
+    auto s = Policy(0, 0);
+    s.SetRates(DirectorRates::Pack(0, 0, 0, 0, 2, 0));
+    s.pressure = 4.0f;
+    for (int rank = CampaignDifficulty::Rat; rank <= CampaignDifficulty::Wolf; ++rank) {
+        auto first = Recruit(s, 12, false, rank, 4, 0);
+        ensure_equals(first.recruits, CampaignDifficulty::kRegularExtraCap);
+        ensure_equals(Recruit(s, 12, true, rank, 4, 0).recruits,
+                      rank >= CampaignDifficulty::BigDog ? 1 : CampaignDifficulty::kBossExtraCap);
+        auto reserved = Recruit(s, 12, false, rank, 4, first.recruits);
+        ensure_equals(reserved.remaining, first.remaining);
+        s.humans = 64;
+        s.bots = 16;
+        ensure_equals(Recruit(s, 12, false, rank, 4, 0).remaining, first.remaining);
+    }
+    s.SetRates(DirectorRates::Pack(4, 4, 4, 4, 0, 0, 4));
+    ensure_equals("disabled recruitment preserves money for upgrades", Recruit(s, 1, false, 0, 8, 0).remaining, Credits(s));
+    ensure_equals(Recruit(s, 10, false, 0, 8, 0).recruits, 0);
+    const auto retained = Recruit(s, 2, false, CampaignDifficulty::Rabbit, 8, 2);
+    ensure_equals(retained.recruits, 2);
+    ensure_equals(retained.remaining, Credits(s) * 2 - 4 - 5);
 }
 
 template<> template<> void campaign_test::test<5>() {
-    const auto rabbit = CampaignDifficulty::ForPlayers(4, false, CampaignDifficulty::Rabbit, true, false);
-    const auto wolf = CampaignDifficulty::ForPlayers(4, true, CampaignDifficulty::Wolf, true, false);
-    ensure("the unweighted rabbit stat helper preserves its curve", std::fabs(rabbit.vitality - 1.54825f) < 0.00001f);
-    ensure("the unweighted wolf stat helper preserves its curve", std::fabs(wolf.vitality - 3.4735f) < 0.00001f);
-    ensure_equals("three extra humans add three rabbit reinforcements",
-                  CampaignDifficulty::ExtraEnemiesForParty(4, 0, 4, false, CampaignDifficulty::Rabbit), 3);
-    ensure_equals("one human helper adds one enemy even to a large crowd", CampaignDifficulty::ExtraEnemiesForParty(2, 0, 30, false, CampaignDifficulty::Rat), 1);
-    ensure_equals("two human helpers add two enemies", CampaignDifficulty::ExtraEnemiesForParty(3, 0, 30, false, CampaignDifficulty::Rabbit), 2);
-    ensure_equals("a large original crowd cannot multiply the addition budget", CampaignDifficulty::ExtraEnemiesForParty(4, 0, 30, false, CampaignDifficulty::Rat), 3);
-    ensure_equals("larger human parties show diminishing count growth", CampaignDifficulty::ExtraEnemiesForParty(7, 0, 4, false, CampaignDifficulty::Rabbit), 4);
-    ensure_equals("strong-species groups retain a smaller count increase", CampaignDifficulty::ExtraEnemiesForParty(7, 0, 4, false, CampaignDifficulty::CatOrDog), 3);
-    ensure_equals("concurrent additions remain bounded without exhausting the chapter", CampaignDifficulty::kConcurrentExtraCap, 8);
-    ensure_equals("live hostile cap is unchanged", CampaignDifficulty::kActorCap, 32);
+    for (int field = 0; field < 6; ++field) {
+        const int shift = 3 * field;
+        int prices = Policy(2, 2).rates & ~(7 << shift);
+        for (int i = 0; i < OptionCount; ++i) {
+            auto option = Option(i);
+            Plan purchase = WithRank(0, i, limits[i]);
+            if (Category(option) == field) {
+                ensure_equals(Cost(purchase, prices), -1);
+                ensure_equals(Buy(100, 1 << i, 77, prices), Plan(0));
+            } else {
+                ensure_equals(Cost(purchase, prices), Cost(purchase, Policy(2, 2).rates));
+            }
+        }
+        ensure_equals(UnitPrice(1, -1, prices), 1);
+        ensure_equals(UnitPrice(5, -1, prices) < 0, field == DirectorRates::Species);
+        ensure_equals(UnitPrice(1, 0, prices) < 0, field == DirectorRates::Weapons);
+    }
 }
 
 template<> template<> void campaign_test::test<6>() {
-    ensure_equals("unspecified units never receive AI boosts", CampaignDifficulty::ForPlayers(32, true, CampaignDifficulty::Wolf, true, true).ai, 0.0f);
-    ensure_equals("small parties have no extra AI pressure", CampaignDifficulty::ForPlayers(3, true, CampaignDifficulty::Wolf, true, true, 5).ai, 0.0f);
-    ensure_equals(CampaignDifficulty::HumanAIAmount(4), 0.01f);
-    ensure_equals(CampaignDifficulty::HumanAIAmount(8), 0.02f);
-    ensure_equals(CampaignDifficulty::HumanAIAmount(16), 0.03f);
-    int selected = 0;
-    int traits[4] = {0, 0, 0, 0};
-    for (uint32_t id = 0; id < 256; ++id) {
-        const auto trait = CampaignDifficulty::TweakForUnit(id);
-        const auto chosen = CampaignDifficulty::ForPlayers(4, false, CampaignDifficulty::Rabbit, false, true, id);
-        const auto ordinary = CampaignDifficulty::ForPlayers(32, false, CampaignDifficulty::Rabbit, false, false, id);
-        ensure_equals("normal difficulties preserve every unit's authored AI", ordinary.ai, 0.0f);
-        if (trait != CampaignDifficulty::NoTweak) {
-            ++selected; ++traits[trait];
-            ensure_equals("a selected unit gets one modest tier", chosen.ai, 0.01f);
-        } else ensure_equals("most units receive no AI modifier", chosen.ai, 0.0f);
-        ensure_equals("party size cannot change a unit's trait", CampaignDifficulty::TweakForUnit(id), trait);
+    for (int rate = 1; rate <= 4; ++rate) {
+        int quote = Policy(2, rate).rates;
+        ensure(DirectorRates::Valid(quote));
+        ensure_equals(Cost(Plan(1) << Shift(Training), quote), 2);
+        ensure_equals(UnitPrice(1, 0, quote), 2);
+        ensure_equals(UnitPrice(1, 2, quote) - 1, Cost(WithRank(0, Armament, 2), quote));
+        ensure_equals(UnitPrice(1, 3, quote) - 1, Cost(WithRank(0, Armament, 3), quote));
+        if (rate == 1) continue;
+        int slow = Policy(2, rate - 1).rates;
+        for (int i = 0; i < OptionCount; ++i) {
+            auto p = WithRank(0, i, limits[i]);
+            ensure(Cost(p, quote) <= Cost(p, slow));
+        }
+        ensure(UnitPrice(5, -1, quote) < UnitPrice(5, -1, slow));
+        ensure(Crowding(7, rate, 11) < Crowding(7, rate - 1, 11));
     }
-    ensure_equals("only one in eight identities is selected", selected, 32);
-    for (int trait = 1; trait <= 3; ++trait) ensure("offensive traits are distributed", traits[trait] > 0);
 }
 
 template<> template<> void campaign_test::test<7>() {
-    const auto humans = CampaignDifficulty::ForParty(4, 0, false, CampaignDifficulty::Rabbit, true, false);
-    ensure("one human ally adds 2.1 percent regular damage",
-           std::fabs(CampaignDifficulty::ForParty(2, 0, false, CampaignDifficulty::Rabbit, true, false).damage - 1.021f) < .00001f);
-    ensure("one human ally adds 3.5 percent boss damage",
-           std::fabs(CampaignDifficulty::ForParty(2, 0, true, CampaignDifficulty::Wolf, true, false).damage - 1.035f) < .00001f);
-    const auto bots = CampaignDifficulty::ForParty(1, 3, false, CampaignDifficulty::Rabbit, true, false);
-    ensure("four humans receive more scaling than the previous unweighted curve", std::fabs(humans.vitality - 1.7484426f) < 0.00001f);
-    ensure("three friendly bots provide only modest additional scaling", std::fabs(bots.vitality - 1.1918875f) < 0.00001f);
-    ensure("equal headcounts distinguish humans from bots", humans.vitality > bots.vitality && humans.damage > bots.damage);
-    ensure("one human ally weighs four friendly bots",
-           std::fabs(CampaignDifficulty::ForParty(2, 0, true, CampaignDifficulty::Wolf, true, false).vitality -
-                     CampaignDifficulty::ForParty(1, 4, true, CampaignDifficulty::Wolf, true, false).vitality) < 0.00001f);
-    ensure_equals("a solo human remains unscaled", CampaignDifficulty::ForParty(1, 0, true, CampaignDifficulty::Wolf, true, true, 5).vitality, 1.0f);
-    ensure_equals("temporary empty rosters retain the neutral baseline", CampaignDifficulty::EffectivePartySize(0, 0), 1.0f);
-    ensure_equals("invalid negative counts cannot reduce authored difficulty", CampaignDifficulty::EffectivePartySize(-50, -50), 1.0f);
-    ensure_equals("extreme counts remain bounded without overflow", CampaignDifficulty::EffectivePartySize(std::numeric_limits<int>::max(), std::numeric_limits<int>::max()), 64.0f);
-    const auto off = CampaignDifficulty::ForParty(32, 32, true, CampaignDifficulty::Wolf, false, false);
-    ensure_equals(off.vitality, 1.0f);
-    ensure_equals(off.damage, 1.0f);
-    ensure_equals(off.armor, 1.0f);
-}
-
-template<> template<> void campaign_test::test<8>() {
-    ensure_equals("a solo human receives no additions", CampaignDifficulty::ExtraEnemiesForParty(1, 0, 4, false, CampaignDifficulty::Rabbit), 0);
-    ensure_equals("the first human ally adds one ordinary enemy", CampaignDifficulty::ExtraEnemiesForParty(2, 0, 4, false, CampaignDifficulty::Rabbit), 1);
-    ensure_equals("the first friendly bot also adds one ordinary enemy", CampaignDifficulty::ExtraEnemiesForParty(1, 1, 4, false, CampaignDifficulty::Rabbit), 1);
-    ensure_equals("the second human ally adds a second enemy", CampaignDifficulty::ExtraEnemiesForParty(3, 0, 4, false, CampaignDifficulty::Rabbit), 2);
-    ensure_equals("two bots contribute one human's count weight", CampaignDifficulty::ExtraEnemiesForParty(1, 2, 4, false, CampaignDifficulty::Rabbit), 1);
-    ensure_equals("three bots add two weak enemies", CampaignDifficulty::ExtraEnemiesForParty(1, 3, 4, false, CampaignDifficulty::Rabbit), 2);
-    ensure_equals("seven bots visibly add three weak enemies", CampaignDifficulty::ExtraEnemiesForParty(1, 7, 4, false, CampaignDifficulty::Rabbit), 3);
-    ensure_equals("seven bots add two stronger enemies", CampaignDifficulty::ExtraEnemiesForParty(1, 7, 4, false, CampaignDifficulty::CatOrDog), 2);
-    ensure_equals("the first bot also counts against stronger regulars", CampaignDifficulty::ExtraEnemiesForParty(1, 1, 4, false, CampaignDifficulty::Wolf), 1);
-    ensure_equals("original crowd size cannot multiply the count budget", CampaignDifficulty::ExtraEnemiesForParty(1, 7, 30, false, CampaignDifficulty::Rabbit), 3);
-    ensure_equals("four humans gain three weak enemies", CampaignDifficulty::ExtraEnemiesForParty(4, 0, 4, false, CampaignDifficulty::Rabbit), 3);
-    ensure_equals("the count curve falls off instead of matching every ally", CampaignDifficulty::ExtraEnemiesForParty(8, 0, 4, false, CampaignDifficulty::Rabbit), 4);
-    ensure_equals("ordinary bosses do not gain a guard for just one ally", CampaignDifficulty::ExtraEnemiesForParty(2, 0, 1, true, CampaignDifficulty::CatOrDog), 0);
-    ensure_equals("three bots can add one ordinary boss guard", CampaignDifficulty::ExtraEnemiesForParty(1, 3, 1, true, CampaignDifficulty::CatOrDog), 1);
-    ensure_equals("large-dog bosses wait beyond three bots", CampaignDifficulty::ExtraEnemiesForParty(1, 3, 1, true, CampaignDifficulty::BigDog), 0);
-    ensure_equals("large-dog bosses gain a guard at four bots", CampaignDifficulty::ExtraEnemiesForParty(1, 4, 1, true, CampaignDifficulty::BigDog), 1);
-    ensure_equals("wolf bosses wait beyond three bots", CampaignDifficulty::ExtraEnemiesForParty(1, 3, 1, true, CampaignDifficulty::Wolf), 0);
-    ensure_equals("wolf round-half boundary counts four bots", CampaignDifficulty::ExtraEnemiesForParty(1, 4, 1, true, CampaignDifficulty::Wolf), 1);
-    ensure_equals("the same wolf boundary holds for mixed humans and bots", CampaignDifficulty::ExtraEnemiesForParty(2, 2, 1, true, CampaignDifficulty::Wolf), 1);
-    ensure_equals("a human ally contributes exactly two bots to the count curve", CampaignDifficulty::ExtraEnemiesForParty(3, 0, 4, false, CampaignDifficulty::Rabbit), CampaignDifficulty::ExtraEnemiesForParty(2, 2, 4, false, CampaignDifficulty::Rabbit));
-    ensure_equals("missing original actors cannot produce reinforcements", CampaignDifficulty::ExtraEnemiesForParty(64, 64, 0, false, CampaignDifficulty::Rabbit), 0);
-    ensure_equals("invalid negative parties cannot produce reinforcements", CampaignDifficulty::ExtraEnemiesForParty(std::numeric_limits<int>::min(), std::numeric_limits<int>::min(), 4, false, CampaignDifficulty::Rabbit), 0);
-    ensure_equals("extreme counts cannot overflow or exceed the regular cap", CampaignDifficulty::ExtraEnemiesForParty(std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), 4, false, CampaignDifficulty::Rabbit), 6);
-    for (int rank = CampaignDifficulty::Rat; rank <= CampaignDifficulty::Wolf; ++rank) {
-        for (int humans = 1; humans <= 128; ++humans) {
-            int previous = 0, previous_boss = 0;
-            for (int bots = 0; bots <= 128; ++bots) {
-                const int additions = CampaignDifficulty::ExtraEnemiesForParty(humans, bots, 30, false, rank);
-                const int guards = CampaignDifficulty::ExtraEnemiesForParty(humans, bots, 1, true, rank);
-                ensure("additional bots cannot decrease the bounded reinforcement budget", additions >= previous && additions <= CampaignDifficulty::kRegularExtraCap);
-                ensure("another human cannot reduce the reinforcement budget", additions >= CampaignDifficulty::ExtraEnemiesForParty(humans - 1, bots, 30, false, rank));
-                ensure("boss guards remain monotonic and capped", guards >= previous_boss && guards <= (rank >= CampaignDifficulty::BigDog ? 1 : CampaignDifficulty::kBossExtraCap));
-                previous = additions;
-                previous_boss = guards;
+    for (int rate = 1; rate <= 4; ++rate) {
+        const int prices = Policy(0, rate).rates;
+        for (int credits = 0; credits <= 60; ++credits) {
+            for (int seed = 0; seed < 24; ++seed) {
+                auto p = Buy(credits, AllOptions, seed, prices);
+                const int paid = Cost(p, prices);
+                ensure(paid >= 0 && paid <= credits);
+                ensure_equals(p, Buy(credits, AllOptions, seed, prices));
+                for (int i = 0; i < OptionCount; ++i) {
+                    auto next = WithRank(p, i, GetRank(p, i) + 1);
+                    ensure(next < 0 || Cost(next, prices) > credits);
+                }
+                const auto f = Factors(p);
+                ensure(f.vitality >= 1 && f.vitality <= 3.65f);
+                ensure(f.damage >= 1 && f.damage <= 1.2f);
+                ensure(f.ai >= 0 && f.ai <= .06f);
+                ensure_equals(f.armor, 1.f);
             }
         }
     }
 }
 
-template<> template<> void campaign_test::test<9>() {
-    ensure_equals("bot count alone does not unlock the human AI tier", CampaignDifficulty::ForParty(1, 63, true, CampaignDifficulty::Wolf, true, true, 5).ai, 0.0f);
-    ensure_equals("bots cannot cross the first human-only AI tier", CampaignDifficulty::ForParty(3, 63, true, CampaignDifficulty::Wolf, true, true, 5).ai, 0.0f);
-    ensure_equals("four humans unlock the rare one-percent tier", CampaignDifficulty::ForParty(4, 32, true, CampaignDifficulty::Wolf, false, true, 5).ai, 0.01f);
-    ensure_equals("eight humans unlock the rare two-percent tier", CampaignDifficulty::ForParty(8, 0, true, CampaignDifficulty::Wolf, false, true, 5).ai, 0.02f);
-    ensure_equals("sixteen humans unlock the rare three-percent tier", CampaignDifficulty::ForParty(16, 0, true, CampaignDifficulty::Wolf, false, true, 5).ai, 0.03f);
-    for (int rank = CampaignDifficulty::Rat; rank <= CampaignDifficulty::Wolf; ++rank) {
-        auto previous = CampaignDifficulty::ForParty(1, 0, true, rank, true, true, 5);
-        for (int humans = 1; humans <= 128; ++humans) {
-            const auto current = CampaignDifficulty::ForParty(humans, humans, true, rank, true, true, 5);
-            ensure("mixed party durability is monotonic and capped", current.vitality >= previous.vitality && current.vitality <= 6.0f);
-            ensure("mixed party damage is monotonic and capped", current.damage >= previous.damage && current.damage <= 1.225f);
-            ensure("mixed parties do not gain an artificial armor multiplier", current.armor == 1.0f);
-            ensure("AI retains its human-only cap", current.ai <= 0.03f);
-            previous = current;
-        }
+template<> template<> void campaign_test::test<8>() {
+    for (int rate = 0; rate <= 4; ++rate) {
+        auto s = Policy(2, rate);
+        s.humans = 2;
+        s.pressure = -0.25f;
+        int discounted = Credits(s);
+        s.pressure = 0;
+        ensure(discounted < Credits(s));
+        auto base = Factors(0);
+        ensure_equals(base.vitality, 1.f);
+        ensure_equals(base.damage, 1.f);
+        ensure_equals(base.ai, 0.f);
     }
+}
+
+template<> template<> void campaign_test::test<9>() {
+    const int quote = Policy(0, 1).rates;
+    Plan ai = WithRank(WithRank(0, Training, 1), Judgment, 1);
+    Plan stats = WithRank(WithRank(0, Endurance, 1), Power, 1);
+    ensure_equals(Cost(ai, quote), 4);
+    ensure_equals(Cost(stats, quote), 3);
+    ensure_equals(Cost(ai | stats, quote), 7);
+    ensure_equals(Factors(ai).ai, .012f);
+    ensure_equals(Factors(stats).damage, 1.025f);
+    ensure(!DirectorRates::Valid(-1));
+    ensure(!DirectorRates::Valid(1 << 21));
+    for (int i = 0; i < 7; ++i) ensure(!DirectorRates::Valid(5 << (3 * i)));
+    ensure(Shop(2, 4, 1, 20, AllOptions, 5).empty());
+    ensure(Shop(2, 4, 1, 0, AllOptions, quote).empty());
 }
 }

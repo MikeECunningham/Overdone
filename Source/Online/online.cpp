@@ -995,8 +995,7 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_wor
     }
 
     if (!local_only_session_ && OnlineUtility::HasActiveIncompatibleMods()) {
-        LOGE << "Online multiplayer was enabled despite using unsupported mods, this might cause issues!" << std::endl;
-        LOGE << "Incompatible mods: " << OnlineUtility::GetActiveIncompatibleModsString() << std::endl;
+        LOGW << "Mods without declared multiplayer support: " << OnlineUtility::GetActiveIncompatibleModsString() << std::endl;
     }
 
     if (!adopting_world && !SessionSaves::Loading()) SessionMods::Clear();

@@ -11,7 +11,7 @@ from .scenarios import script_errors
 
 
 def session_mod_state(ctx):
-    fixture = Path("test/mods/session-rules").resolve()
+    fixture = Path(__file__).resolve().parents[2] / "test/mods/session-rules"
     mods = [str(fixture)]
 
     def start(name, port, bundles):
@@ -28,8 +28,40 @@ def session_mod_state(ctx):
     def card(inst, slot):
         return Path(inst.writedir, "Data/SessionSaves", f"slot{slot}.json")
 
+    account = '"session-rules","silver","team:1"'
+    def balances(inst, target="menu"):
+        return tuple(float(_probe(inst, f"SessionWalletBalance({account},{pending})", target))
+                     for pending in ("false", "true"))
+
     host = start("host", 28974, mods)
     _code(host, f'LobbyBeginHost();LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);')
+    slot = _rows(host)[0]["id"]
+    stat = f'"session-rules",{slot},"speed"'
+    # Fill the mod's allowance without transmitting a giant bridge command.
+    # Check both directions and make sure a rejection leaves the old data intact.
+    large = ('string pad="x"; for(int i=0;i<16;++i)pad+=pad; JSON book;'
+             'book.getRoot()["pad"]=JSONValue(pad.substr(0,65515));'
+             'SessionSetModData("session-rules",book.writeString());')
+    _code(host, large)
+    assert _probe(host, 'SessionGetModData("session-rules").length()>65515') == "true"
+    assert _probe(host, f'SessionWalletCredit({account},1.0)') == "false"
+    assert _probe(host, f'SessionSetStatModifier({stat},3)') == "false"
+    assert balances(host) == (0., 0.) and _probe(host, f'SessionStatModifier({stat})') == "0"
+    assert set_data(host, {})
+    assert _probe(host, f'SessionSetStatModifier({stat},3)') == "true"
+    assert _probe(host, f'SessionSetStatModifier({stat},51)') == "false"
+    assert _probe(host, f'SessionSetStatModifier("session-rules",{slot},"imaginary",1)') == "false"
+    assert _probe(host, f'SessionStatModifier({stat})') == "3"
+    assert balances(host) == (0., 0.)
+    assert _probe(host, f'SessionWalletCredit({account},12.5)') == "true"
+    assert _probe(host, f'SessionWalletCredit({account},3.0,true)') == "true"
+    assert _probe(host, f'SessionWalletSpend({account},13.0)') == "false"
+    assert _probe(host, 'SessionWalletCredit("missing","silver","team:1",1.0)') == "false"
+    assert _probe(host, 'SessionWalletCredit("session-rules","","team:1",1.0)') == "false"
+    assert _probe(host, 'SessionWalletCredit("session-rules","silver","team:2",1.0)') == "true"
+    _code(host, large)
+    assert get(host) == {}
+    assert balances(host) == (12.5, 3.)
     data = {"chapter": 7, "roster": ["lead", "guest"]}
     assert set_data(host, data)
     assert _probe(host, 'SessionSetModData("missing","{}")') == "false"
@@ -53,6 +85,22 @@ def session_mod_state(ctx):
     guest.bridge.call("connect", ip="127.0.0.1:28974")
     guest.bridge.wait(lambda: len(_rows(guest)) == 2 and get(guest) == data, 30, what="mod data at join")
     assert not set_data(guest, {"chapter": 99})
+    assert _probe(guest, f'SessionStatModifier({stat})') == "3"
+    assert _probe(guest, f'SessionSetStatModifier({stat},5)') == "false"
+    assert _probe(host, f'SessionSetStatModifier({stat},2)') == "true"
+    guest.bridge.wait(lambda: _probe(guest, f'SessionStatRank({slot},"speed")') == "2",
+                      10, what="slot modifiers update independently of script writes")
+    assert balances(guest) == (12.5, 3.)
+    assert _probe(guest, f'SessionWalletCredit({account},100.0)') == "false"
+    assert _probe(guest, f'SessionWalletSpend({account},1.0)') == "false"
+    assert _probe(host, f'SessionWalletLose({account},.5)') == "true"
+    assert _probe(host, f'SessionWalletCommit({account})') == "true"
+    assert _probe(host, f'SessionWalletSpend({account},4.0)') == "true"
+    assert _probe(host, f'SessionWalletCredit({account},5.0,true)') == "true"
+    assert _probe(host, f'SessionWalletDiscard({account})') == "true"
+    guest.bridge.wait(lambda: balances(guest) == (11., 0.), 15, what="currency changes without script writes")
+    assert get(guest) == data
+    assert _probe(host, f'SessionWalletCredit({account},1.5,true)') == "true"
     data["chapter"] += 1
     assert set_data(host, data)
     guest.bridge.wait(lambda: get(guest) == data, 15, what="live mod data update")
@@ -61,7 +109,19 @@ def session_mod_state(ctx):
     _ready(guest, FIRST)
     host.bridge.wait(lambda: card(host, 0).is_file(), 30, what="autosave with mod data")
     saved = json.loads(card(host, 0).read_text())
-    assert saved["version"] == 2 and saved["session_mods"]["session-rules"] == {"version": "1", "data": data}
+    wallets = {"silver": {"team:1": {"held": 11., "pooled": 1.5, "serial": 1, "amount": 2.5},
+                          "team:2": {"held": 1., "pooled": 0., "serial": 0, "amount": 0.}}}
+    assert saved["version"] == 2 and saved["session_mods"]["session-rules"] == {
+        "version": "1", "data": data, "wallets": wallets, "modifiers": {str(slot): {"speed": 2}}}
+    assert balances(guest, "level") == (11., 1.5)
+    def rank(peer):
+        actor = next(p["avatar_id"] for p in _rows(peer) if p["host"])
+        return _probe(peer, f'ReadCharacterID({actor}).GetIntVar("progression_speed")', "level")
+    for peer in (host, guest):
+        peer.bridge.wait(lambda: rank(peer) == "2", 10, what="modified avatar")
+    assert _probe(host, f'SessionSetStatModifier({stat},0)', "level") == "true"
+    for peer in (host, guest):
+        peer.bridge.wait(lambda: rank(peer) == "0", 10, what="removed modifier")
     assert saved["rules"]["mode_settings"][CAMPAIGN]["session-rules.duration"] == 2
 
     guest.stop()
@@ -70,27 +130,38 @@ def session_mod_state(ctx):
     dest = card(cold, 0)
     dest.parent.mkdir(exist_ok=True, parents=True)
     dest.write_text(json.dumps(saved))
-    for slot, broken, expected in [(1, "version", "Incompatible save version for mod session-rules"),
+    for slot, broken, expected in [(3, "stat", "Invalid session data for mod session-rules"),
+                                   (6, "wallet", "Invalid session data for mod session-rules"),
+                                   (1, "version", "Incompatible save version for mod session-rules"),
                                    (2, "missing", "Enable the required mod unavailable-fixture")]:
         candidate = json.loads(json.dumps(saved))
         sections = candidate["session_mods"]
-        if broken == "version":
+        if broken == "stat":
+            sections["session-rules"]["modifiers"]["1"] = {"speed": -100}
+        elif broken == "wallet":
+            sections["session-rules"]["wallets"]["silver"]["team:1"]["held"] = -1
+        elif broken == "version":
             sections["session-rules"]["version"] = "2"
         else:
             sections["unavailable-fixture"] = sections.pop("session-rules")
         card(cold, slot).write_text(json.dumps(candidate))
         assert _probe(cold, f"SessionLoad({slot})") == "false"
-        assert expected in _probe(cold, "SessionSaveStatus()")
+        status = _probe(cold, "SessionSaveStatus()")
+        assert expected in status, (broken, status)
         assert not cold.bridge.status()["online"]["active"]
     assert _probe(cold, "SessionLoad(0)") == "true"
     cold.bridge.wait(lambda: cold.bridge.status()["online"]["lobby_waiting"] and get(cold) == data,
                      20, what="cold restore with custom state")
+    assert balances(cold) == (11., 1.5)
+    assert _probe(cold, f'SessionStatModifier({stat})') == "2"
     assert _probe(cold, 'LobbyGetModeSetting("session-rules.duration")') == "2"
     data["roster"].append("edited in restored lobby")
     assert set_data(cold, data)
     _code(cold, "LobbyStart();")
     _ready(cold, FIRST)
     assert get(cold, "level") == data
+    assert balances(cold, "level") == (11., 1.5)
+    cold.bridge.wait(lambda: rank(cold) == "2", 10, what="stat modifier restored on the same seat")
     assert not script_errors(cold), script_errors(cold)
     # Old offline cards always serialized stock module defaults, even if the
     # player never used either system. Test restoring one with both switched off.
@@ -123,5 +194,5 @@ def session_mod_state(ctx):
     _code(cold, "LobbyStart();")
     _ready(cold, FIRST)
     assert not script_errors(cold), script_errors(cold)
-    return {"passed": True, "metrics": {"schema_mismatch": True, "late_join": True, "guest_read_only": True,
+    return {"passed": True, "metrics": {"wallets": True, "schema_mismatch": True, "late_join": True, "guest_read_only": True,
                                         "live_update": True, "save_version": 2, "cold_restore": True}, "notes": []}

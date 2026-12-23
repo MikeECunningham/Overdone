@@ -738,47 +738,45 @@ void DrawSettingsImGui(SceneGraph* scenegraph, ImGuiSettingsType type) {
             int armor_choice = rule == 2 ? 1 : rule == 1 ? 2 : 0;
             if (ImGui::Combo("Armor protection", &armor_choice, models, 3))
                 SetMatchSetting("armor_localized", armor_choice == 1 ? "2" : armor_choice == 2 ? "1" : "0");
-            if (scaling_available && config["difficulty_scaling"].toBool()) {
-                auto factor = [](const char* label, const char* key) {
-                    bool enabled = config[key].toBool();
-                    if (ImGui::Checkbox(label, &enabled)) SetMatchSetting(key, enabled ? "true" : "false");
-                };
-                ImGui::Separator();
-                factor("Party stats and reinforcements", "campaign_mp_scaling");
-                factor("Physical armor", "campaign_armor_scaling");
-                factor("Weapons for extra enemies", "campaign_weapon_scaling");
+            if (scaling_available && session->IsActive() && config["difficulty_scaling"].toBool()) {
                 const char* rates[] = {"Off", "Gentle", "Standard", "Brisk", "Nightmare"};
                 const ImVec4 colors[] = {{.45f,.45f,.45f,1},{.29f,.92f,.53f,1},{1,.84f,.24f,1},{.75f,0,0,1},{.58f,.29f,.91f,1}};
-                auto rate_buttons = [&](const char* label, const char* key, bool ai) {
+                auto rate_buttons = [&](const char* label, const char* key) {
                     ImGui::TextUnformatted(label);
-                    int selected = ai ? (config["campaign_ai_scaling"].toBool() ? config[key].toNumber<int>() : 0) : Online::Instance()->ModeSetting(key);
+                    int selected = session->ModeSetting(key);
                     ImGui::PushID(key);
                     for (int i=0;i<5;++i) {
                         if (i) ImGui::SameLine();
                         ImGui::PushStyleColor(ImGuiCol_Button, i == selected ? colors[i] : ImVec4(.1f,.1f,.1f,1));
                         ImGui::PushStyleColor(ImGuiCol_Text, i == selected && i < 3 ? ImVec4(.05f,.05f,.05f,1) : ImVec4(1,1,1,1));
                         if (ImGui::Button(rates[i])) {
-                            if (ai) { SetMatchSetting(key,std::to_string(i)); SetMatchSetting("campaign_ai_scaling",i ? "true" : "false"); }
-                            else Online::Instance()->SetModeSetting(key,i,MatchSettingsActor());
+                            Online::Instance()->SetModeSetting(key, i, MatchSettingsActor());
                         }
                         ImGui::PopStyleColor(2);
                     }
                     ImGui::PopID();
                 };
-                rate_buttons("AI scaling","campaign_ai_scaling_rate",true);
-                if (Online::Instance()->IsActive()) {
-                    auto progression = [&](const char* label, const char* key) { rate_buttons(label,key,false); };
-                    ImGui::Separator();
-                    progression("Active time", "challenge_time");
-                    if (!Online::Instance()->LobbyCampaign().empty() && Online::Instance()->LobbyCampaign() != "com-wolfire-sandbox-levels")
-                        progression("Level / match completion", "challenge_round");
-                    const char* performance_modes[] = {"Off", "On win", "On loss", "Forced-50"};
-                    int performance = Online::Instance()->ModeSetting("challenge_performance");
-                    if (ImGui::Combo("Performance scaling", &performance, performance_modes, 4))
-                        Online::Instance()->SetModeSetting("challenge_performance", performance, MatchSettingsActor());
-                    if (performance) progression("Performance strength", "challenge_performance_rate");
-                    ImGui::TextDisabled("Loss = all human teammates down.");
-                }
+                ImGui::Separator();
+                ImGui::TextDisabled("Budget growth - higher adds more credits");
+                rate_buttons("Party size", "challenge_party");
+                rate_buttons("Active time", "challenge_time");
+                rate_buttons(session->IsSurvivalMode() ? "Batteries cleared" : session->IsCampaignPlayMode() ? "Levels completed"
+                                                                                                             : "Matches completed",
+                             "challenge_round");
+                const char* performance_modes[] = {"Off", "On win", "On loss", "Forced-50"};
+                int performance = session->ModeSetting("challenge_performance");
+                if (ImGui::Combo("Performance", &performance, performance_modes, 4))
+                    Online::Instance()->SetModeSetting("challenge_performance", performance, MatchSettingsActor());
+                if (performance) rate_buttons("Performance rate", "challenge_performance_rate");
+                ImGui::Separator();
+                ImGui::TextDisabled("Purchase costs - higher buys more per credit");
+                rate_buttons("AI training", "challenge_ai");
+                rate_buttons("Combat stats", "challenge_stats");
+                rate_buttons("Armor", "challenge_armor");
+                rate_buttons("Weapons", "challenge_weapons");
+                if (session->IsSurvivalMode() || session->IsCampaignPlayMode())
+                    rate_buttons("Extra enemies", "challenge_count");
+                if (session->IsSurvivalMode()) rate_buttons("Species", "challenge_species");
             }
             float speed = config["global_time_scale_mult"].toNumber<float>();
             if (ImGui::SliderFloat("Game speed", &speed, 0.5f, 1.0f)) SetMatchSetting("global_time_scale_mult", std::to_string(speed));

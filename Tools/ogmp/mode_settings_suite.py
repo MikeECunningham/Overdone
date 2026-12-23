@@ -275,7 +275,7 @@ def mode_settings_lobby(ctx):
     guest = ctx.instance("mode_forms_guest", width=800, height=600,
                          keys={**RENDER_KEYS, "mp_port": "28005"})
     # A host-only build should appear under its parent, beside the stock layout.
-    parent = "Data/Levels/starters/scrubby_hills_fall.xml"
+    parent = "Data/Levels/Project60/4_red_hills.xml"
     variant = "Data/Levels/LobbyVariant.xml"
     saved_map = Path(host.writedir, variant)
     saved_map.parent.mkdir(parents=True, exist_ok=True)
@@ -305,7 +305,7 @@ def mode_settings_lobby(ctx):
     def picker_round_trip(peer):
         # Selecting a game opens the root. Browsing an archetype alone must
         # leave both selections intact until a variant is chosen.
-        click(peer, "##lobby_browser", .88, .25)
+        click(peer, "##lobby_browser", .775, .25)
         wait(lambda: _probe(peer, "LobbyGetMode()") == "deathmatch", "PvP opens on Deathmatch")
         selected_map = _probe(peer, "LobbyGetMap()")
         click(peer, "##lobby_cards", .30)
@@ -315,18 +315,18 @@ def mode_settings_lobby(ctx):
         assert _probe(peer, "LobbyGetMap()") == selected_map
         click(peer, "##lobby_browser", .09, .74)
         wait(lambda: _probe(peer, "lobby_page == lp_root") == "true", "choosing a mode variant closes the picker")
-        click(peer, "##lobby_cards", .70)
+        click(peer, "##lobby_cards", .50)
         wait(lambda: panel(peer, "options"), "choosing a mode reveals its settings")
         click(peer, "##lobby_cards", .10)
         wait(lambda: not panel(peer, "options"), "returning to game cards hides options")
         assert selected_map and _probe(peer, "LobbyGetMap()") == selected_map
-        click(peer, "##lobby_browser", .88, .25)
-        click(peer, "##lobby_cards", .70)
+        click(peer, "##lobby_browser", .775, .25)
+        click(peer, "##lobby_cards", .50)
         wait(lambda: panel(peer, "options"), "reselecting the same game restores its settings")
         peer.bridge.call("pointer", enabled=False)
 
         if peer is host:
-            click(peer, "##lobby_cards", .50)
+            click(peer, "##lobby_cards", .70)
             click(peer, "##lobby_browser", .28, .27)  # First map after Random
             wait(lambda: _probe(peer, "lobby_archetype") == "0", "starter map variants expanded")
             assert _probe(peer, "LobbyGetMap()") == parent
@@ -337,7 +337,7 @@ def mode_settings_lobby(ctx):
             click(peer, "##lobby_browser", .70, .74)
             wait(lambda: _probe(peer, 'lobby_page == lp_root && LobbyGetLayout() == 3') == "true", "PVP Weapons selected")
             assert _probe(peer, "LobbyGetMap()") == parent
-            click(peer, "##lobby_cards", .50)
+            click(peer, "##lobby_cards", .70)
             click(peer, "##lobby_browser", .28, .27)
             wait(lambda: _probe(peer, "lobby_archetype") == "0", "map layouts reopened")
             ctx.shot(peer, "map_layouts")
@@ -353,7 +353,7 @@ def mode_settings_lobby(ctx):
     assert "Players" in forms(host) and "Players" not in forms(guest)
     _code(guest, "LobbyOpen(lp_difficulty);")
     wait(lambda: _probe(guest, "lobby_page == lp_root") == "true", "no difficulty options before selection")
-    click(guest, "##lobby_cards", .70)
+    click(guest, "##lobby_cards", .50)
     wait(lambda: panel(guest, "options"), "guest can inspect hosting options before selection")
     assert _probe(guest, "lobby_options is null") == "true"
     guest.bridge.call("pointer", enabled=False)
@@ -366,11 +366,14 @@ def mode_settings_lobby(ctx):
     _code(guest, 'SetConfigValueBool("oo_arena_random",false);')
     assert _probe(guest, 'GetConfigValueBool("oo_arena_random")') == "true", "guest changed the host's Arena randomizer"
     assert _probe(host, 'GetConfigValueBool("oo_arena_random")') == "true"
-    assert _probe(host,'GetConfigValueInt("campaign_ai_scaling_rate")') == "2"
-    _code(host,'SetConfigValueInt("campaign_ai_scaling_rate",4);')
-    wait(lambda:_probe(guest,'GetConfigValueInt("campaign_ai_scaling_rate")') == "4","Nightmare AI rate reaches guest")
-    _code(guest,'SetConfigValueInt("campaign_ai_scaling_rate",1);')
-    assert _probe(guest,'GetConfigValueInt("campaign_ai_scaling_rate")') == "4","guest changed host AI strength"
+    for key in ("party", "stats", "weapons", "armor", "ai"):
+        assert _probe(host, f'LobbyGetModeSetting("challenge_{key}")') == "2"
+        assert _probe(host, f'LobbySetModeSetting("challenge_{key}",4)') == "true"
+        wait(lambda: _probe(guest, f'LobbyGetModeSetting("challenge_{key}")') == "4", f"{key} reaches guest")
+        assert _probe(guest, f'LobbySetModeSetting("challenge_{key}",1)') == "false"
+        assert _probe(host, f'LobbySetModeSetting("challenge_{key}",5)') == "false"
+    assert _probe(host, 'LobbySetModeSetting("challenge_count",3)') == "false"
+    assert _probe(host, 'LobbySetModeSetting("challenge_species",3)') == "false"
     wait(lambda: _probe(guest, 'GetConfigValueBool("difficulty_scaling")') == "true", "Scaling master mode reaches the guest")
     _code(guest, 'SetConfigValueBool("difficulty_scaling",false);')
     assert _probe(guest, 'GetConfigValueBool("difficulty_scaling")') == "true", "guest changed global difficulty mode"
@@ -428,14 +431,14 @@ def mode_settings_lobby(ctx):
     _code(host,'SwitchSettingsScreen("Difficulty");')
     for rate in (1,4):
         _code(host,'for(uint i=0;i<controller_items.length();++i){IMElement@ e=controller_items[i];'
-              f'if(e.getName()=="rate_campaign_ai_scaling_rate_{rate}")'+'{vec2 p=e.getScreenPosition();'
+              f'if(e.getName()=="rate_challenge_party_{rate}")'+'{vec2 p=e.getScreenPosition();'
               'SetConfigValueString("test_rate_box",""+(p.x+e.getSizeX()*screenMetrics.GUItoScreenXScale*.5f)+"|"+'
               '(p.y+e.getSizeY()*screenMetrics.GUItoScreenYScale*.5f));break;}}')
         x,y=map(float,_probe(host,'GetConfigValueString("test_rate_box")').split("|"))
         for buttons in (0,1,0):
             host.bridge.call("pointer",x=int(x),y=int(y),buttons=buttons);time.sleep(.15)
-        wait(lambda:_probe(host,'GetConfigValueInt("campaign_ai_scaling_rate")') == str(rate),"mouse selects AI rate card")
-        wait(lambda:_probe(guest,'GetConfigValueInt("campaign_ai_scaling_rate")') == str(rate),"card rate reaches read-only guest")
+        wait(lambda:_probe(host,'LobbyGetModeSetting("challenge_party")') == str(rate),"mouse selects party rate card")
+        wait(lambda:_probe(guest,'LobbyGetModeSetting("challenge_party")') == str(rate),"card rate reaches read-only guest")
     host.bridge.call("pointer",enabled=False)
     ctx.shot(host,"difficulty_rate_cards_settings")
     host.bridge.call("menu",script="multiplayer_lobby.as")
@@ -879,19 +882,27 @@ def lobby_tooltips(ctx):
 
 
 def performance_solo(ctx):
-    """Scaling activates the same private authority for a direct solo launch."""
+    """Campaign Scaling tracks a solo defeat, retry relief and an earned win."""
     inst = ctx.instance("performance_solo", width=960, height=540,
                         keys={**RENDER_KEYS, "mp_port": "28034", "difficulty_scaling": "true",
                               "campaign_mp_scaling": "false", "campaign_ai_scaling": "false",
                               "campaign_armor_scaling": "false", "campaign_weapon_scaling": "false",
-                              "player_invincible": "true"})
+                              "player_invincible": "true", "show_difficulty_readout": "true"})
     bridge = inst.bridge
     wait = lambda predicate, label: bridge.wait(predicate, 30, step=0.08, what=label)
     assert not bridge.status()["online"]["active"]
-    bridge.call("load_level", path=SANDBOX_MAP)
-    _ready(inst)
+    def start():
+        _main_play(inst)
+        # Time accrues from the first active frame. Disable it in the lobby
+        # so this test can measure just the performance contribution.
+        _code(inst, f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","{CAMPAIGN_LEVEL}",false);'
+              'LobbySetModeSetting("challenge_time",0);StartSelectedLobbyMap();')
+        _ready(inst, CAMPAIGN_LEVEL)
+        _skip(inst)
+
+    start()
     wait(lambda: bridge.status()["online"]["hosting"] and len(_rows(inst)) == 1,
-         "direct solo Scaling adopts a private local session")
+         "solo campaign has a private host")
     _code(inst, 'for(int i=0;i<GetNumCharacters();++i){MovementObject@ c=ReadCharacter(i);'
           'c.static_char=true;c.Execute("combat_allowed=false;hostile=false;invincible=true;");}', "level")
     assert _probe(inst, 'LobbySetModeSetting("challenge_time",0)', "level") == "true"
@@ -905,7 +916,7 @@ def performance_solo(ctx):
     wait(lambda: math.isclose(pressure(), -0.025, abs_tol=1e-5), "sole human loss enables one local retry ease")
     _code(inst, 'Recover();', human)
     time.sleep(0.5)
-    _code(inst, 'Reset();', "level", "level_specific")  # dismiss the map's normal defeat GUI on retry
+    _skip(inst)
     _code(inst, 'Online_ChallengeEncounterWin("solo_retry");', "level")
     wait(lambda: math.isclose(pressure(), 0.08, abs_tol=1e-5), "solo win clears local relief and increases general pressure")
     _code(inst, 'Online_ChallengeEncounterWin("solo_retry");', "level")
@@ -953,24 +964,23 @@ def performance_solo(ctx):
              'SetConfigValueString("test_mode_setting_probe",names);SaveConfig();')
     labels = dict(line.split(": ", 1) for line in
                   (Path(inst.writedir) / "Data/config.txt").read_text().splitlines() if ": " in line)["test_mode_setting_probe"].split("|")
-    for label in ("Difficulty mode", "Starting preset", "Armor protection", "Party stats and reinforcements", "Physical armor",
-                  "Weapons for extra enemies", "Performance scaling"):
+    for label in ("Difficulty mode", "Starting preset", "Armor protection", "Performance"):
         assert label in labels, (label, labels)
     personal('string names;for(uint i=0;i<controller_items.length();++i)names+=controller_items[i].getName()+"|";'
              'SetConfigValueString("test_mode_setting_cards",names);')
     cards=personal_probe('GetConfigValueString("test_mode_setting_cards")').split("|")
-    for key in ("campaign_ai_scaling_rate","challenge_time","challenge_performance_rate"):
+    for key in ("challenge_party", "challenge_ai", "challenge_stats", "challenge_armor", "challenge_weapons", "challenge_time", "challenge_performance_rate"):
         for rate in range(5):
             assert f"rate_{key}_{rate}" in cards, (key, rate, cards)
     for rate in (4,0):
-        personal('IMMessage m("difficulty_rate");m.addString("campaign_ai_scaling_rate");'
+        personal('IMMessage m("difficulty_rate");m.addString("challenge_ai");'
                  f'm.addInt({rate});imGUI.receiveMessage(m);')
-        wait(lambda: personal_probe('GetConfigValueInt("campaign_ai_scaling_rate")') == str(rate),
+        wait(lambda: personal_probe('LobbyGetModeSetting("challenge_ai")') == str(rate),
              "actual AI card callback edits the live host rate")
-        assert personal_probe('GetConfigValueBool("campaign_ai_scaling")') == str(rate != 0).lower()
-    personal('IMMessage m("option_changed");m.addString("Performance scaling");m.addString("On win");imGUI.receiveMessage(m);')
+        assert personal_probe('LobbyGetModeSetting("challenge_party")') == "0"
+    personal('IMMessage m("option_changed");m.addString("Performance");m.addString("On win");imGUI.receiveMessage(m);')
     wait(lambda: personal_probe('""+LobbyGetModeSetting("challenge_performance")') == "1", "actual performance dropdown edits live host rule")
-    personal('IMMessage m("option_changed");m.addString("Performance scaling");m.addString("Forced-50");imGUI.receiveMessage(m);')
+    personal('IMMessage m("option_changed");m.addString("Performance");m.addString("Forced-50");imGUI.receiveMessage(m);')
     wait(lambda: personal_probe('""+LobbyGetModeSetting("challenge_performance")') == "3", "performance dropdown restores Forced50")
     assert math.isclose(pressure(), 0.08, abs_tol=1e-5), "live rule edit repriced an already credited victory"
     ctx.shot(inst, "actual_game_difficulty_settings")
@@ -991,9 +1001,8 @@ def performance_solo(ctx):
     wait(private_closed, "private run closes to the main menu without immediate re-adoption")
     metrics["private_close_transition"] = closed_states
     _code(inst, 'SetConfigValueBool("difficulty_scaling",true);')
-    bridge.call("load_level", path=SANDBOX_MAP)
-    _ready(inst)
-    wait(lambda: bridge.status()["online"]["hosting"], "fresh direct solo run is adopted")
+    start()
+    wait(lambda: bridge.status()["online"]["hosting"], "fresh solo campaign starts")
     fresh = bridge.status()["online"]["challenge"]
     assert fresh["pressure"] == 0 and fresh["wipes"] == [] and fresh["wipe_serial"] == 0, fresh
     assert not any("solo_retry" in key for key in fresh["encounters"]), fresh

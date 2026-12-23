@@ -7,6 +7,7 @@ from .campaign_scaling_suite import RENDER_KEYS
 from .mode_settings_suite import SANDBOX_MAP, _code, _probe
 from .newcampaign_local_suite import _join_pad, _ready, _rows
 from .scenarios import script_errors
+from .survival_suite import _resume
 
 
 def survival_rewards(ctx):
@@ -69,7 +70,7 @@ def survival_rewards(ctx):
     def wave_sample(actor):
         params = f"ReadObjectFromID({actor}).GetScriptParams()"
         captured = float(_probe(host, f'{params}.GetFloat("Wave Difficulty Pressure")', "level"))
-        planned = int(_probe(host, f'{params}.GetInt("Survival Loadout")', "level"))
+        planned = int(_probe(host, f'{params}.GetInt("Director Loadout")', "level"))
         # Positive pressure funds the director. Only purchased Endurance
         # increases vitality, and the sample is frozen at deployment.
         expected = 1 + min(0, captured) + .22 * (planned & 15)
@@ -111,9 +112,7 @@ def survival_rewards(ctx):
     director_save["battery"] = 4
     director_save["wave_count"] = 3
     path.write_text(json.dumps(card))
-    director("SessionLoad(2);")
-    wait(lambda: bridge.status()["online"]["lobby_waiting"] and not bridge.status()["level_loaded"], "saved lobby restored")
-    _code(host, "LobbyStart();")
+    _resume(host, 2)
     _ready(host, SANDBOX_MAP)
     wait(lambda: _probe(host, "host_ready", "level", "level_specific") == "true", "director ready")
     heroes = {p["team"]: p["avatar_id"] for p in _rows(host)}
@@ -220,10 +219,13 @@ def survival_rewards(ctx):
     assert bridge.call("progression", actor=first, action="ready")["submitted"]
     wait(lambda: not data(first)["view"]["shop_open"], "both seats finish their battery intermission")
 
-    director("SessionLoad(3);")
-    wait(lambda: bridge.status()["online"]["lobby_waiting"] and not bridge.status()["level_loaded"], "unfinished battery lobby")
-    assert _probe(host, 'LobbySetModeSetting("progression_shop",0)') == "true"
-    assert _probe(host, "LobbyStart()") == "true"
+    # Unchanged parties can resume immediately. Select a free-only
+    # intermission in this fixture before either engine loads the card.
+    unfinished = Path(host.writedir, "Data/SessionSaves/slot3.json")
+    saved = json.loads(unfinished.read_text())
+    saved["rules"]["mode_settings"]["survival"]["progression_shop"] = 0
+    unfinished.write_text(json.dumps(saved))
+    _resume(host, 3)
     _ready(host, SANDBOX_MAP)
     wait(lambda: len(actors()) == len(third_wave[1] + third_wave[2]), "restored final wave")
     assert balance(first) == (62.5 + first_pool, 0) and data(first)["ledger"]["completed_rounds"] == 2
@@ -243,9 +245,7 @@ def survival_rewards(ctx):
     wait(lambda: _probe(host, "battery", "level", "level_specific") == "5", "next battery after free-only intermission")
     # Reload after the last kill but before the free roll. The saved victory
     # must open its one shop and one set of free hands without replaying kills.
-    director("SessionLoad(4);")
-    wait(lambda: bridge.status()["online"]["lobby_waiting"] and not bridge.status()["level_loaded"], "victory save lobby")
-    _code(host, "SetControllerPlayer(0);LobbyStart();")
+    _resume(host, 4)
     _ready(host, SANDBOX_MAP)
     wait(lambda: _probe(host, "host_ready && phase == victory", "level", "level_specific") == "true", "restored victory clock")
     director("due = the_time;")
