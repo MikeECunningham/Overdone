@@ -93,8 +93,8 @@ fn refine(l: &mut Land, longest: f32, reach: f32) {
 fn thin(l: &mut Land) -> Result<(), String> {
     let mut points = Vec::with_capacity(N * N);
     let mut kept = 0;
-    for i in 0..N {
-        for j in 0..N {
+    for j in 0..N {
+        for i in 0..N {
             let (x, z) = (i as i32 - H, j as i32 - H);
             let y = l.cell(x, z).y;
             let (x, z) = (x as f32, z as f32);
@@ -108,18 +108,7 @@ fn thin(l: &mut Land) -> Result<(), String> {
             points.push(([x as f64, y, z as f64], stream.is_some()));
         }
     }
-    let faces = (0..2 * (N - 1) * (N - 1)).map(|index| {
-        let i = (index / 2) / (N - 1);
-        let j = (index / 2) % (N - 1);
-        let a = (i + j * N) as u32;
-        let c = a + N as u32 + 1;
-        if index % 2 == 0 {
-            [a, a + 1, c]
-        } else {
-            [a, c, c - 1]
-        }
-    });
-    let mesh = simplify::reduce::<Workers>(points.into_iter(), faces, 70000 + 2 * kept)?;
+    let mesh = simplify::grid::<Workers>(points, N, 70000 + 2 * kept)?;
     l.vertices = mesh
         .points
         .into_iter()

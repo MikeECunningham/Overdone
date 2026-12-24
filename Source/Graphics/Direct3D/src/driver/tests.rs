@@ -42,8 +42,118 @@ fn verify(version: u32) -> Result {
     );
     println!("Adapter {}", scene.device.name());
     check(&mut *scene.device)?;
+    instance_ring(&mut scene)?;
     drop(scene);
     unsafe { DestroyWindow(window) }.map_err(super::adapter::error)
+}
+
+#[test]
+fn compact_instance_window() {
+    let mut input = Input {
+        len: 1,
+        ..Default::default()
+    };
+    input.attrs[0] = Attribute {
+        size: 3,
+        ..Default::default()
+    };
+    input.streams[0] = Stream {
+        buffer: 5,
+        offset: 24,
+        stride: 12,
+        divisor: 2,
+    };
+    assert_eq!(input.instance_range(0, 3), Some(24..48));
+    assert_eq!(input.instance_range(0, u32::MAX), None);
+    input.attrs[0].offset = 8;
+    assert_eq!(input.instance_range(0, 2), None);
+    input.attrs[0].offset = 0;
+    input.streams[0].offset = u32::MAX;
+    assert_eq!(input.instance_range(0, 2), None);
+    input.streams[0].offset = 0;
+    input.streams[0].divisor = 0;
+    assert_eq!(input.instance_range(0, 2), None);
+}
+
+// Overwrite the same subrange between two draws before flushing. Both
+// rows of quads must retain the positions they were submitted with.
+fn instance_ring(scene: &mut super::scene::Scene) -> Result {
+    let shader = scene.compiler.internal(
+        "struct SPIRV_Cross_Input { float2 center : TEXCOORD0; uint id : SV_VertexID; };
+         float4 main(SPIRV_Cross_Input v) : SV_Position {
+            float2 p = float2((v.id & 1) ? 0.5 : -0.5, (v.id & 2) ? 0.5 : -0.5);
+            return float4(v.center + p, 0.5, 1);
+         }",
+        "float4 main() : SV_Target { return float4(0, 1, 0, 1); }",
+        vec![],
+    )?;
+    scene.programs.insert(31, shader);
+    scene.images.create(32, TEXTURE_2D);
+    let d = &mut *scene.device;
+    scene.images.allocate(d, 32, 1, RGBA8, [16, 16, 1], 1)?;
+    let mut target = Target {
+        count: 1,
+        ..Default::default()
+    };
+    target.colors[0].texture = 32;
+    let dst = scene.images.target(d, &target)?;
+    d.clear(&dst, Some([1., 0., 0., 1.]), false)?;
+    let mut input = Input {
+        len: 1,
+        ..Default::default()
+    };
+    input.attrs[0] = Attribute {
+        kind: FLOAT,
+        size: 2,
+        ..Default::default()
+    };
+    input.streams[0] = Stream {
+        buffer: 33,
+        offset: 8,
+        stride: 8,
+        divisor: 1,
+    };
+    scene.input = input;
+    scene.buffer(33, 40, None)?;
+    for y in [-0.5, 0.5] {
+        let bytes = [-0.5f32, y, 0.5, y].map(f32::to_ne_bytes);
+        let buffer = scene.get_buffer(33)?;
+        buffer.data[8..24].copy_from_slice(bytes.as_flattened());
+        buffer.mark(8, 16)?;
+        let state = State {
+            viewport: [0, 0, 16, 16],
+            style: Style {
+                mask: 15,
+                src: ONE,
+                src_alpha: ONE,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cmd = Command {
+            program: 31,
+            topology: TRIANGLE_STRIP,
+            count: 4,
+            instances: 2,
+            ..Default::default()
+        };
+        scene.draw(&target, state, cmd, &[TextureUnit::default(); NUNIT])?;
+    }
+    let mut rgba = [0; 16 * 16 * 4];
+    scene.images.transfer(
+        &mut *scene.device,
+        32,
+        0,
+        [0; 3],
+        [16, 16, 1],
+        Transfer::Read(&mut rgba),
+    )?;
+    assert!(rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|p| *p == [0, 255, 0, 255]));
+    Ok(())
 }
 // Simulate a driver recycling a tiled render target through a round
 // transition. The top-left quarter is the only area the new scene writes.
@@ -132,6 +242,10 @@ fn check(d: &mut dyn Device) -> Result {
         Some([0, 0, 64, 32]),
     )?;
     let (_, desc) = images.get(1)?;
+    if d.timestamp_bits() > 0 {
+        d.timestamp(41)?;
+        assert_eq!(d.occlusion(Query::Poll(41))?, None);
+    }
     d.occlusion(Query::Begin(42))?;
     screen.blit(
         d,
@@ -144,9 +258,22 @@ fn check(d: &mut dyn Device) -> Result {
         false,
     )?;
     d.occlusion(Query::End)?;
+    if d.timestamp_bits() > 0 {
+        d.timestamp(43)?;
+    }
     let mut data = vec![0; 64 * 64 * 4];
     images.transfer(d, 2, 0, [0; 3], [64, 64, 1], Transfer::Read(&mut data))?;
     assert_eq!(d.occlusion(Query::Poll(42))?, Some(64 * 64));
+    if d.timestamp_bits() > 0 {
+        let first = d.occlusion(Query::Poll(41))?.expect("completed timestamp");
+        let last = d.occlusion(Query::Poll(43))?.expect("completed timestamp");
+        assert!(first > 0 && last >= first);
+        // A reused name must not expose its old value before submission.
+        d.timestamp(41)?;
+        assert_eq!(d.occlusion(Query::Poll(41))?, None);
+        d.occlusion(Query::Delete(41))?;
+        d.occlusion(Query::Delete(43))?;
+    }
     d.occlusion(Query::Begin(42))?;
     d.occlusion(Query::End)?;
     assert_eq!(&data[..4], &[0, 0, 255, 255]);
@@ -265,6 +392,7 @@ fn indexed_depth(d: &mut dyn Device, compiler: &mut Compiler) -> Result {
             program: &program,
             state,
             input: &input,
+            instances: &[&[]; NSLOT],
             cmd,
             samples: &[],
             blocks: &[block.as_flattened()],

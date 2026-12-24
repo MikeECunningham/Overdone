@@ -133,7 +133,7 @@ impl Vertex {
 struct Triangle {
     ids: [u32; 3],
     normal: Point,
-    cost: [f64; 4],
+    cost: [f64; 3],
     deleted: bool,
     // A changed corner invalidates only its two incident edges. No face
     // with a modified corner is eligible again during the current pass.
@@ -151,7 +151,6 @@ impl Triangle {
         if self.changed & 0b101 != 0 {
             self.cost[2] = v[c].collapse(&v[a]).0;
         }
-        self.cost[3] = self.cost[0].min(self.cost[1].min(self.cost[2]));
         self.changed = 0;
     }
 }
@@ -210,7 +209,7 @@ impl Work {
         }
     }
 
-    fn planes<P: Parallel>(&mut self) {
+    fn find_borders(&mut self) {
         let mut neighbors: Vec<(u32, u32)> = Vec::new();
         for i in 0..self.v.0.len() {
             neighbors.clear();
@@ -229,6 +228,9 @@ impl Work {
                 }
             }
         }
+    }
+
+    fn planes<P: Parallel>(&mut self) {
         P::chunks(&mut self.faces, 2048, |faces| {
             for t in faces {
                 let [a, b, c] = t.ids.map(|id| self.v[id].p);
@@ -306,13 +308,14 @@ impl Work {
         let v = &mut self.v[a];
         if count <= v.count {
             self.refs.copy_within(begin.., v.begin);
+            self.refs.truncate(begin);
         } else {
             v.begin = begin;
         }
         v.count = count;
     }
 
-    fn reduce<P: Parallel>(&mut self, target: usize) {
+    fn reduce<P: Parallel>(&mut self, target: usize, borders_known: bool) {
         let initial = self.faces.len();
         let mut left = vec![];
         let mut right = vec![];
@@ -324,6 +327,9 @@ impl Work {
                 self.index();
             }
             if iteration == 0 {
+                if !borders_known {
+                    self.find_borders();
+                }
                 self.planes::<P>();
             }
             self.costs::<P>();
@@ -332,7 +338,7 @@ impl Work {
             let threshold = 1.0e-9 * (iteration + 3).pow(7) as f64;
             for i in 0..self.faces.len() {
                 let t = &self.faces[i];
-                if t.cost[3] > threshold || t.deleted || t.changed != 0 {
+                if t.deleted || t.changed != 0 || t.cost.iter().all(|&c| c >= threshold) {
                     continue;
                 }
                 for s in 0..3 {
@@ -357,7 +363,7 @@ impl Work {
         }
     }
 
-    fn compact(mut self) -> Mesh {
+    fn compact(mut self, order: impl Iterator<Item = usize>) -> Mesh {
         drop(self.refs);
         self.faces.retain(|t| !t.deleted);
         for v in &mut self.v.0 {
@@ -369,7 +375,8 @@ impl Work {
             }
         }
         let mut points = Vec::new();
-        for v in &mut self.v.0 {
+        for i in order {
+            let v = &mut self.v.0[i];
             if v.count != 0 {
                 v.begin = points.len();
                 points.push(v.p.0);
@@ -394,6 +401,9 @@ pub(crate) trait Parallel {
     fn chunks<T: Send>(items: &mut [T], size: usize, run: impl Fn(&mut [T]) + Sync);
 }
 
+// Lichenthrope also calls this for arbitrary terrain meshes. Overdone's
+// native model loader uses its own reducer for those.
+#[allow(dead_code)]
 pub(crate) fn reduce<P: Parallel>(
     points: impl ExactSizeIterator<Item = ([f64; 3], bool)>,
     faces: impl ExactSizeIterator<Item = [u32; 3]>,
@@ -411,6 +421,57 @@ pub(crate) fn reduce<P: Parallel>(
             })
             .collect(),
     );
+    let count = v.0.len();
+    run::<P>(v, faces, target, false, 0..count)
+}
+
+/// The landscape emits faces by column. Keep adjacent faces' vertices
+/// contiguous during collapse, then compact them in the original order.
+/// The outside row and column are the only boundary of a complete grid.
+pub(super) fn grid<P: Parallel>(
+    points: Vec<([f64; 3], bool)>,
+    width: usize,
+    target: usize,
+) -> Result<Mesh, &'static str> {
+    if width < 2
+        || width.checked_mul(width) != Some(points.len())
+        || points.len() > i32::MAX as usize / 2
+    {
+        return Err("invalid terrain grid");
+    }
+    let count = points.len();
+    let v = Vertices(
+        points
+            .into_iter()
+            .enumerate()
+            .map(|(i, (p, keep))| Vertex {
+                p: Point(p),
+                keep,
+                border: i < width || i >= count - width || i % width == 0 || i % width == width - 1,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let faces = (0..2 * (width - 1) * (width - 1)).map(|i| {
+        let a = ((i / 2) / (width - 1) * width + (i / 2) % (width - 1)) as u32;
+        let c = a + width as u32 + 1;
+        if i % 2 == 0 {
+            [a, c - 1, c]
+        } else {
+            [a, c, a + 1]
+        }
+    });
+    let original = (0..count).map(|i| (i % width) * width + i / width);
+    run::<P>(v, faces, target, true, original)
+}
+
+fn run<P: Parallel>(
+    v: Vertices,
+    faces: impl ExactSizeIterator<Item = [u32; 3]>,
+    target: usize,
+    borders_known: bool,
+    order: impl Iterator<Item = usize>,
+) -> Result<Mesh, &'static str> {
     let mut triangles = Vec::with_capacity(faces.len());
     for ids in faces {
         if ids.iter().any(|&id| id as usize >= v.0.len()) {
@@ -428,8 +489,8 @@ pub(crate) fn reduce<P: Parallel>(
         refs: vec![],
         removed: 0,
     };
-    work.reduce::<P>(target);
-    Ok(work.compact())
+    work.reduce::<P>(target, borders_known);
+    Ok(work.compact(order))
 }
 
 #[cfg(test)]
@@ -446,5 +507,53 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(a.collapse(&b), (0., Point([0., 5., 6.])));
+    }
+
+    struct Serial;
+    impl Parallel for Serial {
+        fn chunks<T: Send>(items: &mut [T], size: usize, run: impl Fn(&mut [T]) + Sync) {
+            for chunk in items.chunks_mut(size) {
+                run(chunk);
+            }
+        }
+    }
+
+    #[test]
+    fn grid_matches_the_general_collapse_including_pinned_streams() {
+        // The original heightmap traverses faces across columns, then
+        // writes vertices row by row. A different tie break changes the map.
+        for n in [2usize, 3, 8, 31, 64] {
+            for flat in [true, false] {
+                let point = |x: usize, z: usize| {
+                    let y = if flat {
+                        0.
+                    } else {
+                        ((x * x + 3 * z + x * z) % 11) as f64 / 160.
+                    };
+                    ([x as f64, y, z as f64], !flat && x == n / 2)
+                };
+                let original = (0..n * n).map(|i| point(i / n, i % n));
+                let faces = (0..2 * (n - 1) * (n - 1)).map(|k| {
+                    let i = k / 2 / (n - 1);
+                    let j = k / 2 % (n - 1);
+                    let a = (i + j * n) as u32;
+                    let c = a + n as u32 + 1;
+                    if k % 2 == 0 {
+                        [a, a + 1, c]
+                    } else {
+                        [a, c, c - 1]
+                    }
+                });
+                let target = n * n / 7;
+                let expected = reduce::<Serial>(original, faces, target).unwrap();
+                let packed = (0..n * n).map(|i| point(i % n, i / n)).collect();
+                let mesh = grid::<Serial>(packed, n, target).unwrap();
+                assert_eq!(mesh.faces, expected.faces);
+                assert_eq!(mesh.points.len(), expected.points.len());
+                for (a, b) in mesh.points.into_iter().zip(expected.points) {
+                    assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits));
+                }
+            }
+        }
     }
 }

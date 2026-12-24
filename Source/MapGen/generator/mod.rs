@@ -19,6 +19,8 @@ mod recipe;
 mod storage;
 pub use ground::Ground;
 pub use recipe::Request;
+#[allow(unused_imports)] // Only Lichenthrope has a checkpoint cache.
+pub use storage::fixed_scenery;
 pub use storage::{ensure, prepare};
 
 // Shared by the PNG zlib envelope and HashNavMeshParameters.

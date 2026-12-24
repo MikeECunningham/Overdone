@@ -4,15 +4,16 @@
 
 use super::{
     forest::Forest,
-    output::Files,
+    output::{Files, Generated},
     recipe::{Request, LEVEL, TERRAIN},
 };
 use std::{
     collections::BTreeMap,
     fs,
     io::{self, Write},
+    ops::Range,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 mod eviction;
@@ -21,7 +22,11 @@ struct Mount {
     root: PathBuf,
     forest: Forest,
     initial: u64,
-    levels: BTreeMap<String, u64>,
+    levels: BTreeMap<String, Published>,
+}
+struct Published {
+    digest: u64,
+    fixed: Arc<[Range<i32>]>,
 }
 static CACHE: Mutex<Option<Mount>> = Mutex::new(None);
 
@@ -125,8 +130,8 @@ impl Mount {
             }
             Ok(format!("{base}_{digest:016x}"))
         };
-        if let Some(&tag) = self.levels.get(&base) {
-            let stem = check(tag)?;
+        if let Some(entry) = self.levels.get(&base) {
+            let stem = check(entry.digest)?;
             let level = format!("{LEVEL}{stem}.xml");
             if self.root.join(&level).is_file()
                 && self.root.join(format!("{TERRAIN}{stem}_hm.png")).is_file()
@@ -134,8 +139,8 @@ impl Mount {
                 return Ok(level);
             }
         }
-        let mut files = match request.generate(&base, &self.forest) {
-            Ok(files) => files,
+        let Generated { mut files, fixed } = match request.generate(&base, &self.forest) {
+            Ok(generated) => generated,
             Err(reason) => {
                 if expected.is_none() && attempt < 5 {
                     if let Some(other) = request.next_candidate() {
@@ -162,7 +167,13 @@ impl Mount {
         }
         save(&self.root, &files)?;
         eviction::published(&self.root, &stem);
-        self.levels.insert(base, digest);
+        self.levels.insert(
+            base,
+            Published {
+                digest,
+                fixed: fixed.into(),
+            },
+        );
         Ok(level)
     }
 }
@@ -186,6 +197,17 @@ fn generate(
 /// Called once by the lobby leader before announcing a level.
 pub fn prepare(game: &Path, root: &Path, request: Request) -> Result<String, String> {
     generate(game, root, request, None)
+}
+
+/// Only a complete level materialized from this exact recipe can opt in.
+/// A variant sharing the heightmap can have completely different object IDs.
+#[allow(dead_code)] // The Overdone FFI only generates the files.
+pub fn fixed_scenery(level: &str) -> Option<Arc<[Range<i32>]>> {
+    let stem = level.strip_prefix(LEVEL)?.strip_suffix(".xml")?;
+    let (request, tag) = Request::parse(stem)?;
+    let slot = CACHE.lock().ok()?;
+    let entry = slot.as_ref()?.levels.get(&request.base())?;
+    (entry.digest == tag).then(|| entry.fixed.clone())
 }
 
 /// Joining, loading a save, playing a replay, or opening a build variant

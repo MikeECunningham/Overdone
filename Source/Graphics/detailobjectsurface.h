@@ -32,6 +32,7 @@
 #include <Utility/flat_hash_map.hpp>
 #include <Graphics/drawbatch.h>
 
+#include <array>
 #include <vector>
 #include <set>
 #include <map>
@@ -139,6 +140,9 @@ class DetailObjectSurface {
     typedef ska::flat_hash_map<TriInt, DOPatch> PatchesMap;
     PatchesMap patches;
     int bounding_box[6];
+    std::array<int, 6> patch_window_{};
+    std::vector<TriInt> nearby_patches_;
+    bool window_valid_ = false;
     DrawBatch batch;
     TextureAssetRef base_color_ref;
     TextureAssetRef base_normal_ref;

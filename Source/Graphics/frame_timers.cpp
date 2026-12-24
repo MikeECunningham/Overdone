@@ -5,6 +5,9 @@
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
 #include "frame_timers.h"
+#include "batch_trace.h"
+#include <cstdlib>
+#include <sstream>
 
 #include <Graphics/graphics.h>
 #include <Graphics/render_backend.h>
@@ -27,6 +30,35 @@
 #include <unordered_map>
 
 bool g_frame_timer_cpu_zones = false;  // (Internal/profiler.h: g_on && g_cpu_zones, for PROFILER_ZONE)
+
+namespace MeshBatches {
+thread_local bool active = false;
+thread_local Counts counts[Count];
+thread_local uint64_t reused = 0, packed = 0;
+void BeginFrame() {
+    static const int interval = []() {
+        const char* value = std::getenv("OGMP_TRACE_BATCHES");
+        return value ? std::atoi(value) : 0;
+    }();
+    if (interval <= 0) return;
+    static thread_local uint64_t frame = 0;
+    if (active) {
+        static const char* names[] = {"opaque", "alpha", "depth", "detail", "grass_depth", "body", "fur", "item"};
+        static_assert(sizeof(names) / sizeof(*names) == Count, "mesh pass count");
+        std::ostringstream line;
+        line << "Mesh batches " << frame;
+        for (int i = 0; i < Count; ++i) {
+            auto& c = counts[i];
+            line << " " << names[i] << "=" << c.groups << "," << c.draws << "," << c.instances
+                 << "," << c.singles << "," << c.largest << "," << c.indices;
+            c = Counts{};
+        }
+        LOGI << line.str() << " reused=" << reused << " packed=" << packed << std::endl;
+        reused = packed = 0;
+    }
+    active = ++frame % interval == 0;
+}
+}  // namespace MeshBatches
 
 namespace FrameTimers {
 
@@ -91,6 +123,7 @@ double frame_sum_ms = 0.0;
 double frame_max_ms = 0.0;
 int wall_frames = 0;
 int cpu_frames = 0;  // frames begun in the window (the CPU-only zones' divisor)
+bool cpu_only = false;
 std::vector<float> frame_list;
 int windows_since_log = 0;
 Snapshot last;
@@ -269,13 +302,18 @@ void Init() {
 }
 
 void SetEnabled(bool on) {
-    if (on && !QueriesAvailable()) {
-        LOGW << "Frame timers: no timer queries (GL 3.3 / ARB_timer_query)" << std::endl;
-        on = false;
-    }
+    // Direct3D 11 has no engine timestamp queries. Keep wall time and CPU
+    // submission timings available without calling the Vulkan/GL query API.
+    cpu_only = on && !QueriesAvailable();
     if (on && !g_on) {
         window_started = false;
         have_last_frame = false;
+        window_frames = wall_frames = cpu_frames = 0;
+        frame_sum_ms = frame_max_ms = 0.0;
+        frame_list.clear();
+        for (Acc& a : acc) {
+            a = Acc();
+        }
         for (FrameSlot& s : slots) {
             s.records.clear();
             s.used = 0;
@@ -293,6 +331,7 @@ void SetCpuZones(bool on) {
 }
 
 void BeginFrame() {
+    MeshBatches::BeginFrame();
     if (!g_on) {
         return;
     }
@@ -311,7 +350,11 @@ void BeginFrame() {
     // The slot we reuse held the frame kFrames - 1 ago
     slot = (slot + 1) % kFrames;
     FrameSlot& s = slots[slot];
-    Collect(s);
+    if (cpu_only) {
+        window_frames = wall_frames;
+    } else {
+        Collect(s);
+    }
     s.records.clear();
     s.used = 0;
     s.pending = true;
@@ -332,15 +375,17 @@ void Begin(const char* name) {
     o.zone = -1;
     o.q_begin = 0;
     o.group = g_debug_groups;
-    o.cpu_only = false;
+    o.cpu_only = cpu_only;
 
     if (o.group) {
         Graphics::Instance()->PushDebugGroup(collapsed.c_str());
     }
     if (g_on) {
         o.zone = ZoneId(collapsed);
-        o.q_begin = NextQuery(slots[slot]);
-        Graphics::Instance()->WriteTimestamp(o.q_begin);
+        if (!o.cpu_only) {
+            o.q_begin = NextQuery(slots[slot]);
+            Graphics::Instance()->WriteTimestamp(o.q_begin);
+        }
         o.t0 = Clock::now();
     }
     stack.push_back(o);
@@ -354,7 +399,11 @@ void End() {
     Open o = stack.back();
     stack.pop_back();
 
-    if (o.zone >= 0 && g_on) {
+    if (o.zone >= 0 && g_on && o.cpu_only) {
+        Acc& z = acc[o.zone];
+        z.cpu_only_ms += Ms(Clock::now() - o.t0);
+        z.cpu_only_calls += 1.0;
+    } else if (o.zone >= 0 && g_on) {
         FrameSlot& s = slots[slot];
         GLuint q_end = NextQuery(s);
         Graphics::Instance()->WriteTimestamp(q_end);

@@ -3,6 +3,8 @@
 import json
 import math
 import re
+import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -199,7 +201,7 @@ def survival_waves(ctx):
     script('int total=0; for(int seed=0;seed<128;++seed){'
            'total+=Deployment(DirectorStock(seed,34,1+seed%6,-1,seed%3==0?0:127),1).length();}'
            'level.SendMessage("midgame_roster "+total);')
-    assert host.bridge.call("level_messages", prefix="midgame_roster ")["messages"] == ["midgame_roster 1338"]
+    assert host.bridge.call("level_messages", prefix="midgame_roster ")["messages"] == ["midgame_roster 1333"]
     # The armament purchase and the budget charged for it must use the same
     # one-, five- and nine-point thresholds in campaign and merged Survival.
     script('int errors=0; for(int points=0;points<=12;++points){'
@@ -417,7 +419,7 @@ def survival_waves(ctx):
 
 
 def survival_team_clocks(ctx):
-    """Unequal formations keep independent deadlines across a host save/load."""
+    """Staggered teams keep their deadlines and committed orders across roster changes and a save."""
     host = ctx.instance("team_clocks", keys={**RENDER_KEYS, "mp_port":"29284","player_invincible":"true","difficulty_scaling":"true"})
     _code(host, 'LobbyBeginHost();LobbyAddBot();')
     bot = next(row["id"] for row in _rows(host) if row["bot"])
@@ -435,15 +437,26 @@ def survival_team_clocks(ctx):
         host.bridge.wait(lambda: probe(expr) == "true", 35, what=expr)
 
     wait("host_ready && teams.length()==2")
-    # Use the same peak-party input the director retains when teammates die.
+    # Replace the opening forecast explicitly for this synthetic battery.
     # Set up before deployment and choose a seed that actually buys extra bodies.
     run('battery=2;StartBattery(GetPlayerStates());due=the_time+60;'
+        'while(!forecasts.isEmpty())DiscardForecast(0);'
         'ScoreFor(2).peak_members=5;'
         'for(int seed=1;seed<200;++seed){if(DirectorWave(mod_id,seed,2,1,2,2,5).size()>DirectorWave(mod_id,seed,2,1,2,1,1).size()){'
-        'LobbySetModeSetting("survival_seed",seed);break;}}due=the_time;')
+        'LobbySetModeSetting("survival_seed",seed);break;}}PlanNextWave(GetPlayerStates());')
+    wait("forecasts.length()==2 && forecasts[0].jobs==0 && forecasts[1].jobs==0")
+    assert probe("forecasts[0].last_stage!=forecasts[1].last_stage") == "true"
+    parked = int(probe("Formation(2,1,2,5).fighters[0].staged_actor"))
+    assert parked >= 0
+    assert int(probe("Formation(2,1,2,11).fighters[0].staged_actor")) == parked
+    assert probe("Formation(2,1,2,11).members==5") == "true"
+    run("due=the_time;")
     wait("ScoreFor(1).launched==1 && ScoreFor(2).launched==1")
     delay = float(probe("ScoreFor(2).delay"))
     assert delay >= 3, delay
+    # Both teams already made their next purchases even though neither is due.
+    assert probe("forecasts.length()==2 && forecasts[0].wave==2 && forecasts[1].wave==2") == "true"
+    run("ScoreFor(2).peak_members=11;")
     # Advance both clocks together; only the smaller team's second wave is due.
     run('due=the_time;Fight(GetPlayerStates());')
     wait("ScoreFor(1).launched==2 && ScoreFor(2).launched==1")
@@ -452,15 +465,87 @@ def survival_team_clocks(ctx):
     host.bridge.wait(card.exists, 10, what="staggered wave save")
     saved = json.loads(card.read_text())["session_mods"]["og-online-survival"]["data"]
     assert {r["team"]:r["launched"] for r in saved["scores"]} == {1:2,2:1}
+    order, = saved["pending"]
+    assert (order["team"], order["wave"], order["members"]) == (2, 2, 5), order
     _resume(host, 3)
     _ready(host,SANDBOX_MAP)
     wait("host_ready && phase==fighting && ScoreFor(1).launched==2 && ScoreFor(2).launched==1")
+    assert probe("forecasts.length()==1 && forecasts[0].members==5 && ScoreFor(2).peak_members==11") == "true"
     assert 0 < float(probe("due-the_time")) <= 16
     run("due=the_time;Fight(GetPlayerStates());")
     wait("ScoreFor(2).launched==2")
     assert probe("waves[waves.length()-1].teams.length()==2") == "true"
+    run("Publish();")
+    active = json.loads(_probe(host, 'SessionGetModData("og-online-survival")', "level", "level_specific"))
+    final = next(w for w in active["waves"] if w["number"] == 2)
+    assert [[r[2],r[3],r[5],r[4],r[6]] for r in final["remaining"] if r[0] == 2] == order["orders"]
     assert not script_errors(host), script_errors(host)
     return {"passed":True,"metrics":{"team_countdown_difference_seconds":delay}}
+
+
+def equipment_cleanup(ctx):
+    """Removing a fighter cannot reset a discarded or reclaimed weapon."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(__file__).resolve().parents[2] / "test"
+        mod = Path(tmp, "session-rules")
+        shutil.copytree(root / "mods/session-rules", mod)
+        scripts = mod / "Data/Scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / "equipment/cleanup.as", scripts / "cleanup.as")
+        xml = mod / "mod.xml"
+        hook = "<LevelHookFile>Data/Scripts/cleanup.as</LevelHookFile>"
+        xml.write_text(xml.read_text().replace("</Mod>", hook + "</Mod>"))
+        host = ctx.instance("equipment_cleanup", mods=[str(mod)], keys={
+            **RENDER_KEYS, "mp_port": "29285", "player_invincible": "true"})
+    _code(host, f'LobbyBeginHost();LobbySetSelection("survival","","{SANDBOX_MAP}",false);LobbyStart();')
+    _ready(host, SANDBOX_MAP)
+    host.bridge.wait(lambda: "Equipment survived cleanup" in host.log(), 12, what="weapon cleanup")
+    assert "Equipment original loadout" in host.log() and "Equipment changed hands" in host.log()
+    assert not script_errors(host)
+    return "Dropped and reclaimed knives kept their positions and owners"
+
+
+def survival_preload(ctx):
+    """A declared mod actor can precompile without running its script before spawn."""
+    with tempfile.TemporaryDirectory() as tmp:
+        mod = Path(tmp, "session-rules")
+        shutil.copytree(Path(__file__).resolve().parents[2] / "test/mods/session-rules", mod)
+        scripts = mod / "Data/Scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        actors = mod / "Data/Objects"
+        actors.mkdir(parents=True, exist_ok=True)
+        xml = mod / "mod.xml"
+        hook = "<LevelHookFile>Data/Scripts/preload_probe.as</LevelHookFile>"
+        xml.write_text(xml.read_text().replace("</Mod>", hook + "</Mod>"))
+        (actors / "queue_probe.xml").write_text(
+            '<Actor><Character>Data/Characters/rat.xml</Character>'
+            '<ControlScript>queue_probe.as</ControlScript></Actor>')
+        (scripts / "preload_probe.as").write_text(
+            'void Init(string name) {\n'
+            '    PreloadActorAssets("Data/Objects/queue_probe.xml");\n'
+            '    PreloadActorAssets("Data/Objects/queue_probe.xml");\n'
+            '    PreloadActorAssets("Data/Objects/missing_probe.xml");\n'
+            '}\n')
+        (scripts / "queue_probe.as").write_text(
+            '#include "enemycontrol.as"\n'
+            'int StampProbe() { Log(info, "Wave probe initialized"); return 1; }\n'
+            'int custom_spawn_probe = StampProbe();\n')
+        host = ctx.instance("survival_preload", mods=[str(mod)], keys={
+            **RENDER_KEYS, "mp_port": "29285", "player_invincible": "true"})
+    _code(host, f'LobbyBeginHost();LobbySetSelection("survival","","{SANDBOX_MAP}",false);LobbyStart();')
+    _ready(host, SANDBOX_MAP)
+    assert "Wave probe initialized" not in host.log()
+    create = 'int id=CreateObject("Data/Objects/queue_probe.xml",true);ReadObjectFromID(id).SetEnabled(false);'
+    for n in range(2):
+        _code(host, create + f'level.GetScriptParams().SetInt("probe{n}",id);', "level")
+    first, second = ('ReadCharacterID(level.GetScriptParams().GetInt("probe%d"))' % n for n in range(2))
+    _code(host, first + '.SetIntVar("custom_spawn_probe",9);', "level")
+    for actor, value in [(first, "9"), (second, "1")]:
+        assert _probe(host, actor + '.GetIntVar("custom_spawn_probe")', "level") == value
+    host.bridge.wait(lambda: host.log().count("Wave probe initialized") == 2, 12,
+                     what="one initializer per new actor")
+    assert not script_errors(host)
+    return "Two private actor scripts, globals initialized once each"
 
 
 def survival_formation(ctx):

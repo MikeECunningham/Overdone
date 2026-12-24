@@ -23,6 +23,7 @@
 #include "itemobject.h"
 
 #include <Graphics/shaders.h>
+#include <Graphics/batch_trace.h>
 #include <Graphics/models.h>
 #include <Graphics/sky.h>
 #include <Graphics/particles.h>
@@ -717,6 +718,7 @@ static void DrawItemModel(Model& model, Graphics* graphics, Shaders* shaders, in
     }
     VBOContainer* vbos[3] = {&model.VBO_vertices, &model.VBO_tex_coords, &model.VBO_normals};
     graphics->BeginVertexLayout(layout, shader, vbos, model.VBO_faces.id());
+    MeshBatches::Submit(MeshBatches::Item, true, 1, model.faces.size());
     graphics->DrawElements(GL_TRIANGLES, model.faces.size(), GL_UNSIGNED_INT, 0);
     graphics->EndVertexLayout();
     graphics->ResetVertexAttribArrays();
@@ -743,8 +745,7 @@ void ItemObject::PreDrawFrame(float curr_game_time) {
     batch_.texture_ref[2] = scenegraph_->sky->GetSpecularCubeMapTexture();
 
     shadow_group_id_ = -1;
-    blood_surface_.PreDrawFrame(Textures::Instance()->getWidth(batch_.texture_ref[0]) / 4,
-                                Textures::Instance()->getHeight(batch_.texture_ref[0]) / 4);
+    blood_surface_.PrepareItemMask(batch_.texture_ref[0]);
 
     vec3 avg_pos = GetPhysicsPosition();
     static const float _sun_check_threshold = 0.5f;
@@ -1330,6 +1331,29 @@ bool ItemObject::HolderHidden() {
     return false;
 }
 
+// Test the rigid weapon in the same view it will be drawn in. Project
+// the view planes into model space so animated scale and mirroring do
+// not shrink the bound. Keep near/far clipping and shadow views on the GPU.
+static bool OutsideItemView(const Model& model, const mat4& view, const mat4& transform) {
+    const float radius = model.bounding_sphere_radius;
+    if (!(radius > 0.0f) || transform[3] != 0.0f || transform[7] != 0.0f ||
+        transform[11] != 0.0f || transform[15] != 1.0f) return false;
+    const vec3 center = model.bounding_sphere_origin;
+    const mat4 clip = view * transform;
+    // Pad both the frustum and the sphere. Subpixel jitter at the edge of
+    // the view must never cull a blade with its tip still on screen.
+    const float r = radius + 0.05f;
+    for (int axis = 0; axis < 2; ++axis) {
+        for (float sign : {-1.0f, 1.0f}) {
+            auto component = [&](int i) { return clip[i + 3] * 1.02f + sign * clip[i + axis]; };
+            const float x = component(0), y = component(4), z = component(8);
+            const float d = x * center.x() + y * center.y() + z * center.z() + component(12);
+            if (d < 0.0f && d * d > r * r * (x * x + y * y + z * z)) return true;
+        }
+    }
+    return false;
+}
+
 void ItemObject::DrawItem(const mat4& proj_view_matrix, Object::DrawType type) {
     PROFILER_ZONE(g_profiler_ctx, "ItemObject::DrawItem()");
     if (HolderHidden()) {
@@ -1341,8 +1365,33 @@ void ItemObject::DrawItem(const mat4& proj_view_matrix, Object::DrawType type) {
     Model* model = &Models::Instance()->GetModel(model_id_);
     Textures* textures = Textures::Instance();
     Online* online = Online::Instance();
-    // float time_scale = Timer::Instance()->time_scale;
-    // float timestep = Timer::Instance()->timestep;
+    // Overgrowth Online: a client draws loose items where the host streams them, and
+    // held or stuck ones where their character puts the body (no stream for those:
+    // they were drawn where they lay before, out of sight)
+    if (!online->IsClient() || IsHeld() || StuckInWhom() != -1 || !have_network_item_frame_) {
+        transform = bullet_object_->GetInterpRotationX(interp_period_, interp_period_ - interp_count_);
+        vec3 pos = bullet_object_->GetInterpPositionX(interp_period_, interp_period_ - interp_count_);
+        transform.SetTranslationPart(pos - transform * display_phys_offset_);
+    }
+
+    // View culling only skips GPU work. The current and previous poses
+    // are also read by other views, temporal motion and streamed items.
+    const bool temporal_motion = type == Object::kFullDraw && Temporal::InScene();
+    if (temporal_motion) {
+        // Overgrowth Online (TAA): where it was drawn last frame (where it is now, if it
+        // wasn't drawn then)
+        const uint64_t frame = Temporal::Frame();
+        if (taa_transform_frame_ != frame) {
+            taa_have_prev_ = taa_transform_frame_ != UINT64_MAX && taa_transform_frame_ + 1 == frame;
+            taa_transforms_[0] = taa_transforms_[1];
+            taa_transforms_[1] = transform;
+            taa_transform_frame_ = frame;
+        }
+    }
+    if (type == Object::kFullDraw || type == Object::kDrawDepthOnly) {
+        static const bool disable = std::getenv("OGMP_DISABLE_ITEM_CULLING") != nullptr;
+        if (!disable && OutsideItemView(*model, proj_view_matrix, transform)) return;
+    }
 
     CHECK_GL_ERROR();
     batch_.texture_ref[2] = scenegraph_->sky->GetSpecularCubeMapTexture();
@@ -1355,8 +1404,6 @@ void ItemObject::DrawItem(const mat4& proj_view_matrix, Object::DrawType type) {
     } else {
         FormatString(shader_str[0], kShaderStrSize, "envobject #ITEM");
     }
-    // (Overgrowth Online TAA: the scene's full draw also writes the motion)
-    const bool temporal_motion = type == Object::kFullDraw && Temporal::InScene();
     FormatString(shader_str[1], kShaderStrSize, "%s %s", shader_str[0],
                  temporal_motion ? Temporal::MotionSuffix(global_shader_suffix).c_str() : global_shader_suffix);
     std::swap(shader_str[0], shader_str[1]);
@@ -1436,27 +1483,9 @@ void ItemObject::DrawItem(const mat4& proj_view_matrix, Object::DrawType type) {
         }
     }
 
-    // Overgrowth Online: a client draws loose items where the host streams them, and
-    // held or stuck ones where their character puts the body (no stream for those:
-    // they were drawn where they lay before, out of sight)
-    if (!online->IsClient() || IsHeld() || StuckInWhom() != -1 || !have_network_item_frame_) {
-        transform = bullet_object_->GetInterpRotationX(interp_period_, interp_period_ - interp_count_);
-        vec3 pos = bullet_object_->GetInterpPositionX(interp_period_, interp_period_ - interp_count_);
-        transform.SetTranslationPart(pos - transform * display_phys_offset_);
-    }
-
     shaders->SetUniformMat4("projection_view_mat", proj_view_matrix);
     shaders->SetUniformMat4("model_mat", transform);
     if (temporal_motion) {
-        // Overgrowth Online (TAA): where it was drawn last frame (where it is now, if it
-        // wasn't drawn then)
-        const uint64_t frame = Temporal::Frame();
-        if (taa_transform_frame_ != frame) {
-            taa_have_prev_ = taa_transform_frame_ != UINT64_MAX && taa_transform_frame_ + 1 == frame;
-            taa_transforms_[0] = taa_transforms_[1];
-            taa_transforms_[1] = transform;
-            taa_transform_frame_ = frame;
-        }
         shaders->SetUniformMat4("taa_prev_model_mat", taa_have_prev_ ? taa_transforms_[0] : transform);
         shaders->SetUniformMat4("taa_view_proj", Temporal::ViewProj());
         shaders->SetUniformMat4("taa_prev_view_proj", Temporal::PrevViewProj());
@@ -1568,7 +1597,8 @@ void ItemObject::Load(const std::string& item_path) {
         flags |= _MDL_USE_TANGENT;
     }
     model_id_ = Models::Instance()->loadModel(ofc_->model_name.c_str(), flags);
-    blood_surface_.AttachToModel(&Models::Instance()->GetModel(model_id_));
+    // Rigid weapons stamp triangles directly and never simulate surface drips.
+    blood_surface_.AttachToModel(&Models::Instance()->GetModel(model_id_), false);
 
     ti->setWrap(GL_REPEAT);
     if (!ofc_->color_map.empty()) {

@@ -91,6 +91,7 @@ class ASContext {
     ~ASContext();
     void run(asIScriptFunction* func, const ASArglist* args_ptr, ASArg* return_val);
     bool LoadScript(const Path& path);
+    bool FinishLoadScript(const Path& path);
 
     bool HasFunction(ASFunctionHandle handle);
     bool CallScriptFunction(ASFunctionHandle handle, const ASArglist* args = NULL, ASArg* return_val = NULL);

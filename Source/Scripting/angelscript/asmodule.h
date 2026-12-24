@@ -34,6 +34,7 @@
 #include <vector>
 #include <list>
 #include <unordered_map>
+#include <memory>
 #include <map>
 
 class asIScriptModule;
@@ -207,6 +208,8 @@ struct ScriptObjectInstanceHandleRemap {
     uintptr_t orig_ptr;
 };
 
+struct MovementBytecode;
+using MovementImage = std::shared_ptr<const MovementBytecode>;
 class ASModule {
     asIScriptModule* module_;
     const ScriptFile* script_file_ptr_;
@@ -238,6 +241,10 @@ class ASModule {
 
     asIScriptModule* GetInternalScriptModule();
     void AttachToEngine(asIScriptEngine* engine);
+    static MovementImage FindImage(const Path& path);
+    bool PrepareImage(const MovementImage& image);
+    bool CompileMovementImage(const Path& path);
+    bool StartImage(const Path& path, const MovementImage& image);
     int CompileScript(const Path& path);
     bool SourceChanged();
     const Path& GetScriptPath();

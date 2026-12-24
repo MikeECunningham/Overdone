@@ -44,6 +44,9 @@
 #include <Objects/decalobject.h>
 #include <Objects/lightvolume.h>
 #include <Objects/envobject.h>
+#include <Graphics/batch_trace.h>
+#include <Graphics/instance_uploads.h>
+#include <cstdlib>
 #include <Objects/group.h>
 
 #include <Internal/datemodified.h>
@@ -123,13 +126,14 @@ struct EnvObjectGLState {
 
 static const EnvObjectGLState env_object_gl_state;
 
-static void UpdateDetailObjectSurfaces(EnvObject::DOSList* detail_object_surfaces,
+static void UpdateDetailObjectSurfaces(EnvObject* owner, EnvObject::DOSList* detail_object_surfaces,
                                        const ObjectFileRef& ofr,
                                        const TextureAssetRef& base_color,
                                        const TextureAssetRef& base_normal,
                                        const mat4 transform,
                                        int model_id) {
     // TODO: Make sure we aren't duplicating code from Terrain.cpp
+    const bool had_details = !detail_object_surfaces->empty();
     for (auto& detail_object_surface : *detail_object_surfaces) {
         delete detail_object_surface;
     }
@@ -156,6 +160,9 @@ static void UpdateDetailObjectSurfaces(EnvObject::DOSList* detail_object_surface
         dos->SetCollisionType(dol.collision_type);
         dos->SetBaseTextures(base_color, base_normal);
         ++counter;
+    }
+    if (owner->scenegraph_ && had_details != !detail_object_surfaces->empty()) {
+        owner->scenegraph_->RefreshDrawRows();
     }
 }
 
@@ -277,7 +284,7 @@ static VertexLayout& EnvObjectLayout() {
 
 // The model's buffers and this batch's instance data, into the layout (what
 // SetupAttribPointers did with the engine's VAO)
-static void BeginEnvObjectLayout(bool shader_is_v1_5_or_greater, Model* model, VBORingContainer* instance_vbos[5], int the_shader, Graphics* graphics) {
+static void BeginEnvObjectLayout(bool shader_is_v1_5_or_greater, Model* model, const InstanceUploads::Block& block, int the_shader, Graphics* graphics) {
     bool attrib_envobj_instancing = g_attrib_envobj_instancing_support && g_attrib_envobj_instancing_enabled;
     int attrib_count = shader_is_v1_5_or_greater
                            ? (attrib_envobj_instancing ? kAttribIdCountVboInstancing : kAttribIdCountUboInstancing)
@@ -295,10 +302,9 @@ static void BeginEnvObjectLayout(bool shader_is_v1_5_or_greater, Model* model, V
                 enabled |= 1u << i;
             }
         } else {
-            VBORingContainer* ring = instance_vbos[i - 6];
-            if (ring->valid()) {
-                buffers[i] = ring->id();
-                offsets[i] = (GLintptr)ring->offset();
+            if (block.buffers[i - 6]) {
+                buffers[i] = block.buffers[i - 6];
+                offsets[i] = block.offsets[i - 6];
                 enabled |= 1u << i;
             }
         }
@@ -309,7 +315,7 @@ static void BeginEnvObjectLayout(bool shader_is_v1_5_or_greater, Model* model, V
 
 void AfterDrawInstancesImpl();
 
-void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, const mat4& proj_view_matrix, const mat4& prev_proj_view_matrix, const std::vector<mat4>* shadow_matrix, const vec3& cam_pos, Object::DrawType type) {
+void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, const mat4& proj_view_matrix, const mat4& prev_proj_view_matrix, const std::vector<mat4>* shadow_matrix, const vec3& cam_pos, Object::DrawType type, InstanceUploads* uploads) {
     if (g_debug_runtime_disable_env_object_draw_instances) {
         return;
     }
@@ -607,11 +613,21 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
         }
         PROFILER_LEAVE(g_profiler_ctx);  // Setup uniform block
 
-        if (g_draw_collision) {
-            kBatchSize = 1;
+        // std140 stride is independent of the draw count (including
+        // collision debug, which forces one object per draw).
+        alignas(16) static GLubyte blockBuffer[131072];
+        const int instance_bytes = shader_is_v1_5_or_greater ? 64 : 144;
+        const int streams = attrib_envobj_instancing ? 5 : shader_is_v1_5_or_greater ? 1
+                                                                                     : 0;
+        if (!attrib_envobj_instancing) {
+            const int capacity = std::min(block_size, int(sizeof(blockBuffer))) / instance_bytes;
+            kBatchSize = std::max(0, std::min(kBatchSize, capacity));
         }
-
-        static GLubyte blockBuffer[131072];  // Big enough for 8x the OpenGL guaranteed minimum size. Max supported by shader flags currently. 16x or higher could be added if new platforms end up having > 128k frequently
+        if (g_draw_collision) {
+            uploads = nullptr;
+            kBatchSize = std::min(kBatchSize, 1);
+        }
+        static const bool check = std::getenv("OGMP_CHECK_CULLING") != nullptr;
 
         // For shaders v1.5 or greater
         static std::vector<vec3> model_translation_buffer;
@@ -631,11 +647,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
             detail_scale_buffer.resize(kBatchSize);
         }
 
-        // For legacy shaders
-        static std::vector<mat4> model_mat_buffer;
-        static std::vector<vec4> model_rotation_mat_buffer;
-
-        for (int i = 0; i < num_instances; i += kBatchSize) {
+        for (int i = 0; kBatchSize > 0 && i < num_instances; i += kBatchSize) {
             // For shaders v1.5 or greater
             vec3* model_translation_attrib = NULL;
             vec3* model_scale = NULL;
@@ -664,13 +676,19 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
 
             int to_draw = min(kBatchSize, num_instances - i);
             PROFILER_ENTER(g_profiler_ctx, "Setup batch data");
-            for (int j = 0; j < to_draw; ++j) {
+            InstanceUploads::Block block{reinterpret_cast<uintptr_t>(instance_array + i), model, to_draw, streams};
+            const auto* saved = uploads && type == Object::kFullDraw ? uploads->Find(block) : nullptr;
+            const int to_pack = saved && !check ? 0 : to_draw;
+            for (int j = 0; j < to_pack; ++j) {
                 EnvObject* obj = instance_array[i + j];
                 PlantComponent* plant_component = obj->plant_component_.get();
                 {
                     if (shader_is_v1_5_or_greater) {
                         // For shaders v1.5 or greater
                         *model_scale = obj->scale_;
+                        if (!attrib_envobj_instancing) {
+                            std::memset(blockBuffer + j * 64 + 12, 0, 4);  // std140 vec3 padding
+                        }
                         *model_rotation_quat = *(vec4*)&obj->GetRotation();
                         *model_translation_attrib = obj->translation_;
                         if (plant_component && plant_component->IsActive()) {
@@ -718,7 +736,7 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
                     float scaled_up = max(scale[0], max(scale[1], scale[2]));
                     float texel_scale = scaled_up / model->texel_density * 0.15f;
                     vec4 scale_vec(1.0f);
-                    for (int k = 0; k < (int)ofr->m_detail_map_scale.size(); ++k) {
+                    for (int k = 0; k < 4 && k < (int)ofr->m_detail_map_scale.size(); ++k) {
                         scale_vec[k] = texel_scale * ofr->m_detail_map_scale[k];
                     }
                     *detail_scale = scale_vec;
@@ -763,32 +781,53 @@ void EnvObject::DrawInstances(EnvObject** instance_array, int num_instances, con
                 }
             }
             PROFILER_LEAVE(g_profiler_ctx);  // Setup batch data
-            {
-                if (shader_is_v1_5_or_greater) {
-                    env_object_model_translation_instance_vbo.Fill(sizeof(vec3) * to_draw, &model_translation_buffer[0]);
-                }
-
+            if (check && uploads) {
+                // Compare fresh packing with the depth pass in validation runs.
+                const auto append = [&](const void* data, size_t length) {
+                    const auto* bytes = static_cast<const unsigned char*>(data);
+                    block.check.insert(block.check.end(), bytes, bytes + length);
+                };
+                if (shader_is_v1_5_or_greater) append(model_translation_buffer.data(), sizeof(vec3) * to_draw);
                 if (attrib_envobj_instancing) {
-                    env_object_model_scale_instance_vbo.Fill(sizeof(vec3) * to_draw, &model_scale_buffer[0]);
-                    env_object_model_rotation_quat_instance_vbo.Fill(sizeof(vec4) * to_draw, &model_rotation_quat_buffer[0]);
-                    env_object_color_tint_instance_vbo.Fill(sizeof(vec4) * to_draw, &color_tint_buffer[0]);
-                    env_object_detail_scale_instance_vbo.Fill(sizeof(vec4) * to_draw, &detail_scale_buffer[0]);
+                    append(model_scale_buffer.data(), sizeof(vec3) * to_draw);
+                    append(model_rotation_quat_buffer.data(), sizeof(vec4) * to_draw);
+                    append(color_tint_buffer.data(), sizeof(vec4) * to_draw);
+                    append(detail_scale_buffer.data(), sizeof(vec4) * to_draw);
+                } else {
+                    append(blockBuffer, instance_bytes * to_draw);
                 }
-
-                VBORingContainer* instance_vbos[5] = {&env_object_model_translation_instance_vbo, &env_object_model_scale_instance_vbo, &env_object_model_rotation_quat_instance_vbo,
-                                                      &env_object_color_tint_instance_vbo, &env_object_detail_scale_instance_vbo};
-                BeginEnvObjectLayout(shader_is_v1_5_or_greater, model, instance_vbos, the_shader, graphics);
-                shader_changed = false;
-
-                if (!attrib_envobj_instancing) {
-                    env_object_instance_buffer.Fill(block_size / kBatchSize * to_draw, blockBuffer);
-                    // (Overgrowth Online stage 5.0: InstanceInfo gets UBO_INSTANCE_INFO at link)
-                    graphics->BindUniformRing(UBO_INSTANCE_INFO, env_object_instance_buffer);
-                }
+                if (saved && saved->check != block.check) std::abort();
             }
+            if (!saved) {
+                VBORingContainer* vbos[5] = {&env_object_model_translation_instance_vbo, &env_object_model_scale_instance_vbo, &env_object_model_rotation_quat_instance_vbo,
+                                             &env_object_color_tint_instance_vbo, &env_object_detail_scale_instance_vbo};
+                void* data[5] = {model_translation_buffer.data(), model_scale_buffer.data(), model_rotation_quat_buffer.data(),
+                                 color_tint_buffer.data(), detail_scale_buffer.data()};
+                for (int k = 0; k < streams; ++k) {
+                    vbos[k]->Fill((k < 2 ? sizeof(vec3) : sizeof(vec4)) * to_draw, data[k]);
+                    if (vbos[k]->valid()) {
+                        block.buffers[k] = vbos[k]->id();
+                        block.offsets[k] = vbos[k]->offset();
+                    }
+                }
+                if (!attrib_envobj_instancing) {
+                    env_object_instance_buffer.Fill(instance_bytes * to_draw, blockBuffer);
+                    block.uniform = env_object_instance_buffer;
+                }
+            } else if (MeshBatches::active) {
+                MeshBatches::packed += to_draw;
+            }
+            const auto& binding = saved ? *saved : block;
+            BeginEnvObjectLayout(shader_is_v1_5_or_greater, model, binding, the_shader, graphics);
+            shader_changed = false;
+            if (!attrib_envobj_instancing) graphics->BindUniformRing(UBO_INSTANCE_INFO, binding.uniform);
+            if (uploads && type == Object::kDrawDepthOnly) uploads->blocks.push_back(std::move(block));
             CHECK_GL_ERROR();
             {
                 PROFILER_ZONE(g_profiler_ctx, "glDrawElementsInstanced");
+                auto pass = type != Object::kFullDraw ? MeshBatches::Depth : transparent ? MeshBatches::Alpha
+                                                                                         : MeshBatches::Opaque;
+                MeshBatches::Submit(pass, i == 0, to_draw, model->faces.size());
                 graphics->DrawElementsInstanced(use_tesselation ? GL_PATCHES : GL_TRIANGLES, model->faces.size(), GL_UNSIGNED_INT, 0, to_draw);
                 graphics->EndVertexLayout();
             }
@@ -926,6 +965,7 @@ void EnvObject::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_plan
 void EnvObject::SetEnabled(bool val) {
     if (val != enabled_) {
         Object::SetEnabled(val);
+        if (scenegraph_) scenegraph_->UpdateStaticBounds(*this);
         if (!enabled_) {
             RemovePhysicsShape();
         } else {
@@ -1156,6 +1196,7 @@ void EnvObject::Update(float timestep) {
             if (scenegraph_ && update_list_entry != -1) {
                 scenegraph_->UnlinkUpdateObject(this, update_list_entry);
                 update_list_entry = -1;
+                scenegraph_->RefreshMeshUpdate(*this);
             }
         }
     }
@@ -1178,6 +1219,7 @@ void EnvObject::UpdateBoundingSphere() {
     vec3 radius_vec = box_.dims * 0.5f;
     sphere_radius_ = length(transform_.GetRotatedvec3(radius_vec));
     sphere_center_ = GetTranslation();
+    if (scenegraph_) scenegraph_->UpdateStaticBounds(*this);
 }
 
 int EnvObject::lineCheck(const vec3& start, const vec3& end, vec3* point, vec3* normal) {
@@ -1227,7 +1269,7 @@ void EnvObject::Moved(Object::MoveType type) {
     Graphics::Instance()->nav_mesh_out_of_date = true;
 
     if (ofr.valid()) {
-        UpdateDetailObjectSurfaces(&detail_object_surfaces, ofr, texture_ref_[0],
+        UpdateDetailObjectSurfaces(this, &detail_object_surfaces, ofr, texture_ref_[0],
                                    normal_texture_ref_[0], transform_, model_id_);
         if (!ofr->dynamic && !attached_ && !placeholder_) {
             shadow_cache_dirty = true;
@@ -1423,7 +1465,7 @@ bool EnvObject::Load(const std::string& type_file) {
                 plant_component_.reset(new PlantComponent());
             }
 
-            UpdateDetailObjectSurfaces(&detail_object_surfaces, ofr, texture_ref_[0],
+            UpdateDetailObjectSurfaces(this, &detail_object_surfaces, ofr, texture_ref_[0],
                                        normal_texture_ref_[0], transform_, model_id_);
         } else {
             LOGE << "Failure loading Material " << ofr->material_path << " for envobject " << type_file << std::endl;
@@ -1648,6 +1690,7 @@ void EnvObject::ReceiveASVec3Message(int type, const vec3& vec_a, const vec3& ve
         plant_component_->HandleCollision(pos - GetTranslation(), vel);
         if (update_list_entry == -1) {
             update_list_entry = scenegraph_->LinkUpdateObject(this);
+            scenegraph_->RefreshMeshUpdate(*this);
         }
     }
 }

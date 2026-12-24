@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::super::{
     forest::{Detail, Forest},
-    output::{Files, Level, Sky, IDENTITY, TURNER, WALL, WHITE},
+    output::{Generated, Level, Sky, IDENTITY, TURNER, WALL, WHITE},
 };
 use super::{layers::LAYERS, *};
 
@@ -31,7 +31,7 @@ fn tree(
                 y + size * v,
                 z + size * (a * w - b * u),
             ];
-            level.env(file, pos, [size; 3], turn(angle), shade.map(|c| c * tint));
+            level.fixed_env(file, pos, [size; 3], turn(angle), shade.map(|c| c * tint));
         },
     );
 }
@@ -157,7 +157,7 @@ impl Field {
             let size = r.uniform(lo, hi);
             let shade = r.uniform(0.82, 1.04);
             let y = self.ground(x, z) + h * size * 0.5 - if k >= 4 { 0.35 } else { 0.1 };
-            level.env(
+            level.fixed_env(
                 file,
                 [x, y, z],
                 [size; 3],
@@ -175,7 +175,7 @@ impl Field {
         stem: &str,
         arena: bool,
         forest: &Forest,
-    ) -> Files {
+    ) -> Generated {
         let (up, fog) = [(1.25, 0.86), (2.1, 0.8), (1.05, 0.9), (1.4, 1.15)][self.mood];
         let angle = f64::from(seed.random(random::COLOUR + 1, attempt).range(0, 628)) / 100.;
         let d = len(1., up);
@@ -247,7 +247,7 @@ impl Field {
         }
         for p in &self.props {
             if let Some(file) = p.file {
-                level.env(file, [p.x, p.y, p.z], [p.scale; 3], p.q, p.tint);
+                level.fixed_env(file, [p.x, p.y, p.z], [p.scale; 3], p.q, p.tint);
             } else {
                 tree(
                     &mut level,
@@ -273,7 +273,7 @@ impl Field {
             } else {
                 1.5
             };
-            level.env(
+            level.fixed_env(
                 WALL,
                 [mx + nx * outside, 18., mz + nz * outside],
                 [0.5, 40., run * 0.5 + 2.5],
@@ -291,7 +291,7 @@ pub(in super::super) fn generate(
     stem: &str,
     arena: bool,
     forest: &Forest,
-) -> Result<Files, String> {
+) -> Result<Generated, String> {
     let (field, attempt) =
         Field::checked(s).ok_or("Could not connect all arena starts to the yard")?;
     Ok(field.write(s, attempt, stem, arena, forest))

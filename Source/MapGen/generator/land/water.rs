@@ -20,7 +20,7 @@ fn emit(level: &mut output::Level, suffix: &str, centre: Point, mesh: String, br
 </Object>
 "#
     );
-    level.env(
+    level.fixed_env(
         &object,
         centre.vec(),
         output::WHITE,

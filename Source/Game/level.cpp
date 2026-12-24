@@ -85,16 +85,18 @@ void Level::Dispose() {
     showing_results = false;
     Message("dispose_level");
 
-    for (auto& hook : as_contexts_) {
+    // Script destructors can remove map objects, which sends notify_deleted
+    // back to this level. Detach all recipients before releasing the first VM.
+    decltype(as_contexts_) retiring;
+    retiring.swap(as_contexts_);
+    level_event_receivers.clear();
+    Engine::Instance()->GetASNetwork()->DeRegisterASNetworkCallback(this);
+    for (auto& hook : retiring) {
         if (hook.ctx) hook.ctx->ctx->SetUserData(nullptr, kHookFloatParameters);
     }
-    for (auto& as_context : as_contexts_) {
-        delete as_context.ctx;
-        as_context.ctx = NULL;
+    for (auto& hook : retiring) {
+        delete hook.ctx;
     }
-    as_contexts_.clear();
-
-    Engine::Instance()->GetASNetwork()->DeRegisterASNetworkCallback(this);
 
     old_col_map_.clear();
     for (auto& text_element : text_elements) {

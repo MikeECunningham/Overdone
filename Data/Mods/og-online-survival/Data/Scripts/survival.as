@@ -20,12 +20,36 @@ const array<string> actors = {
 const array<string> weapons = {"Data/Items/flint_knife.xml", "Data/Items/staffbasic.xml",
     "Data/Items/Rapier.xml", "Data/Items/Bastard.xml"};
 
+// Local hints, independent of the saved orders. Even a client that missed
+// the countdown can build a fighter through the ordinary creation path.
+array<bool> requested(actors.length(), false);
+void RequestBody(int kind) {
+    if (kind < 0 || kind >= int(actors.length()) || requested[kind]) return;
+    requested[kind] = true;
+    PreloadActorAssets(actors[kind]);
+}
+
+void RequestRemoteBodies(JSONValue pending) {
+    if (!pending.isArray()) return;
+    for (uint i = 0; i < pending.size(); ++i) {
+        JSONValue orders = pending[int(i)]["orders"];
+        if (!orders.isArray()) continue;
+        for (int j = int(orders.size()) - 1; j >= 0; --j) {
+            JSONValue order = orders[j];
+            if (order.isArray() && order.size() > 0 && order[0].isInt()) RequestBody(order[0].asInt());
+        }
+    }
+}
+
 enum Phase { preparing, fighting, resting, defeated, victory, results }
 Phase phase = preparing;
 int battery = 1;
 int launched = 0;
 int wave_count = 1;
 float due = 0, next_tick = 0, next_publish = 0;
+float next_stage = -1;
+int reservation = 0;
+bool plans_changed = false;
 int published_orders = 0;
 int last_countdown_second = 0;
 bool host_ready = false;
@@ -57,11 +81,31 @@ class Raider {
     float retry_at = 0;
     float deployed_at = -1, search_elapsed = 0, next_order = 0;
     int patrol = 0;
-    int staged_actor = -1, staged_weapon = -1;
+    int staged_actor = -1, staged_weapon = -1, ticket = 0;
 }
 class Forecast {
     int battery, wave, team, members, seed, total;
     array<Raider@> fighters;
+    // The back of the formation deploys first, including squad leaders.
+    int cursor = -1, jobs = 0;
+    bool equip = false;
+    float last_stage = -1;
+
+    void Queue() {
+        cursor = int(fighters.length()) - 1;
+        jobs = int(fighters.length());
+        for (int i = cursor; i >= 0; --i) {
+            RequestBody(fighters[i].kind);
+            if (fighters[i].weapon >= 0) ++jobs;
+        }
+        // Leave the launch and its first few simulation ticks free for
+        // activation and script preparation. A closer deadline can bring
+        // work forward, but an extra team must never postpone it.
+        if (jobs > 0) {
+            float start = the_time + 0.25f;
+            if (next_stage < 0 || start < next_stage) next_stage = start;
+        }
+    }
 }
 array<Forecast@> forecasts;
 class Wave {
@@ -181,6 +225,10 @@ bool Up(int id) {
 #include "freeplay_roster.as"
 
 void Init(string level_name) {
+    // Declare possible assets while the map is loading. No director calls,
+    // rolls, actors or weapons until a real order is placed.
+    for (uint i = 0; i < actors.length(); ++i) RequestBody(int(i));
+    for (uint i = 0; i < weapons.length(); ++i) PreloadItemAssets(weapons[i]);
     text_id = level.CreateTextElement();
     level.GetTextElement(text_id).Create(512, 80);
     score_id = level.CreateTextElement();
@@ -422,17 +470,19 @@ array<Raider@> Deployment(JSONValue units, int team) {
     return result;
 }
 
-void DeleteStaged(int id) {
-    if (id < 0 || !ObjectExists(id)) return;
+// A mod may remove a parked object and the scene can recycle its ID.
+bool Reserved(int id, int ticket, bool weapon) {
+    if (id < 0 || !ObjectExists(id)) return false;
     Object@ object = ReadObjectFromID(id);
+    if (object.GetEnabled() || object.GetType() != (weapon ? _item_object : _movement_object)) return false;
     ScriptParams@ params = object.GetScriptParams();
-    if (!object.GetEnabled() && params.HasParam("Survival Staged") && params.GetInt("Survival Staged") != 0)
-        QueueDeleteObjectID(id);
+    return params.HasParam("Survival Staged") && params.GetInt("Survival Staged") != 0 &&
+           params.HasParam("Survival Reservation") && params.GetInt("Survival Reservation") == ticket;
 }
 
 void DiscardPrepared(Raider@ r) {
-    DeleteStaged(r.staged_actor);
-    DeleteStaged(r.staged_weapon);
+    if (Reserved(r.staged_actor, r.ticket, false)) QueueDeleteObjectID(r.staged_actor);
+    if (Reserved(r.staged_weapon, r.ticket, true)) QueueDeleteObjectID(r.staged_weapon);
     r.staged_actor = r.staged_weapon = -1;
 }
 
@@ -440,62 +490,92 @@ void DiscardForecast(int index) {
     Forecast@ f = forecasts[index];
     for (uint i = 0; i < f.fighters.length(); ++i) DiscardPrepared(f.fighters[i]);
     forecasts.removeAt(index);
+    plans_changed = true;
 }
 
 Forecast@ Formation(int number, int wave, int team, int members) {
     int seed = LobbyGetModeSetting("survival_seed");
     int total = number == battery ? wave_count : WavesForBattery(number);
-    // Freeze the decision at preparation. Preloading, retries and deployment
-    // must not roll again or repeatedly invoke a mod's decision callbacks.
+    // Party size is input to a NEW quote. A join, casualty or purchase cannot
+    // invalidate an order already placed or repeat a mod's decision hooks.
     for (int i = int(forecasts.length()) - 1; i >= 0; --i) {
         Forecast@ f = forecasts[i];
         if (f.team != team) continue;
-        if (f.battery == number && f.wave == wave && f.members == members && f.seed == seed && f.total == total) return f;
+        if (f.battery == number && f.wave == wave && f.seed == seed && f.total == total) return f;
         DiscardForecast(i);
     }
     Forecast@ f = Forecast();
     f.battery = number; f.wave = wave; f.team = team; f.members = members; f.seed = seed; f.total = total;
     f.fighters = Deployment(DirectorWave(mod_id, seed, number, wave, total, team, members), team);
+    f.Queue();
     forecasts.insertLast(f);
+    plans_changed = true;
     return f;
 }
 
-// Build one body or weapon per director tick, ahead of combat on every peer.
-// The graphics context, physics world and AngelScript instances belong to the
-// game thread. Disabled objects have no AI or collision while waiting.
-void PrepareNextWave(const array<PlayerState> &in seats) {
-    bool next_battery = phase == resting;
-    if (!next_battery && phase != preparing && (phase != fighting || LowestLaunched() == wave_count)) return;
+// Commit all teams before constructing any objects. A delayed team has its
+// own clock. Its next order uses the sample when ITS current wave begins.
+void PlanNextWave(const array<PlayerState> &in seats) {
+    bool next_battery = phase == resting || phase == victory;
     array<int> present = RosterTeams(seats);
     for (int i = int(forecasts.length()) - 1; i >= 0; --i) {
         int team = forecasts[i].team;
-        if (present.find(team) < 0 || (!next_battery && Members(seats, team, true).isEmpty()))
+        if (present.find(team) < 0 || (!next_battery && (eliminated.find(team) >= 0 ||
+            ScoreFor(team).launched >= wave_count || Members(seats, team, true).isEmpty())))
             DiscardForecast(i);
     }
     for (uint i = 0; i < present.length(); ++i) {
         int team = present[i];
+        if (phase == fighting && teams.find(team) < 0) continue;
         if (!next_battery && eliminated.find(team) >= 0) continue;
         int count = Members(seats, team, !next_battery).length();
         if (count == 0) continue;
         if (!next_battery) count = max(count, ScoreFor(team).peak_members);
         int next_wave = next_battery ? 1 : ScoreFor(team).launched + 1;
         if (!next_battery && next_wave > wave_count) continue;
-        Forecast@ f = Formation(next_battery ? battery + 1 : battery, next_wave, team, count);
-        for (uint j = 0; j < f.fighters.length(); ++j) {
-            Raider@ r = f.fighters[j];
-            // The original deployment anchor is inside the playable world.
-            // Map scripts can inspect objects even while their AI is disabled.
-            vec3 parking = home;
-            if (r.staged_actor < 0) {
-                r.staged_actor = Online_PrepareSurvivalObject(actors[r.kind], parking);
-                return;
-            }
-            if (r.weapon >= 0 && r.staged_weapon < 0) {
-                r.staged_weapon = Online_PrepareSurvivalObject(weapons[r.weapon], parking);
-                return;
-            }
+        Formation(next_battery ? battery + 1 : battery, next_wave, team, count);
+    }
+}
+
+// Only simulation time controls this queue. One body OR one weapon, between
+// director updates. A stalled frame never causes a burst of catch-up work.
+void StageOne() {
+    next_stage = -1;
+    Forecast@ first;
+    float deadline = 1e20f;
+    int work = 0;
+    for (uint i = 0; i < forecasts.length(); ++i) {
+        Forecast@ f = forecasts[i];
+        if (f.jobs == 0) continue;
+        float when = due;
+        if (phase == fighting) when += ScoreFor(f.team).delay;
+        if (phase == victory) when += battery_break + deployment_seconds;
+        if (phase == resting) when += deployment_seconds;
+        if (when <= the_time + 0.05f) continue;
+        work += f.jobs;
+        if (first is null || when < deadline || (when == deadline && f.last_stage < first.last_stage)) {
+            @first = f;
+            deadline = when;
         }
     }
+    if (first is null) return;
+    Raider@ r = first.fighters[first.cursor];
+    if (!first.equip) r.ticket = ++reservation;
+    string path = first.equip ? weapons[r.weapon] : actors[r.kind];
+    // A failed preload must not hold up the rest of the line. Spawn has the
+    // normal synchronous fallback, including when a save is loaded just in time.
+    int id = Online_PrepareSurvivalObject(path, home);
+    if (id >= 0 && ObjectExists(id))
+        ReadObjectFromID(id).GetScriptParams().SetInt("Survival Reservation", r.ticket);
+    if (first.equip) r.staged_weapon = id;
+    else r.staged_actor = id;
+    first.equip = !first.equip && r.weapon >= 0;
+    if (!first.equip) --first.cursor;
+    --first.jobs;
+    first.last_stage = the_time;
+    // Leave a margin before deployment. Short clocks can service more than
+    // five objects a second, long clocks give client loaders time to catch up.
+    if (work > 1) next_stage = the_time + min(1.0f, max(0.05f, (deadline - the_time - 0.5f) / work));
 }
 
 // Version-one saves only stored team and slot. Reconstruct those original
@@ -570,7 +650,8 @@ bool Spawn(Raider@ r, int wave, const array<int> &in targets, const array<int> &
     int weapon = r.weapon;
     if (weapon >= 0) {
         int item = r.staged_weapon;
-        if (!Online_DeploySurvivalObject(item, pos)) item = CreateObject(weapons[weapon], true);
+        if (!Reserved(item, r.ticket, true) || !Online_DeploySurvivalObject(item, pos))
+            item = CreateObject(weapons[weapon], true);
         r.staged_weapon = -1;
         if (ObjectExists(item)) {
             Object@ w = ReadObjectFromID(item);
@@ -694,6 +775,7 @@ void LaunchTeam(int team, int members) {
     score.delay = the_time - due + WaveInterval(f.fighters.length());
     for (uint j = 0; j < f.fighters.length(); ++j) w.remaining.insertLast(f.fighters[j]);
     forecasts.removeAt(forecasts.findByRef(f));
+    plans_changed = true;
 }
 
 void CleanupCorpses() {
@@ -765,6 +847,7 @@ void StartBattery(const array<PlayerState> &in seats) {
     EnterPhase(preparing);
     awaiting_deployment = !HasSurvivor(seats);
     due = the_time + deployment_seconds;
+    PlanNextWave(seats);
 }
 
 JSONValue Numbers(const array<int> &in nums) {
@@ -783,10 +866,66 @@ bool SearchActive(TeamScore@ score) {
            the_time - score.last_contact >= 45.0f;
 }
 
-// A save can happen in the same frame as a refit, before the next regular
-// publication. Capture the orders even if the character update is pending.
+// Save the director's decisions, never object IDs or the progress of local
+// loaders. A new world will construct its own copies with the time available.
+JSONValue PendingOrders() {
+    JSONValue rows(JSONarrayValue);
+    for (uint i = 0; i < forecasts.length(); ++i) {
+        Forecast@ f = forecasts[i];
+        JSONValue row;
+        row["battery"] = JSONValue(f.battery); row["wave"] = JSONValue(f.wave);
+        row["team"] = JSONValue(f.team); row["members"] = JSONValue(f.members);
+        row["seed"] = JSONValue(f.seed); row["total"] = JSONValue(f.total);
+        row["orders"] = JSONValue(JSONarrayValue);
+        for (uint j = 0; j < f.fighters.length(); ++j) {
+            Raider@ r = f.fighters[j];
+            JSONValue order(JSONarrayValue);
+            order.append(JSONValue(r.kind)); order.append(JSONValue(r.weapon));
+            order.append(JSONValue(r.squad));
+            order.append(JSONValue(int(r.upgrades))); order.append(JSONValue(int(r.upgrades >> 32)));
+            row["orders"].append(order);
+        }
+        rows.append(row);
+    }
+    return rows;
+}
+
+Forecast@ ReadOrder(JSONValue row, const array<int> &in present) {
+    if (!row.isObject() || !row["team"].isInt() || !row["wave"].isInt() ||
+        !row["battery"].isInt() || !row["total"].isInt() || !row["members"].isInt() ||
+        !row["seed"].isInt() || !row["orders"].isArray() || row["orders"].size() == 0)
+        return null;
+    int team = row["team"].asInt();
+    if (present.find(team) < 0) return null;
+    for (uint i = 0; i < forecasts.length(); ++i) if (forecasts[i].team == team) return null;
+    bool next = phase == victory || phase == resting;
+    Forecast@ f = Forecast();
+    f.team = team; f.battery = row["battery"].asInt(); f.wave = row["wave"].asInt();
+    f.total = row["total"].asInt(); f.members = row["members"].asInt(); f.seed = row["seed"].asInt();
+    if (f.battery != (next ? battery + 1 : battery) ||
+        f.total != (next ? WavesForBattery(f.battery) : wave_count) ||
+        f.wave != (next ? 1 : ScoreFor(team).launched + 1) || f.wave > f.total ||
+        f.seed != LobbyGetModeSetting("survival_seed") || f.members < 1 || f.members > 4096) return null;
+    JSONValue orders = row["orders"];
+    for (int j = 0; j < int(orders.size()); ++j) {
+        JSONValue unit = orders[j];
+        if (!unit.isArray() || unit.size() != 5) return null;
+        for (int k = 0; k < 5; ++k) if (!unit[k].isInt()) return null;
+        Raider@ r = Raider();
+        r.slot = j; r.team = team;
+        r.kind = unit[0].asInt(); r.weapon = unit[1].asInt(); r.squad = unit[2].asInt();
+        r.upgrades = int64(unit[3].asInt()) | (int64(unit[4].asInt()) << 32);
+        if (r.kind < 0 || r.kind >= int(actors.length()) || r.weapon < -1 || r.weapon >= int(weapons.length()) ||
+            r.squad < -1 || r.squad > j || !DirectorValid(r.upgrades, DirectorAll)) return null;
+        f.fighters.insertLast(r);
+    }
+    return f;
+}
+
+// A save can happen between regular publications. Capture both the latest
+// deadline and any refits, even if the character update is pending.
 void BeforeSessionSave() {
-    if (Online_IsHosting() && host_ready && published_orders != DirectorRevision()) Publish();
+    if (Online_IsHosting() && host_ready) Publish();
 }
 
 void Publish() {
@@ -852,8 +991,18 @@ void Publish() {
         s["waves"].append(row);
     }
     s["enemies"] = JSONValue(enemies); s["wave_count"] = JSONValue(wave_count);
+    if (!forecasts.isEmpty()) s["pending"] = PendingOrders();
     json.getRoot() = s;
-    if (SessionSetModData(mod_id, json.writeString())) published_orders = orders;
+    bool saved = SessionSetModData(mod_id, json.writeString());
+    if (!saved && !forecasts.isEmpty()) {
+        // Preserve the active fight if a very large modded lineup would push
+        // this publication over the session data limit.
+        s["pending"] = JSONValue(JSONarrayValue);
+        json.getRoot() = s;
+        saved = SessionSetModData(mod_id, json.writeString());
+        if (saved) Log(warning, "Survival orders exceed session size. Upcoming wave will be replanned on load.");
+    }
+    if (saved) { published_orders = orders; plans_changed = false; }
     next_publish = the_time + 3.0f;
 }
 
@@ -987,6 +1136,21 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
         ScriptParams@ p = ReadObjectFromID(items[i]).GetScriptParams();
         if (p.HasParam("Survival Staged") && p.GetInt("Survival Staged") != 0) QueueDeleteObjectID(items[i]);
     }
+    forecasts.resize(0);
+    next_stage = -1;
+    if (phase != defeated && phase != results) {
+        JSONValue pending = s["pending"];
+        if (pending.isArray()) {
+            array<int> present = RosterTeams(seats);
+            for (int i = 0; i < int(pending.size()); ++i) {
+                Forecast@ f = ReadOrder(pending[i], present);
+                if (f is null) continue;
+                f.Queue();
+                forecasts.insertLast(f);
+            }
+        }
+        PlanNextWave(seats);
+    }
     return true;
 }
 
@@ -1073,8 +1237,10 @@ void Fight(const array<PlayerState> &in seats) {
                 DiscardPrepared(r);
                 if (MovementObjectExists(r.id)) QueueDeleteObjectID(r.id);
             } else if (r.id < 0) {
-                bool cold = r.staged_actor < 0;
-                if (spawn_budget > 0 && (!cold || !built_actor) && the_time >= r.retry_at) {
+                if (spawn_budget > 0 && the_time >= r.retry_at) {
+                    bool cold = !Reserved(r.staged_actor, r.ticket, false);
+                    if (cold && built_actor) continue;
+                    if (cold) r.staged_actor = -1;
                     --spawn_budget;
                     if (!Spawn(r, w.number, Members(seats, r.team, true), present, SquadLeader(w, r))) {
                         ++r.spawn_attempt;
@@ -1148,7 +1314,8 @@ void Fight(const array<PlayerState> &in seats) {
         level.SendMessage("ohl survival battery_complete");
         changed = true;
     }
-    if (changed || the_time >= next_publish || published_orders != DirectorRevision()) Publish();
+    if (changed) PlanNextWave(seats);
+    if (changed || plans_changed || the_time >= next_publish || published_orders != DirectorRevision()) Publish();
     if (phase == victory) SessionAutosave();
 }
 
@@ -1171,7 +1338,11 @@ void Update(int is_paused) {
             }
         }
     }
-    if (is_paused != 0 || the_time < next_tick) return;
+    if (is_paused != 0) return;
+    if (the_time < next_tick) {
+        if (host_ready && next_stage >= 0 && the_time >= next_stage && Online_IsHosting()) StageOne();
+        return;
+    }
     next_tick = the_time + 0.2f;
     if (the_time >= next_hud) {
         next_hud = the_time + 0.5f;
@@ -1204,7 +1375,6 @@ void Update(int is_paused) {
             bot.SetIntVar("survival_search_team", SearchActive(ScoreFor(seats[i].team)) ? seats[i].team : -1);
     }
     ReviveAfterShop(seats);
-    if (phase == fighting || the_time + 0.2f < due) PrepareNextWave(seats);
     if (phase == fighting) { Fight(seats); CountdownTick(); return; }
     if (phase == preparing || phase == victory || phase == resting) {
         if (HasSurvivor(seats)) awaiting_deployment = false;
@@ -1212,6 +1382,8 @@ void Update(int is_paused) {
             BeginDefeat();
             return;
         }
+        PlanNextWave(seats);
+        if (plans_changed) Publish();
     }
     if (phase == resting && ProgressionShopOpen() && ProgressionSurvivalShopSeconds() < 0) {
         due = the_time + battery_break;
@@ -1360,6 +1532,7 @@ void UpdateStatusText() {
         if (!json.parseString(snapshot)) return;
         hud_state = json.getRoot();
         hud_snapshot = snapshot;
+        if (!Online_IsHosting()) RequestRemoteBodies(hud_state["pending"]);
         string objective = "Battery " + hud_state["battery"].asInt();
         int highest = hud_state["launched"].asInt(), lowest = highest;
         JSONValue rows = hud_state["scores"];

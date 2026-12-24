@@ -5176,7 +5176,9 @@ void Online::UpdateObjects(SceneGraph* scenegraph_) {
     }
 
     if (IsHosting()) {
-        if (is_tick) {
+        // A local-only lobby has no state stream. Network adoption sends
+        // the current transforms when the stream actually starts.
+        if (is_tick && !local_only_session_) {
             for (auto it = item_stream_sent.begin(); it != item_stream_sent.end();) {
                 Object* item = scenegraph_->GetObjectFromID(it->first);
                 if (!item || item->GetType() != _item_object) it = item_stream_sent.erase(it);

@@ -130,6 +130,7 @@ impl Screen {
             state,
             dst,
             input: &Input::default(),
+            instances: &[&[]; NSLOT],
             cmd: Command {
                 topology: TRIANGLES,
                 count: 3,

@@ -28,7 +28,11 @@
 #include "chunky_tri_mesh.h"
 
 #include <stdio.h>
-#include <stdlib.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <new>
 #include <math.h>
 
 struct BoundsItem {
@@ -37,24 +41,49 @@ struct BoundsItem {
     int i;
 };
 
-static int compareItemX(const void* va, const void* vb) {
-    const BoundsItem* a = (const BoundsItem*)va;
-    const BoundsItem* b = (const BoundsItem*)vb;
-    if (a->bmin[0] < b->bmin[0])
-        return -1;
-    if (a->bmin[0] > b->bmin[0])
-        return 1;
-    return 0;
+// Overdone: order finite coordinates as floats, keeping both signs of
+// zero together. Preserve parent order among ties on every platform.
+static std::uint32_t axisKey(float value) {
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    if ((bits << 1) == 0) return 0x80000000u;
+    return (bits & 0x80000000u) ? ~bits : (bits ^ 0x80000000u);
 }
 
-static int compareItemY(const void* va, const void* vb) {
-    const BoundsItem* a = (const BoundsItem*)va;
-    const BoundsItem* b = (const BoundsItem*)vb;
-    if (a->bmin[1] < b->bmin[1])
-        return -1;
-    if (a->bmin[1] > b->bmin[1])
-        return 1;
-    return 0;
+static void orderBounds(BoundsItem* items, int count, int axis, BoundsItem* scratch) {
+    if (!scratch || count < 256) {
+        std::stable_sort(items, items + count, [axis](const BoundsItem& a, const BoundsItem& b) {
+            return axisKey(a.bmin[axis]) < axisKey(b.bmin[axis]);
+        });
+        return;
+    }
+    // One histogram pass for the four bytes. Skip uniform digits and
+    // reuse the workspace for both subtrees, including very large maps.
+    int offsets[4][256] = {};
+    for (int i = 0; i < count; ++i) {
+        const std::uint32_t key = axisKey(items[i].bmin[axis]);
+        for (int byte = 0; byte < 4; ++byte) {
+            ++offsets[byte][(key >> (byte * 8)) & 255];
+        }
+    }
+    BoundsItem* src = items;
+    for (int byte = 0; byte < 4; ++byte) {
+        auto& next = offsets[byte];
+        const int shift = byte * 8;
+        if (next[(axisKey(src[0].bmin[axis]) >> shift) & 255] == count) continue;
+        int pos = 0;
+        for (int& n : next) {
+            const int end = pos + n;
+            n = pos;
+            pos = end;
+        }
+        for (int i = 0; i < count; ++i) {
+            const std::uint32_t key = axisKey(src[i].bmin[axis]);
+            scratch[next[(key >> shift) & 255]++] = src[i];
+        }
+        std::swap(src, scratch);
+    }
+    if (src != items) std::copy_n(src, count, items);
 }
 
 static void calcExtends(const BoundsItem* items, const int /*nitems*/,
@@ -82,7 +111,8 @@ inline int longestAxis(float x, float y) {
 
 static void subdivide(BoundsItem* items, int nitems, int imin, int imax, int trisPerChunk,
                       int& curNode, rcChunkyTriMeshNode* nodes, const int maxNodes,
-                      int& curTri, int* outTris, const int* inTris) {
+                      int& curTri, int* outTris, const int* inTris,
+                      BoundsItem* scratch, int parentAxis) {
     int inum = imax - imin;
     int icur = curNode;
 
@@ -114,24 +144,21 @@ static void subdivide(BoundsItem* items, int nitems, int imin, int imax, int tri
         int axis = longestAxis(node.bmax[0] - node.bmin[0],
                                node.bmax[1] - node.bmin[1]);
 
-        if (axis == 0) {
-            // Sort along x-axis
-            qsort(items + imin, static_cast<size_t>(inum), sizeof(BoundsItem), compareItemX);
-        } else if (axis == 1) {
-            // Sort along y-axis
-            qsort(items + imin, static_cast<size_t>(inum), sizeof(BoundsItem), compareItemY);
+        if (axis != parentAxis) {
+            orderBounds(items + imin, inum, axis, scratch);
         }
 
         int isplit = imin + inum / 2;
 
         // Left
-        subdivide(items, nitems, imin, isplit, trisPerChunk, curNode, nodes, maxNodes, curTri, outTris, inTris);
+        subdivide(items, nitems, imin, isplit, trisPerChunk, curNode, nodes, maxNodes, curTri, outTris, inTris, scratch, axis);
         // Right
-        subdivide(items, nitems, isplit, imax, trisPerChunk, curNode, nodes, maxNodes, curTri, outTris, inTris);
+        subdivide(items, nitems, isplit, imax, trisPerChunk, curNode, nodes, maxNodes, curTri, outTris, inTris, scratch, axis);
 
         int iescape = curNode - icur;
         // Negative index means escape.
         node.i = -iescape;
+        node.n = 0;
     }
 }
 
@@ -150,7 +177,7 @@ bool rcCreateChunkyTriMesh(const float* verts, const int* tris, int ntris,
     cm->ntris = ntris;
 
     // Build tree
-    BoundsItem* items = new BoundsItem[ntris];
+    std::unique_ptr<BoundsItem[]> items(new BoundsItem[ntris]);
     if (!items)
         return false;
 
@@ -171,11 +198,13 @@ bool rcCreateChunkyTriMesh(const float* verts, const int* tris, int ntris,
         }
     }
 
+    std::unique_ptr<BoundsItem[]> scratch;
+    if (ntris > trisPerChunk && ntris >= 256)
+        scratch.reset(new (std::nothrow) BoundsItem[ntris]);
     int curTri = 0;
     int curNode = 0;
-    subdivide(items, ntris, 0, ntris, trisPerChunk, curNode, cm->nodes, nchunks * 4, curTri, cm->tris, tris);
-
-    delete[] items;
+    subdivide(items.get(), ntris, 0, ntris, trisPerChunk, curNode, cm->nodes,
+              nchunks * 4, curTri, cm->tris, tris, scratch.get(), -1);
 
     cm->nnodes = curNode;
 

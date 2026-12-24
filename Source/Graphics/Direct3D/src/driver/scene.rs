@@ -412,24 +412,40 @@ impl Scene {
             .get(&cmd.program)
             .ok_or_else(|| format!("unavailable program {}", cmd.program))?;
         let mut samples = [Sample::default(); NUNIT];
-        let mut ensure = |device: &mut dyn Device, id: u32, offset: u32| -> Result {
-            if id == 0 {
-                return Ok(());
-            }
-            let buf = self
-                .buffers
-                .get_mut(&id)
-                .ok_or_else(|| format!("unknown draw buffer {id}"))?;
-            if offset as usize >= buf.data.len() {
-                return Err("draw stream outside buffer".into());
-            }
-            buf.flush(device, id)
-        };
+        let mut ensure =
+            |device: &mut dyn Device, id: u32, offset: u32, stream: Option<usize>| -> Result {
+                if id == 0 {
+                    return Ok(());
+                }
+                let buf = self
+                    .buffers
+                    .get_mut(&id)
+                    .ok_or_else(|| format!("unknown draw buffer {id}"))?;
+                if offset as usize >= buf.data.len() {
+                    return Err("draw stream outside buffer".into());
+                }
+                if stream.is_some_and(|end| end <= buf.data.len()) {
+                    return Ok(());
+                }
+                buf.flush(device, id)
+            };
         if cmd.index_type != 0 {
-            ensure(&mut *self.device, input.indices, cmd.offset)?
+            ensure(&mut *self.device, input.indices, cmd.offset, None)?
         }
-        for s in &input.streams {
-            ensure(&mut *self.device, s.buffer, s.offset)?
+        let mut streamed = [const { None }; NSLOT];
+        for (i, s) in input.streams.iter().enumerate() {
+            // The CPU mirrors the ring buffers. DX12 can bind the referenced
+            // slice directly in its fenced upload arena, avoiding a resource
+            // transition and a GPU copy between every two tree batches.
+            if self.version == 12 && s.divisor != 0 {
+                streamed[i] = input.instance_range(i, cmd.instances);
+            }
+            ensure(
+                &mut *self.device,
+                s.buffer,
+                s.offset,
+                streamed[i].as_ref().map(|r| r.end),
+            )?;
         }
         if state.style.test == 0 {
             state.style.write = 0
@@ -444,7 +460,7 @@ impl Scene {
                 .copied()
                 .unwrap_or_default();
             if view.kind == TEXTURE_BUFFER {
-                ensure(&mut *self.device, view.id, 0)?
+                ensure(&mut *self.device, view.id, 0, None)?
             }
             if dst.outputs().iter().any(|&a| a.overlaps(view))
                 || (state.style.write != 0 && dst.depth.overlaps(view))
@@ -456,6 +472,14 @@ impl Scene {
                 view,
                 sampler: self.samplers.get(&u.sampler).copied().unwrap_or_default(),
             };
+        }
+        let mut instances: [&[u8]; NSLOT] = [&[]; NSLOT];
+        for (i, range) in streamed.into_iter().enumerate() {
+            if let Some(range) = range {
+                let id = input.streams[i].buffer;
+                // Short final strides were flushed as regular buffers above.
+                instances[i] = self.buffers[&id].data.get(range).unwrap_or_default();
+            }
         }
         let mut blocks: [&[u8]; NUNIT] = [&[]; NUNIT];
         for &slot in program.vs.blocks.iter().chain(&program.ps.blocks) {
@@ -475,6 +499,7 @@ impl Scene {
             program,
             state,
             input,
+            instances: &instances,
             cmd,
             samples: &samples,
             blocks: &blocks,

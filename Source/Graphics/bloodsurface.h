@@ -53,7 +53,9 @@ class BloodSurface {
     ~BloodSurface();
     void Dispose();
     void PreDrawFrame(int width, int height);
-    void AttachToModel(Model* attach_model);
+    void PrepareItemMask(const TextureRef& diffuse);
+    static void ReleaseItemMasks();
+    void AttachToModel(Model* attach_model, bool drips = true);
     void Update(SceneGraph* scenegraph, float timestep, bool force_update = false);
     void CreateBloodDripNearestPointTransformed(const vec3& bone_pos, float blood_amount, bool can_drip);
     void CreateBloodDripNearestPointDirection(const vec3& bone_pos, const vec3& direction, float blood_amount, bool can_drip);

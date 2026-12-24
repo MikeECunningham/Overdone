@@ -6,6 +6,7 @@ mod memory;
 mod pipeline;
 mod queries;
 mod sync;
+mod timestamps;
 mod views;
 use super::{
     adapter::{error, Adapter},
@@ -52,9 +53,24 @@ pub struct D12 {
     images: HashMap<u32, Texture>,
     buffers: HashMap<u32, Buffer>,
     pipelines: Pipelines,
+    bound: Bound,
     rtv: Heap,
     dsv: Heap,
     queries: queries::Queries,
+    clock: u64,
+    timestamps: Option<timestamps::Timestamps>,
+}
+
+// State belongs to a single recording, never to the device or a swap image.
+// Vertex/index resources still transition on every use, even on a cache hit.
+#[derive(Default)]
+struct Bound {
+    targets: Option<(Surface, bool)>,
+    viewport: Option<[i32; 4]>,
+    scissor: Option<[i32; 4]>,
+    topology: Option<u32>,
+    vertices: Option<[D3D12_VERTEX_BUFFER_VIEW; NSLOT]>,
+    indices: Option<D3D12_INDEX_BUFFER_VIEW>,
 }
 impl D12 {
     pub fn create(gpu: IDXGIAdapter1) -> Result<(ID3D12Device, ID3D12CommandQueue)> {
@@ -105,6 +121,8 @@ impl D12 {
         let queries = queries::Queries::new(&device)?;
         let mut d = Self {
             queries,
+            clock: unsafe { queue.GetTimestampFrequency() }.unwrap_or(0),
+            timestamps: None,
             device,
             queue,
             adapter,
@@ -119,6 +137,7 @@ impl D12 {
             images: HashMap::new(),
             buffers: HashMap::new(),
             pipelines: Pipelines::default(),
+            bound: Bound::default(),
             rtv,
             dsv,
         };
@@ -146,7 +165,10 @@ impl D12 {
     }
     fn submit_batch(&mut self, present: Option<bool>) -> Result {
         let b = &mut self.batches[self.batch];
-        let resume = self.queries.end(&b.list, self.serial + 1);
+        let resume = self.queries.finish(&b.list, self.serial + 1);
+        if let Some(timer) = &self.timestamps {
+            timer.resolve(&b.list, self.batch);
+        }
         unsafe {
             b.list.Close().map_err(|e| {
                 format!(
@@ -168,7 +190,12 @@ impl D12 {
         self.batches[self.batch].fence = self.serial;
         self.batch = (self.batch + 1) % IN_FLIGHT;
         self.wait_for(self.batches[self.batch].fence)?;
+        if let Some(timer) = &mut self.timestamps {
+            timer.collect(self.batches[self.batch].fence)?;
+        }
         self.batches[self.batch].reset()?;
+        self.pipelines.reset();
+        self.bound = Bound::default();
         if let Some(name) = resume {
             self.queries.resume(&self.batches[self.batch].list, name)
         }
@@ -198,6 +225,29 @@ impl Drop for D12 {
     }
 }
 impl Device for D12 {
+    fn timestamp_bits(&self) -> u32 {
+        if self.clock == 0 {
+            0
+        } else {
+            64
+        }
+    }
+    fn timestamp(&mut self, name: u32) -> Result {
+        self.ready()?;
+        let timer = match &mut self.timestamps {
+            Some(timer) => timer,
+            None => self
+                .timestamps
+                .insert(timestamps::Timestamps::new(&self.device, self.clock)?),
+        };
+        timer.write(
+            &self.batches[self.batch].list,
+            self.batch,
+            self.serial + 1,
+            name,
+        );
+        Ok(())
+    }
     fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
     }
@@ -205,7 +255,18 @@ impl Device for D12 {
         self.ready()?;
         let done = unsafe { self.fence.GetCompletedValue() };
         if done == u64::MAX {
-            return Err(self.fail("DX12 device removed during an occlusion query".into()));
+            return Err(self.fail("DX12 device removed during a query".into()));
+        }
+        if let Some(timer) = &mut self.timestamps {
+            match op {
+                Query::Poll(name) => {
+                    if let Some(result) = timer.poll(name, done)? {
+                        return Ok(result);
+                    }
+                }
+                Query::Delete(name) if timer.delete(name) => return Ok(None),
+                _ => {}
+            }
         }
         self.queries
             .command(op, &self.batches[self.batch].list, self.serial + 1, done)
@@ -227,6 +288,7 @@ impl Device for D12 {
         self.get_backbuffers()
     }
     fn image(&mut self, id: u32, d: Image) -> Result {
+        self.bound.targets = None;
         self.ready()?;
         let flags = if d.format.depth() {
             D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
@@ -297,11 +359,13 @@ impl Device for D12 {
         Ok(())
     }
     fn drop_image(&mut self, id: u32) {
+        self.bound.targets = None;
         if let Some(t) = self.images.remove(&id) {
             self.batches[self.batch].retired.push(t.raw)
         }
     }
     fn upload(&mut self, r: Region, data: &[u8]) -> Result {
+        self.bound.targets = None;
         self.space()?;
         let b = &mut self.batches[self.batch];
         let t = self
@@ -333,6 +397,7 @@ impl Device for D12 {
         Ok(())
     }
     fn read(&mut self, r: Region, data: &mut [u8]) -> Result {
+        self.bound.targets = None;
         self.ready()?;
         let b = &mut self.batches[self.batch];
         let t = self
@@ -424,22 +489,26 @@ impl Device for D12 {
         self.space()?;
         let list = &self.batches[self.batch].list;
         self.pipelines.bind(&self.device, list, p)?;
-        let mut colors = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); MAX_MRT];
-        for (i, &v) in p.dst.outputs().iter().enumerate() {
-            colors[i] = self.color(v, i as u32)?;
-        }
-        let depth = if p.dst.depth.id != 0 {
-            Some(self.depth(p.dst.depth, p.read_depth())?)
-        } else {
-            None
-        };
+        self.targets(p)?;
         self.bindings(p)?;
-        let list = &self.batches[self.batch].list;
+        let batch = &mut self.batches[self.batch];
+        let list = &batch.list;
         let [x, y, w, h] = p.state.viewport;
         let [left, top, right, bottom] = p.scissor();
         let mut vb = [D3D12_VERTEX_BUFFER_VIEW::default(); NSLOT];
         for (i, s) in p.input.streams.iter().enumerate() {
             if s.buffer == 0 && i != NSLOT - 1 {
+                continue;
+            }
+            let data = p.instances[i];
+            if !data.is_empty() {
+                let upload = batch.uploads.stage(&self.device, data.len(), 16)?;
+                upload.data.copy_from_slice(data);
+                vb[i] = D3D12_VERTEX_BUFFER_VIEW {
+                    BufferLocation: unsafe { upload.raw.GetGPUVirtualAddress() } + upload.offset,
+                    SizeInBytes: data.len() as u32,
+                    StrideInBytes: s.stride,
+                };
                 continue;
             }
             let buf = self
@@ -455,28 +524,36 @@ impl Device for D12 {
         }
         let c = p.cmd;
         unsafe {
-            list.OMSetRenderTargets(
-                p.dst.count as u32,
-                Some(colors.as_ptr()),
-                false,
-                depth.as_ref().map(ptr::from_ref),
-            );
-            list.RSSetViewports(&[D3D12_VIEWPORT {
-                TopLeftX: x as f32,
-                TopLeftY: y as f32,
-                Width: w as f32,
-                Height: h as f32,
-                MinDepth: 0.,
-                MaxDepth: 1.,
-            }]);
-            list.RSSetScissorRects(&[RECT {
-                left,
-                top,
-                right,
-                bottom,
-            }]);
-            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY(formats::topology(c.topology)?));
-            list.IASetVertexBuffers(0, Some(&vb));
+            let bound = &mut self.bound;
+            if bound.viewport != Some(p.state.viewport) {
+                list.RSSetViewports(&[D3D12_VIEWPORT {
+                    TopLeftX: x as f32,
+                    TopLeftY: y as f32,
+                    Width: w as f32,
+                    Height: h as f32,
+                    MinDepth: 0.,
+                    MaxDepth: 1.,
+                }]);
+                bound.viewport = Some(p.state.viewport);
+            }
+            let clip = [left, top, right, bottom];
+            if bound.scissor != Some(clip) {
+                list.RSSetScissorRects(&[RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                }]);
+                bound.scissor = Some(clip);
+            }
+            if bound.topology != Some(c.topology) {
+                list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY(formats::topology(c.topology)?));
+                bound.topology = Some(c.topology);
+            }
+            if bound.vertices.as_ref() != Some(&vb) {
+                list.IASetVertexBuffers(0, Some(&vb));
+                bound.vertices = Some(vb);
+            }
             if c.index_type != 0 {
                 let buf = self
                     .buffers
@@ -492,7 +569,10 @@ impl Device for D12 {
                         DXGI_FORMAT_R32_UINT
                     },
                 };
-                list.IASetIndexBuffer(Some(&view));
+                if bound.indices != Some(view) {
+                    list.IASetIndexBuffer(Some(&view));
+                    bound.indices = Some(view);
+                }
                 list.DrawIndexedInstanced(c.count, c.instances, 0, 0, 0);
             } else {
                 list.DrawInstanced(c.count, c.instances, c.first, 0)
@@ -501,6 +581,7 @@ impl Device for D12 {
         Ok(())
     }
     fn clear(&mut self, dst: &Surface, color: Option<[f32; 4]>, depth: bool) -> Result {
+        self.bound.targets = None;
         self.ready()?;
         if let Some(rgba) = color {
             for (i, &v) in dst.outputs().iter().enumerate() {

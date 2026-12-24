@@ -1,13 +1,20 @@
 //! Common terrain and level writer for the abandoned fields and landscapes.
 //! Adapted from Overgrowth Online's field_level.cpp and land_level.cpp.
 // SPDX-License-Identifier: Apache-2.0
-use std::fmt::Write;
+use std::{fmt::Write, ops::Range};
 pub(super) const N: usize = 1024;
 pub(super) const IDENTITY: [f64; 4] = [0., 0., 0., 1.];
 pub(super) const WHITE: [f64; 3] = [1.; 3];
 pub(super) const TURNER: &str = "Data/Objects/IGF_Characters/IGF_TurnerActor.xml";
 pub(super) const WALL: &str = "Data/Objects/invisibleblock.xml";
 pub(super) type Files = Vec<(String, Vec<u8>)>;
+
+/// The hints live only in the local generator. They neither change an
+/// existing recipe's digest nor add data to a map, save or network packet.
+pub(super) struct Generated {
+    pub files: Files,
+    pub fixed: Vec<Range<i32>>,
+}
 
 /// Order of the masks is the order of the detail-object layers in the XML.
 pub(super) struct Layer {
@@ -30,6 +37,7 @@ pub(super) struct Level {
     pub files: Files,
     xml: String,
     next: u32,
+    fixed: Vec<Range<i32>>,
 }
 
 impl Level {
@@ -120,18 +128,22 @@ impl Level {
             xml,
             files: Vec::new(),
             next: 1,
+            fixed: Vec::new(),
         }
     }
     pub fn object_count(&self) -> u32 {
         self.next - 1
     }
-    pub fn finish(mut self) -> Files {
+    pub fn finish(mut self) -> Generated {
         self.xml.push_str("</ActorObjects>\n<RecentItems />\n");
         self.files.push((
             format!("Data/Levels/_gen/{}.xml", self.stem),
             self.xml.into_bytes(),
         ));
-        self.files
+        Generated {
+            files: self.files,
+            fixed: self.fixed,
+        }
     }
     pub fn png(&mut self, suffix: &str, channels: u8, depth: u8, data: &[u8]) {
         self.files.push((
@@ -197,6 +209,27 @@ impl Level {
     pub fn env(&mut self, file: &str, p: [f64; 3], s: [f64; 3], q: [f64; 4], colour: [f64; 3]) {
         self.object("EnvObject", file, p, s, q, colour, "");
     }
+
+    /// Opt in a prop whose placement and collision are supplied by this
+    /// recipe for the whole match. Use env() for interactive scenery.
+    pub fn fixed_env(
+        &mut self,
+        file: &str,
+        p: [f64; 3],
+        s: [f64; 3],
+        q: [f64; 4],
+        colour: [f64; 3],
+    ) {
+        let id = self.next as i32;
+        self.env(file, p, s, q, colour);
+        if let Some(last) = self.fixed.last_mut() {
+            if last.end == id {
+                last.end += 1;
+                return;
+            }
+        }
+        self.fixed.push(id..id + 1);
+    }
 }
 /// Each worker receives disjoint, contiguous rows. Join in row order and
 /// leave enough CPUs for the game's loading screen and networking.
@@ -217,4 +250,36 @@ pub(super) fn rows<T: Send>(buf: &mut [T], width: usize, fill: impl Fn(usize, &m
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(declare: bool) -> Generated {
+        let sky = Sky {
+            dome: "",
+            sun: WHITE,
+            angle: 0.,
+            fog: 0.,
+        };
+        let mut level = Level::new("example", "Example", false, false, sky, &[]);
+        for id in 1..=6 {
+            if declare && matches!(id, 1 | 2 | 4 | 5) {
+                level.fixed_env(WALL, WHITE, WHITE, IDENTITY, WHITE);
+            } else {
+                level.env(WALL, WHITE, WHITE, IDENTITY, WHITE);
+            }
+        }
+        level.finish()
+    }
+
+    #[test]
+    fn only_declared_ids_inherit_and_the_recipe_bytes_are_unchanged() {
+        let live = sample(false);
+        let mixed = sample(true);
+        assert!(live.fixed.is_empty());
+        assert_eq!(mixed.fixed, [1..3, 4..6]);
+        assert_eq!(mixed.files, live.files);
+    }
 }

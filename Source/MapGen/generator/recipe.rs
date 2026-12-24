@@ -218,7 +218,7 @@ impl Request {
         self,
         base: &str,
         forest: &super::forest::Forest,
-    ) -> Result<super::output::Files, String> {
+    ) -> Result<super::output::Generated, String> {
         match self.layout {
             Layout::Field {
                 arena,

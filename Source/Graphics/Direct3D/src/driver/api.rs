@@ -151,6 +151,14 @@ pub extern "C" fn dx_frames() -> u64 {
     call(|s| Ok(s.frames))
 }
 #[no_mangle]
+pub extern "C" fn dx_timestamp_bits() -> u32 {
+    call(|s| Ok(s.device.timestamp_bits()))
+}
+#[no_mangle]
+pub extern "C" fn dx_timestamp(name: u32) {
+    call(|s| s.device.timestamp(name))
+}
+#[no_mangle]
 pub extern "C" fn dx_query_begin(name: u32) {
     call(|s| s.device.occlusion(Query::Begin(name)));
 }

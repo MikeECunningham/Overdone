@@ -459,7 +459,11 @@ std::vector<Object*> ActorsEditor_AddEntitiesAtPosition(const Path& source, Scen
                 return new_objects;
             }
         }
-        Object* new_entity = CreateObjectFromDesc(i);
+        // Includes runtime actors replicated to a joining guest. An empty
+        // reserve is an ordinary synchronous spawn, even for a whole batch.
+        Object* new_entity = GetTypeFromDesc(i) == _movement_object
+                                 ? MovementObject::FromReserve(scenegraph, i)
+                                 : CreateObjectFromDesc(i);
         if (new_entity) {
             vec3 offset = (new_entity->GetTranslation() - copied_center);
             vec3 pos = spawn_pos;

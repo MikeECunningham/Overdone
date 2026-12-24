@@ -315,7 +315,7 @@ pub(super) fn generate(
     form: u8,
     base: &str,
     forest: &super::forest::Forest,
-) -> Result<output::Files, String> {
+) -> Result<output::Generated, String> {
     let mut l = terrain::terrain(seed, form);
     cover::populate(&mut l);
     surface::settle(&mut l)?;

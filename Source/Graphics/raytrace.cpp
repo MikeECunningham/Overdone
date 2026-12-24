@@ -36,6 +36,7 @@
 #include <Objects/terrainobject.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cfloat>
 #include <unordered_map>
 #include <cmath>
@@ -146,11 +147,11 @@ float Scroll(const std::string& shader) {
 
 // A plant as its draw places and moves it (EnvObject's batch: the bend a push gives it in
 // its rotation, its shake in the colour tint's alpha; envobject.vert #PLANT the wind)
-void AddPlant(EnvObject* eo, const Model& model, const VkRt::Surface& surface, const vec3& camera_pos, float plant_range) {
+VkRt::PlantPose PlantPose(EnvObject* eo, const VkRt::Surface& surface, bool active) {
     PlantComponent* plant = eo->plant_component_.get();
     quaternion rotation = eo->GetRotation();
     float shake = 0.0f;
-    if (plant && plant->IsActive()) {
+    if (active) {
         rotation = plant->GetQuaternion(eo->sphere_radius_) * eo->GetRotation();
     }
     if (plant) {
@@ -178,9 +179,7 @@ void AddPlant(EnvObject* eo, const Model& model, const VkRt::Surface& surface, c
     pose.shake = shake;
     pose.scroll = surface.scroll;
     pose.waterfall = surface.waterfall;
-    // (moved where the camera is near: farther, the wind's flutter is under a pixel)
-    const bool deform = distance(camera_pos, eo->sphere_center_) - eo->sphere_radius_ < plant_range;
-    VkRt::AddPlant(eo, model, pose, surface, deform);
+    return pose;
 }
 
 // What the colour pass draws: static meshes that aren't transparent or invisible, the
@@ -237,21 +236,32 @@ const ShaderTraits& Traits(const ObjectFile* file) {
 
 void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     const float plant_range = std::max(0.0f, config["rt_plant_range"].toNumber<float>());
+    // Shadows and AO sample only alpha cutouts. Opaque tint and normal
+    // maps belong to reflections and indirect light. Recheck per view.
+    const bool color = config["rt_reflections"].toNumber<bool>() || config["rt_gi"].toNumber<bool>();
     VkRt::BeginScene();
     s.emitters.clear();
     Models* models = Models::Instance();
+    static const bool check = std::getenv("OGMP_CHECK_CULLING") != nullptr;
+    const ObjectFile* previous = nullptr;
+    const ShaderTraits* shader = nullptr;
     for (EnvObject* eo : scenegraph->visible_static_meshes_) {
         // (as the colour pass draws them: not transparent, and not #INVISIBLE, the invisible
         // walls and blockers its shader discards whole)
         if (!eo->enabled_ || eo->transparent || !eo->ofr.valid()) {
             continue;
         }
-        const ShaderTraits& traits = Traits(eo->ofr.operator->());
+        const ObjectFile* file = eo->ofr.operator->();
+        if (previous != file) {
+            shader = &Traits(file);
+            previous = file;
+        }
+        const ShaderTraits& traits = *shader;
         if (traits.invisible) {
             continue;
         }
         VkRt::Surface surface;
-        surface.texture = ColorTexture(eo);
+        if (traits.alpha || color) surface.texture = ColorTexture(eo);
         surface.alpha_tested = traits.alpha;
         if (surface.alpha_tested && surface.texture == 0) {
             continue;  // (an alpha-tested one whose texture isn't there yet: later)
@@ -261,7 +271,7 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
         surface.waterfall = traits.waterfall;
         // (its tint as its draw tints it: by its normal map's alpha, the whole of it for
         // #METALNESS_PBR, none for an alpha-tested one)
-        if (!surface.alpha_tested) {
+        if (color && !surface.alpha_tested) {
             const vec3 tint = eo->RtDisplayTint();
             surface.tint[0] = tint[0];
             surface.tint[1] = tint[1];
@@ -281,10 +291,19 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             s.emitters.push_back(e);
         }
         if (traits.plant || traits.waterfall) {
-            AddPlant(eo, model, surface, camera_pos, plant_range);  // (moving: the wind's shake)
-        } else {
-            VkRt::AddMesh(model, eo->GetTransform().entries, surface);
+            const bool deform = distance(camera_pos, eo->sphere_center_) - eo->sphere_radius_ < plant_range;
+            const bool active = eo->plant_component_ && eo->plant_component_->IsActive();
+            if (deform || active) {
+                VkRt::AddPlant(eo, model, PlantPose(eo, surface, active), surface, deform);
+                continue;
+            }
+            if (check) {
+                const auto pose = PlantPose(eo, surface, false);
+                if (!std::equal(pose.transform, pose.transform + 16, eo->GetTransform().entries)) std::abort();
+            }
+            surface.double_sided = true;  // the same as VkRt::AddPlant outside the wind range
         }
+        VkRt::AddMesh(model, eo->GetTransform().entries, surface);
     }
     const mat4 identity;
     for (Object* obj : scenegraph->objects_) {
@@ -387,7 +406,9 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             continue;
         }
         const GLuint texture = ro->texture_ref.valid() ? Textures::Instance()->returnTexture(ro->texture_ref) : 0;
-        VkRt::AddSkinnedMesh(ro, models->GetModel(ro->model_id[lod]), &bones[0].entries[0], bones.size(), texture);
+        const auto& pose = ro->deformations[lod].positions;
+        VkRt::AddSkinnedMesh(ro, models->GetModel(ro->model_id[lod]), &bones[0].entries[0], bones.size(), texture,
+                             pose.empty() ? nullptr : &pose.front()[0], pose.size());
     }
 }
 

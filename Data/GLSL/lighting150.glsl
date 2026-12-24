@@ -109,6 +109,13 @@ const vec2 poisson_disc_16[16] = vec2[16](
 
 #if defined(FRAGMENT_SHADER)
 
+// The shadow atlas has one mip level. Sample it explicitly so a fragment
+// can select a cascade (or skip the atlas) inside the particle sampling
+// loop without requiring derivatives from lanes that took a different path.
+float SampleCascade(sampler2DShadow atlas, vec4 coord) {
+    return textureProjLod(atlas, coord, 0.0);
+}
+
 float GetCascadeShadowIndex(sampler2DShadow tex5, vec4 shadow_coord, int index, float rand_a, float slope_dot) {
     //vec3 normal=normalize(cross(X,Y));
 
@@ -157,7 +164,7 @@ float GetCascadeShadowIndex(sampler2DShadow tex5, vec4 shadow_coord, int index, 
     offset_rot[1] = vec2(-sin_angle, cos_angle);
 
     #if defined(ONE_TAP)
-        shadow_amount += textureProj(tex5,shadow_coord);
+        shadow_amount += SampleCascade(tex5, shadow_coord);
     #endif
 
     #if defined(ONE_TAP_Z_INTERP)
@@ -167,17 +174,17 @@ float GetCascadeShadowIndex(sampler2DShadow tex5, vec4 shadow_coord, int index, 
         float alpha = (shadow_coord.z - temp_min) / (temp_max - temp_min);
         alpha = max(0.0, min(1.0, alpha));
         shadow_coord.z = temp_max;
-        shadow_amount += textureProj(tex5,shadow_coord) * alpha;
+        shadow_amount += SampleCascade(tex5, shadow_coord) * alpha;
         shadow_coord.z = temp_min;
-        shadow_amount += textureProj(tex5,shadow_coord) * (1.0 - alpha);
+        shadow_amount += SampleCascade(tex5, shadow_coord) * (1.0 - alpha);
     #endif
 
     #if defined(FOUR_TAP_STATIC)
         float temp = 0.25/2048.0;
-        shadow_amount += textureProj(tex5,shadow_coord+vec4(temp, 0.0, 0.0,0.0));
-        shadow_amount += textureProj(tex5,shadow_coord+vec4(0.0, temp, 0.0,0.0));
-        shadow_amount += textureProj(tex5,shadow_coord+vec4(-temp, 0.0, 0.0,0.0));
-        shadow_amount += textureProj(tex5,shadow_coord+vec4(0.0, -temp, 0.0,0.0));
+        shadow_amount += SampleCascade(tex5, shadow_coord+vec4(temp, 0.0, 0.0,0.0));
+        shadow_amount += SampleCascade(tex5, shadow_coord+vec4(0.0, temp, 0.0,0.0));
+        shadow_amount += SampleCascade(tex5, shadow_coord+vec4(-temp, 0.0, 0.0,0.0));
+        shadow_amount += SampleCascade(tex5, shadow_coord+vec4(0.0, -temp, 0.0,0.0));
         shadow_amount /= 4.0;
     #endif
 
@@ -185,7 +192,7 @@ float GetCascadeShadowIndex(sampler2DShadow tex5, vec4 shadow_coord, int index, 
         for(int i=0; i<4; ++i){
             vec2 offset_vec = offset_rot * poisson_disc_4[i];
             offset_vec *= offset;
-            shadow_amount += textureProj(tex5,shadow_coord+vec4(offset_vec.x, offset_vec.y, 0.0,0.0));
+            shadow_amount += SampleCascade(tex5, shadow_coord+vec4(offset_vec.x, offset_vec.y, 0.0,0.0));
         }
 
         shadow_amount /= 4.0;
@@ -195,7 +202,7 @@ float GetCascadeShadowIndex(sampler2DShadow tex5, vec4 shadow_coord, int index, 
         for(int i=0; i<9; ++i){
             vec2 offset_vec = offset_rot * poisson_disc_9[i];
             offset_vec *= offset;
-            shadow_amount += textureProj(tex5,shadow_coord+vec4(offset_vec.x, offset_vec.y, 0.0,0.0));
+            shadow_amount += SampleCascade(tex5, shadow_coord+vec4(offset_vec.x, offset_vec.y, 0.0,0.0));
         }
 
         shadow_amount /= 9.0;
@@ -205,7 +212,7 @@ float GetCascadeShadowIndex(sampler2DShadow tex5, vec4 shadow_coord, int index, 
         for(int i=0; i<16; ++i){
             vec2 offset_vec = offset_rot * poisson_disc_16[i];
             offset_vec *= offset;
-            shadow_amount += textureProj(tex5,shadow_coord+vec4(offset_vec.x, offset_vec.y, 0.0,0.0));
+            shadow_amount += SampleCascade(tex5, shadow_coord+vec4(offset_vec.x, offset_vec.y, 0.0,0.0));
         }
 
         shadow_amount /= 16.0;

@@ -22,6 +22,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "detailobjectsurface.h"
+#include "batch_trace.h"
 
 #include <Internal/timer.h>
 #include <Internal/profiler.h>
@@ -202,6 +203,7 @@ void DetailObjectSurface::AttachTo(const Model& model, mat4 transform) {
 // }
 
 void DetailObjectSurface::GetTrisInPatches(mat4 transform) {
+    window_valid_ = false;
     PROFILER_ZONE(g_profiler_ctx, "DetailObjectSurface::GetTrisInPatches");
     const Model& model = *base_model_ptr;
     int face_index;
@@ -331,7 +333,6 @@ void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
     vec3 cam_pos = cam->GetPos();
 
     TriInt cam_ti = GetTriInt(cam_pos);
-    TriInt test_ti(0, 0, 0);
 
     const Model& model = Models::Instance()->GetModel(detail_model_id);
     float cull_dist_squared = square(temp_view_dist + model.bounding_sphere_radius);
@@ -339,7 +340,7 @@ void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
     if (Graphics::Instance()->config_.detail_objects()) {
         PROFILER_ZONE(g_profiler_ctx, "Calculate visible detail instances");
 
-        int bounds[6];
+        std::array<int, 6> bounds;
         bounds[0] = max(bounding_box[0], cam_ti.val[0] - _tile_radius);
         bounds[1] = min(bounding_box[1], cam_ti.val[0] + _tile_radius);
         bounds[2] = max(bounding_box[2], cam_ti.val[1] - _tile_radius);
@@ -347,50 +348,47 @@ void DetailObjectSurface::PreDrawCamera(const mat4& transform) {
         bounds[4] = max(bounding_box[4], cam_ti.val[2] - _tile_radius);
         bounds[5] = min(bounding_box[5], cam_ti.val[2] + _tile_radius);
 
-        const vec4 modelBoundingSphereOrigin = vec4(model.bounding_sphere_origin);
-
-        PatchesMap::iterator iter;
-        for (int i = bounds[0]; i <= bounds[1]; ++i) {
-            for (int j = bounds[2]; j <= bounds[3]; ++j) {
-                for (int k = bounds[4]; k <= bounds[5]; ++k) {
-                    test_ti.val[0] = i;
-                    test_ti.val[1] = j;
-                    test_ti.val[2] = k;
-                    iter = patches.find(test_ti);
-                    if (iter != patches.end()) {
-                        if (!iter->second.calculated || g_detail_objects_reduced_dirty) {
-                            CalcPatchInstances(iter->first, iter->second, transform);
-                        }
-                        DOPatch& patch = iter->second;
-                        if (!patch.detail_instances.empty()) {
-                            float square_patch_dist = distance_squared(patch.sphere_center, cam_pos);
-                            if (square_patch_dist < square(temp_view_dist + patch.sphere_radius)) {
-                                int in_frustum = cam->checkSphereInFrustum(patch.sphere_center, patch.sphere_radius);
-                                if (in_frustum == 2 && square_patch_dist > square(temp_view_dist - patch.sphere_radius)) {
-                                    in_frustum = 1;
-                                }
-                                if (in_frustum == 1) {
-                                    static std::vector<uint32_t> is_visible;
-                                    is_visible.clear();
-                                    is_visible.resize(patch.detail_instances.size());
-                                    cam->checkSpheresInFrustum(patch.detail_instances.size(), &patch.detail_instance_origins_x[0], &patch.detail_instance_origins_y[0], &patch.detail_instance_origins_z[0], model.bounding_sphere_radius, cull_dist_squared, &is_visible[0]);
-                                    for (int l = 0, len = patch.detail_instances.size(); l < len; ++l) {
-                                        if (is_visible[l]) {
-                                            draw_detail_instances.push_back(patch.detail_instances[l]);
-                                        }
-                                    }
-                                    for (int l = 0, len = patch.detail_instance_transforms.size(); l < len; ++l) {
-                                        if (is_visible[l]) {
-                                            draw_detail_instance_transforms.push_back(patch.detail_instance_transforms[l]);
-                                        }
-                                    }
-                                } else if (in_frustum == 2) {
-                                    draw_detail_instances.insert(draw_detail_instances.end(), patch.detail_instances.begin(), patch.detail_instances.end());
-                                    draw_detail_instance_transforms.insert(draw_detail_instance_transforms.end(), patch.detail_instance_transforms.begin(), patch.detail_instance_transforms.end());
-                                }
-                                // DebugDraw::Instance()->AddWireSphere(patch.sphere_center, patch.sphere_radius + 0.01f, vec4(1.0), _delete_on_draw);
+        // Terrain is a thin surface in a 3D grid. Cache occupied cells in
+        // the original scatter order while the camera stays in this window.
+        // Only the cell keys are stable across changes to a flat hash table.
+        if (!window_valid_ || patch_window_ != bounds) {
+            nearby_patches_.clear();
+            for (int x = bounds[0]; x <= bounds[1]; ++x) {
+                for (int y = bounds[2]; y <= bounds[3]; ++y) {
+                    for (int z = bounds[4]; z <= bounds[5]; ++z) {
+                        const TriInt key(x, y, z);
+                        if (patches.find(key) != patches.end()) nearby_patches_.push_back(key);
+                    }
+                }
+            }
+            patch_window_ = bounds;
+            window_valid_ = true;
+        }
+        for (const auto& key : nearby_patches_) {
+            auto& patch = patches.find(key)->second;
+            if (!patch.calculated || g_detail_objects_reduced_dirty) {
+                CalcPatchInstances(key, patch, transform);
+            }
+            if (!patch.detail_instances.empty()) {
+                float square_patch_dist = distance_squared(patch.sphere_center, cam_pos);
+                if (square_patch_dist < square(temp_view_dist + patch.sphere_radius)) {
+                    int in_frustum = cam->checkSphereInFrustum(patch.sphere_center, patch.sphere_radius);
+                    if (in_frustum == 2 && square_patch_dist > square(temp_view_dist - patch.sphere_radius)) {
+                        in_frustum = 1;
+                    }
+                    if (in_frustum == 1) {
+                        static std::vector<uint32_t> is_visible;
+                        is_visible.resize(patch.detail_instances.size());
+                        cam->checkSpheresInFrustum(patch.detail_instances.size(), &patch.detail_instance_origins_x[0], &patch.detail_instance_origins_y[0], &patch.detail_instance_origins_z[0], model.bounding_sphere_radius, cull_dist_squared, &is_visible[0]);
+                        for (int l = 0, len = patch.detail_instances.size(); l < len; ++l) {
+                            if (is_visible[l]) {
+                                draw_detail_instances.push_back(patch.detail_instances[l]);
+                                draw_detail_instance_transforms.push_back(patch.detail_instance_transforms[l]);
                             }
                         }
+                    } else if (in_frustum == 2) {
+                        draw_detail_instances.insert(draw_detail_instances.end(), patch.detail_instances.begin(), patch.detail_instances.end());
+                        draw_detail_instance_transforms.insert(draw_detail_instance_transforms.end(), patch.detail_instance_transforms.begin(), patch.detail_instance_transforms.end());
                     }
                 }
             }
@@ -692,6 +690,7 @@ void DetailObjectSurface::Draw(const mat4& transform, DetailObjectShaderType sha
                 graphics->BindUniformRing(UBO_INSTANCE_INFO, detail_object_instance_buffer);
 
                 CHECK_GL_ERROR();
+                MeshBatches::Submit(depth_only ? MeshBatches::DetailDepth : MeshBatches::Detail, i == 0, to_draw, bm.instance_num_faces);
                 graphics->DrawElementsInstanced(GL_TRIANGLES, bm.instance_num_faces, GL_UNSIGNED_INT, 0, to_draw);
                 CHECK_GL_ERROR();
                 ++num_detail_object_draw_calls;
@@ -827,18 +826,17 @@ void DetailObjectSurface::CalcPatchInstances(const TriInt& coords, DOPatch& patc
             di.height_scale = scale_val;
             TriInt ti = GetTriInt(pos);
             if (ti == coords) {
-                DOPatch& current_patch = patches[ti];
-                current_patch.detail_instances.push_back(di);
-                current_patch.detail_instance_transforms.push_back(matrix);
+                patch.detail_instances.push_back(di);
+                patch.detail_instance_transforms.push_back(matrix);
 #if defined(USE_SSE)
                 vec4 centerVec4 = Mat4Vec4SimdMul(matrix, modelBoundingSphereOrigin);
                 vec3 center = *(vec3*)&centerVec4;
 #else
                 vec3 center = di.transform * model.bounding_sphere_origin;
 #endif
-                current_patch.detail_instance_origins_x.push_back(center.x());
-                current_patch.detail_instance_origins_y.push_back(center.y());
-                current_patch.detail_instance_origins_z.push_back(center.z());
+                patch.detail_instance_origins_x.push_back(center.x());
+                patch.detail_instance_origins_y.push_back(center.y());
+                patch.detail_instance_origins_z.push_back(center.z());
             }
         }
     }

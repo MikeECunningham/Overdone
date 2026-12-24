@@ -345,6 +345,10 @@ bool ASContext::LoadScript(const Path &path) {
         return false;
     }
 
+    return FinishLoadScript(path);
+}
+
+bool ASContext::FinishLoadScript(const Path &path) {
     if (LoadExpectedFunctions() == false) {
         std::stringstream ss;
         for (unsigned i = 0; i < expected_functions.size(); i++) {

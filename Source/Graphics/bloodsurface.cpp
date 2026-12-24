@@ -22,6 +22,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "bloodsurface.h"
+#include <map>
 
 #include <Graphics/reversez.h>
 #include <Graphics/graphics.h>
@@ -86,6 +87,7 @@ BloodSurface::~BloodSurface() {
 void BloodSurface::Dispose() {
     blood_tex.clear();
     blood_work_tex.clear();
+    framebuffer_created = false;
 }
 
 void BloodSurface::InitShaders() {
@@ -123,6 +125,33 @@ void BloodSurface::InitUniforms() {
     Shaders::Instance()->returnShaderVariable("time", extinguish_id);
 }
 
+// The render thread owns the cache. Each item holds its own reference so
+// eviction is harmless. Preserve dimensions for custom material shaders.
+static std::map<std::pair<int, int>, TextureRef> clean_item_masks;
+
+void BloodSurface::ReleaseItemMasks() {
+    clean_item_masks.clear();
+}
+
+void BloodSurface::PrepareItemMask(const TextureRef &diffuse) {
+    if (blood_tex.valid() || g_debug_runtime_disable_blood_surface_pre_draw) return;
+    Textures *textures = Textures::Instance();
+    const int w = std::max(1, textures->getWidth(diffuse) / 4);
+    const int h = std::max(1, textures->getHeight(diffuse) / 4);
+    const auto size = std::make_pair(w, h);
+    auto match = clean_item_masks.find(size);
+    if (match != clean_item_masks.end()) {
+        blood_tex = match->second;
+        return;
+    }
+    blood_tex = textures->makeTextureColor(w, h, GL_RGBA, GL_RGBA, 0, 0, 0, 0, true);
+    textures->SetTextureName(blood_tex, "Unmarked item");
+    if (w <= 512 && h <= 512) {
+        if (clean_item_masks.size() == 8) clean_item_masks.erase(clean_item_masks.begin());
+        clean_item_masks.emplace(size, blood_tex);
+    }
+}
+
 void BloodSurface::PreDrawFrame(int width, int height) {
     if (g_debug_runtime_disable_blood_surface_pre_draw) {
         return;
@@ -146,9 +175,9 @@ void BloodSurface::PreDrawFrame(int width, int height) {
     }
 }
 
-void BloodSurface::AttachToModel(Model *attach_model) {
+void BloodSurface::AttachToModel(Model *attach_model, bool drips) {
     model = attach_model;
-    model_surface_walker.AttachTo(attach_model->vertices, attach_model->faces);
+    if (drips) model_surface_walker.AttachTo(attach_model->vertices, attach_model->faces);
 }
 
 vec2 GetTexCoords(Model *model, int tri, vec3 weights) {
@@ -637,6 +666,12 @@ struct tri_data {
 };
 
 void BloodSurface::AddDecalToTriangles(const std::vector<int> &hit_list, vec3 pos, vec3 dir, float size, const TextureAssetRef &texture_ref) {
+    // Item surfaces only draw decals. Acquire private targets on first
+    // write, before any render operation can target the shared blank.
+    if (!framebuffer_created && blood_tex.valid() && !hit_list.empty()) {
+        Textures *textures = Textures::Instance();
+        PreDrawFrame(textures->getWidth(blood_tex), textures->getHeight(blood_tex));
+    }
     if (!framebuffer_created || hit_list.empty()) {
         return;
     }

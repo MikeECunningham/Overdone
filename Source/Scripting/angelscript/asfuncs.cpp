@@ -30,6 +30,7 @@
 #include <Objects/dynamiclightobject.h>
 #include <Objects/placeholderobject.h>
 #include <Objects/movementobject.h>
+#include <Objects/actor_preload.h>
 #include <Objects/itemobject.h>
 #include <Objects/group.h>
 #include <Objects/prefab.h>
@@ -2738,6 +2739,14 @@ static void SetSurvivalStaged(Object* object, bool staged) {
         if (staged) item->SetPhysicsTransform(item->GetPhysicsTransform());
         Online::Instance()->Send<OnlineMessages::SetObjectEnabledMessage>(item->GetID(), !staged);
     }
+}
+
+static void AS_PreloadActorAssets(const std::string& path) {
+    ActorPreload::Request(the_scenegraph, path);
+}
+
+static void AS_PreloadItemAssets(const std::string& path) {
+    ActorPreload::Request(the_scenegraph, path, true);
 }
 
 static int AS_PrepareSurvivalObject(const std::string& path, const vec3& parking) {
@@ -6516,6 +6525,8 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int64 plan, int prices = -1)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);
     context->RegisterGlobalFunction("float Online_EnemyTacticsBoost(int actor)", asFUNCTION(AS_EnemyTacticsBoost), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_FreezeSurvivalEnemy(int avatar, bool allow_weapons = true)", asFUNCTION(AS_FreezeSurvivalEnemy), asCALL_CDECL);
+    context->RegisterGlobalFunction("void PreloadActorAssets(const string &in path)", asFUNCTION(AS_PreloadActorAssets), asCALL_CDECL);
+    context->RegisterGlobalFunction("void PreloadItemAssets(const string &in path)", asFUNCTION(AS_PreloadItemAssets), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_PrepareSurvivalObject(const string &in path, const vec3 &in parking)", asFUNCTION(AS_PrepareSurvivalObject), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_DeploySurvivalObject(int id, const vec3 &in position)", asFUNCTION(AS_DeploySurvivalObject), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_DropSurvivalWeapons(int character)", asFUNCTION(SurvivalEquipment::DropWeapons), asCALL_CDECL);

@@ -21,6 +21,9 @@
 //
 //-----------------------------------------------------------------------------
 #include "asmodule.h"
+#include <as_instruction_stream.h>
+#include <atomic>
+#include <cstdlib>
 
 #include <Scripting/scriptfile.h>
 #include <Scripting/angelscript/add_on/scriptarray/scriptarray.h>
@@ -63,7 +66,7 @@
 #include <Utility/strings.h>
 #include <Game/attackscript.h>
 #include <Graphics/bonetransform.h>
-#include <Online/online.h>
+#include <memory>
 
 #include <sstream>
 #include <cstring>
@@ -271,41 +274,182 @@ class CBytecodeStream : public asIBinaryStream {
 const uint32_t script_bytecode_ver = 10;
 const uint32_t script_bytecode_program_build_length = 512;
 
-#if PLATFORM_LINUX && PLATFORM_64
-// Linux disables the on-disk cache below. A Survival wave usually needs the
-// same movement script several times, each with its own VM and globals. Keep
-// only bytecode produced by this process, keyed by the expanded source hash.
-class WaveBytecode : public asIBinaryStream {
-   public:
+// A roster can create dozens of movement VMs at once. Share the compiler
+// output only. Every instance still initializes its own globals and uses
+// a private read cursor, including nested loads from script callbacks.
+struct DecodedInstructions {
+    struct Block {
+        size_t offset, first;
+        asUINT count, bytes;
+    };
+    std::vector<Block> blocks;
+    std::vector<asDWORD> words;
+};
+
+struct MovementBytecode : asIBinaryStream {
+    mutable std::shared_ptr<const DecodedInstructions> instructions;
+    static constexpr size_t limit = 8 * 1024 * 1024;
+    std::string path;
+    std::string source;
+    unsigned long hash;
     std::vector<unsigned char> bytes;
-    size_t offset = 0;
     bool valid = true;
+    int Read(void*, asUINT) override { return -1; }
     int Write(const void* data, asUINT count) override {
         if (count == 0) return 0;
-        if (!valid || count > 8 * 1024 * 1024 - bytes.size()) {
+        if (!valid || count > limit - bytes.size()) {
             valid = false;
             return -1;
         }
-        const auto* source = static_cast<const unsigned char*>(data);
-        bytes.insert(bytes.end(), source, source + count);
+        const auto* start = static_cast<const unsigned char*>(data);
+        bytes.insert(bytes.end(), start, start + count);
         return 0;
     }
-    int Read(void* data, asUINT count) override {
+
+    // The file is already positioned just after the validated cache key.
+    // Fall back to the original file stream for large modules.
+    bool ReadPayload(FILE* file) {
+        const long start = ftell(file);
+        if (start < 0 || fseek(file, 0, SEEK_END) != 0) return false;
+        const long end = ftell(file);
+        if (fseek(file, start, SEEK_SET) != 0 || end <= start ||
+            static_cast<size_t>(end - start) > limit) return false;
+        bytes.resize(end - start);
+        if (fread(bytes.data(), 1, bytes.size(), file) == bytes.size()) return true;
+        fseek(file, start, SEEK_SET);
+        bytes.clear();
+        return false;
+    }
+};
+
+namespace {
+class MovementReader : public asIInstructionStream {
+    const MovementBytecode& code;
+    const std::vector<unsigned char>& data;
+    size_t offset = 0, next = 0;
+    std::shared_ptr<const DecodedInstructions> cached;
+    std::shared_ptr<DecodedInstructions> building;
+
+   public:
+    explicit MovementReader(const MovementBytecode& image) : code(image), data(image.bytes) {
+        if (std::getenv("OGMP_DISABLE_INSTRUCTION_CACHE")) return;
+        cached = std::atomic_load(&code.instructions);
+        if (!cached) building = std::make_shared<DecodedInstructions>();
+    }
+
+    int Load(asIScriptModule* module) {
+        // Global constructors may themselves create an actor. Never keep
+        // the cache locked while calling the module or publishing an image.
+        int status = module->LoadByteCode(this);
+        if (status >= 0 && building && !building->blocks.empty()) {
+            std::shared_ptr<const DecodedInstructions> candidate = std::move(building);
+            std::shared_ptr<const DecodedInstructions> expected;
+            std::atomic_compare_exchange_strong(&code.instructions, &expected, candidate);
+        }
+        return status;
+    }
+
+    int Write(const void*, asUINT) override { return -1; }
+    int Read(void* dest, asUINT count) override {
         if (count == 0) return 0;
-        if (count > bytes.size() - offset) return -1;
-        std::memcpy(data, bytes.data() + offset, count);
+        if (count > data.size() - offset) return -1;
+        std::memcpy(dest, data.data() + offset, count);
         offset += count;
         return 0;
     }
+
+    bool RestoreInstructions(const asDWORD*& words, asUINT& length, asUINT& consumed) override {
+        if (!cached || next >= cached->blocks.size()) return false;
+        const auto& block = cached->blocks[next];
+        if (block.offset != offset) return false;
+        words = block.count ? cached->words.data() + block.first : nullptr;
+        length = block.count;
+        consumed = block.bytes;
+        offset += block.bytes;
+        ++next;
+        return true;
+    }
+
+    void SaveInstructions(const asDWORD* words, asUINT count, asUINT consumed) override {
+        if (!building) return;
+        if (consumed > offset || building->blocks.size() >= 16384 ||
+            count > MovementBytecode::limit / sizeof(asDWORD) - building->words.size()) {
+            building.reset();
+            return;
+        }
+        building->blocks.push_back({offset - consumed, building->words.size(), count, consumed});
+        if (count) building->words.insert(building->words.end(), words, words + count);
+    }
 };
-struct WaveScript {
-    std::string path;
-    unsigned long hash = 0;
-    WaveBytecode code;
-};
-static std::vector<WaveScript> wave_scripts;
-static std::mutex wave_script_mutex;
-#endif
+
+std::vector<std::shared_ptr<const MovementBytecode>> movement_scripts;
+std::mutex movement_mutex;
+
+std::shared_ptr<const MovementBytecode> FindMovementCode(const Path& path, const ScriptFile& file) {
+    std::lock_guard<std::mutex> lock(movement_mutex);
+    for (const auto& code : movement_scripts) {
+        if (code->hash == file.hash && code->path == path.GetFullPathStr() && code->source == file.contents)
+            return code;
+    }
+    return {};
+}
+
+void KeepMovementCode(const Path& path, const ScriptFile& file, std::shared_ptr<MovementBytecode> code) {
+    code->path = path.GetFullPathStr();
+    code->source = file.contents;
+    code->hash = file.hash;
+    std::lock_guard<std::mutex> lock(movement_mutex);
+    movement_scripts.erase(std::remove_if(movement_scripts.begin(), movement_scripts.end(),
+                                          [&](const std::shared_ptr<const MovementBytecode>& other) { return other->path == code->path; }),
+                           movement_scripts.end());
+    if (movement_scripts.size() >= 4) movement_scripts.erase(movement_scripts.begin());
+    movement_scripts.push_back(std::move(code));
+}
+}  // namespace
+
+MovementImage ASModule::FindImage(const Path& path) {
+    std::lock_guard<std::mutex> lock(movement_mutex);
+    for (const auto& code : movement_scripts) {
+        if (code->path == path.GetFullPathStr()) return code;
+    }
+    return {};
+}
+
+// Only the private engine and previously validated bytecode are visible
+// on this thread. In particular, don't run any global initializers here.
+bool ASModule::PrepareImage(const MovementImage& image) {
+    if (module_->GetEngine()->SetEngineProperty(asEP_INIT_GLOBAL_VARS_AFTER_BUILD, 0) < 0) return false;
+    MovementReader reader(*image);
+    return reader.Load(module_) >= 0;
+}
+
+// Called on a disposable, fully registered actor VM at level load. The
+// normal loader owns diagnostics and initialization if this hint misses.
+bool ASModule::CompileMovementImage(const Path& path) {
+    const auto& file = *ScriptFileUtil::GetScriptFile(path);
+    const auto& source = file.contents;
+    if (source.empty() || source.size() > MovementBytecode::limit ||
+        !active_angelscript_error_string ||
+        module_->GetEngine()->SetEngineProperty(asEP_INIT_GLOBAL_VARS_AFTER_BUILD, 0) < 0) return false;
+    active_angelscript_error_string->clear();
+    if (module_->AddScriptSection("script", source.c_str(), source.size()) < 0 ||
+        module_->Build() < 0 || !active_angelscript_error_string->empty()) return false;
+    auto code = std::make_shared<MovementBytecode>();
+    if (module_->SaveByteCode(code.get()) < 0 || !code->valid || code->bytes.empty()) return false;
+    KeepMovementCode(path, file, code);
+    return true;
+}
+
+bool ASModule::StartImage(const Path& path, const MovementImage& image) {
+    const auto& file = *ScriptFileUtil::GetScriptFile(path);
+    if (FindMovementCode(path, file) != image ||
+        module_->GetEngine()->SetEngineProperty(asEP_INIT_GLOBAL_VARS_AFTER_BUILD, 1) < 0) return false;
+    script_file_ptr_ = &file;
+    modified_ = file.latest_modification;
+    if (module_->ResetGlobalVars() < 0) return false;
+    script_path_ = path;
+    return true;
+}
 
 int ASModule::CompileScript(const Path& path) {
     fast_var_ptr_map.clear();
@@ -350,21 +494,12 @@ int ASModule::CompileScript(const Path& path) {
         static const int kBufSize = 512;
         char buf[kBufSize];
         FormatString(buf, kBufSize, "%sData/ScriptBytecode/%s.bytecode", GetWritePath(script_file.file_path.GetModsource()).c_str(), script_name);
-#if PLATFORM_LINUX && PLATFORM_64
-        const bool wave_script = Online::Instance()->IsSurvivalMode() &&
-                                 module_->GetEngine()->GetGlobalPropertyIndexByName("this_mo") >= 0;
-        if (wave_script) {
-            WaveBytecode cached;
-            {
-                std::lock_guard<std::mutex> lock(wave_script_mutex);
-                for (const auto& entry : wave_scripts) if (entry.path == path.GetFullPathStr() && entry.hash == script_file.hash) {
-                    cached.bytes = entry.code.bytes;
-                    break;
-                }
-            }
-            // Module initialization can run script callbacks and create objects.
-            if (!cached.bytes.empty()) {
-                if (module_->LoadByteCode(&cached) >= 0) {
+        const bool movement = module_->GetEngine()->GetGlobalPropertyIndexByName("this_mo") >= 0 &&
+                              script_file.contents.size() <= MovementBytecode::limit;
+        if (movement) {
+            if (auto code = FindMovementCode(path, script_file)) {
+                MovementReader reader(*code);
+                if (reader.Load(module_) >= 0) {
                     bytecode_loaded = true;
                     retry = false;
                 } else {
@@ -374,7 +509,6 @@ int ASModule::CompileScript(const Path& path) {
                 }
             }
         }
-#endif
         FILE* file = bytecode_loaded ? nullptr : my_fopen(buf, "rb");
         if (file) {
             // Compare the bytecode hash to the script hash to make sure it matches
@@ -390,9 +524,17 @@ int ASModule::CompileScript(const Path& path) {
                 unsigned long file_hash;
                 fread(&file_hash, sizeof(unsigned long), 1, file);
                 if (file_hash == script_file.hash && strcmp(build_id_string, GetFullBuildString().c_str()) == 0) {
-                    // Hash matches, so load the bytecode into the module
-                    CBytecodeStream byte_code_stream(file);
-                    if (module_->LoadByteCode(&byte_code_stream) < 0) {
+                    auto code = movement ? std::make_shared<MovementBytecode>() : nullptr;
+                    int result;
+                    if (code && code->ReadPayload(file)) {
+                        MovementReader reader(*code);
+                        result = reader.Load(module_);
+                        if (result >= 0) KeepMovementCode(path, script_file, std::move(code));
+                    } else {
+                        CBytecodeStream stream(file);
+                        result = module_->LoadByteCode(&stream);
+                    }
+                    if (result < 0) {
                         LOGE << "Problem loading saved script bytecode from file \"" << file << "\", recompiling." << std::endl;
                     } else {
                         bytecode_loaded = true;
@@ -407,7 +549,7 @@ int ASModule::CompileScript(const Path& path) {
             fclose(file);
         }
         if (!bytecode_loaded) {
-            std::string script = script_file.contents;
+            const std::string& script = script_file.contents;
             // Get the last section of the path and store it for pretty filename display
             int last_slash_pos = path.GetFullPathStr().rfind('/');
             std::string filename = path.GetFullPathStr().substr(last_slash_pos + 1);
@@ -445,21 +587,14 @@ int ASModule::CompileScript(const Path& path) {
 
 // If compile was successful, save bytecode
 
-#if PLATFORM_LINUX && PLATFORM_64
-            if (!retry && wave_script) {
-                WaveScript entry;
-                entry.path = path.GetFullPathStr();
-                entry.hash = script_file.hash;
-                if (module_->SaveByteCode(&entry.code) >= 0 && entry.code.valid && !entry.code.bytes.empty()) {
-                    std::lock_guard<std::mutex> lock(wave_script_mutex);
-                    wave_scripts.erase(std::remove_if(wave_scripts.begin(), wave_scripts.end(), [&](const WaveScript& other) {
-                        return other.path == entry.path;
-                    }), wave_scripts.end());
-                    if (wave_scripts.size() >= 4) wave_scripts.erase(wave_scripts.begin());
-                    wave_scripts.push_back(std::move(entry));
+            std::shared_ptr<MovementBytecode> compiled;
+            if (!retry && movement) {
+                auto code = std::make_shared<MovementBytecode>();
+                if (module_->SaveByteCode(code.get()) >= 0 && code->valid && !code->bytes.empty()) {
+                    KeepMovementCode(path, script_file, code);
+                    compiled = std::move(code);
                 }
             }
-#endif
 // Disabling on linux amd64 platoform because this routine does not work on that platform atm.
 // waiting for feedback on issue
 #if !(PLATFORM_LINUX && PLATFORM_64)
@@ -476,7 +611,8 @@ int ASModule::CompileScript(const Path& path) {
                     unsigned long temp = script_file.hash;
                     fwrite(&temp, sizeof(unsigned long), 1, file);
                     CBytecodeStream byte_code_stream(file);
-                    if (module_->SaveByteCode(&byte_code_stream) < 0) {
+                    if (compiled ? fwrite(compiled->bytes.data(), 1, compiled->bytes.size(), file) != compiled->bytes.size()
+                                 : module_->SaveByteCode(&byte_code_stream) < 0) {
                         DisplayError("Error", "Problem saving script bytecode: ");
                     }
                     fclose(file);

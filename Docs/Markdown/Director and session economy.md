@@ -18,9 +18,54 @@ completed batteries and results. It also passes along six independent
 purchase rates from the [host's settings](Mode%20Challenge.md#purchase-costs).
 Raising Party size never discounts extra enemies or reserves the money for
 a particular purchase. Training, gear and extra enemies compete for the
-same budget. Survival caches each team's decision during preparation,
-then deploys its fighters with their quoted orders. A later wave leaves the
-previous wave's orders alone.
+same budget.
+
+Each team's wave clock runs independently. Survival quotes the next wave
+when that team launches its current wave. It plans the first wave of a new
+battery during the break. Changes to the party or difficulty after a quote
+affect future orders. Spawn locations still use the players' positions at
+deployment.
+
+During the countdown the host works through the orders, preparing one
+fighter or weapon at a time across all teams. A reservation belongs to a
+particular order. Eliminating a team cancels its unused reservations.
+The save contains the pending orders so a reload can rebuild them without
+relying on transient object IDs. If the complete state exceeds the session
+data limit, Survival saves the active fight and replans pending orders on
+load. A short countdown or a late join can always use ordinary creation.
+
+## Preparing actors and weapons
+
+A level script or mod hook can name likely assets at load time. Give the
+actor XML that you would pass to `CreateObject`, and the item XML for a
+weapon. Paths resolve against the current mod order.
+
+```angelscript
+void Init(string level_name) {
+    PreloadActorAssets("Data/Objects/characters/rats/rat_actor.xml");
+    PreloadItemAssets("Data/Items/flint_knife.xml");
+}
+```
+
+The loading screen can cover body simplification, facial expressions,
+fur, item samples and compilation of custom actor scripts. Global
+initializers wait until the actor exists. At runtime the engine checks
+the controller again, including overrides from the level or object.
+Actors keep their own script variables, poses, damage and equipment.
+
+These calls return no ID. They queue local work, so call them on each
+machine that needs the assets. They never select a wave, consume a roll
+or signal a spawn. Each queue accepts 12 distinct pending paths, in
+declaration order. The load phase considers up to four different actor
+controllers. Prefer a short list for the current level. A script that
+learns a path during play can use the same calls to spread asset work
+over ticks. In that case the first use of a new controller can still
+require compilation.
+
+Keep the ordinary `CreateObject` call at the intended tick. A skipped
+hint, a changed file, an actor spawned before preparation finishes, and
+an actor chosen entirely at runtime all use that path. Scripts should
+never depend on whether an asset was already cached.
 
 ## Write a level hook
 

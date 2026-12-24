@@ -2713,7 +2713,7 @@ void MapEditor::AddLightProbes() {
         // Cover entire level with probes
         vec3 minval = vec3(FLT_MAX, FLT_MAX, FLT_MAX);
         vec3 maxval = vec3(-FLT_MAX, -FLT_MAX, -FLT_MAX);
-        for (auto& visible_object : scenegraph_->visible_objects_) {
+        for (auto& visible_object : scenegraph_->objects_) {
             vec3 objtrans = visible_object->GetTranslation();
             maxval.x() = max(maxval.x(), objtrans.x());
             minval.x() = min(minval.x(), objtrans.x());
@@ -2761,7 +2761,9 @@ Object* MapEditor::AddEntityFromDesc(SceneGraph* scenegraph, const EntityDescrip
         DisplayError("Error", "No type info given to MapEditor::AddEntityFromDesc");
         return NULL;
     }
-    Object* o = CreateObjectFromDesc(desc);
+    Object* o = !level_loading && GetTypeFromDesc(desc) == _movement_object
+                    ? MovementObject::FromReserve(scenegraph, desc)
+                    : CreateObjectFromDesc(desc);
     if (o) {
         if (ActorsEditor_AddEntity(scenegraph, o, NULL, false, level_loading)) {
             return o;

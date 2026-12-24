@@ -221,6 +221,10 @@ class MovementObject : public Object {
     ~MovementObject() override;
 
     bool Initialize() override;
+    static void PrepareSpawn(SceneGraph* scene);
+    static void PreloadController(SceneGraph* scene, const std::string& name);
+    static void ClearSpawn(SceneGraph* scene);
+    static Object* FromReserve(SceneGraph* scene, const EntityDescription& desc);
     bool InitializeMultiplayer();
     void GetShaderNames(std::map<std::string, int>& shaders) override;
 
@@ -376,6 +380,8 @@ class MovementObject : public Object {
     void ASPlaySoundGroupAttached(std::string path, vec3 location);
     void ASPlaySoundAttached(std::string path, vec3 location);
     void MaterialParticleAtBone(std::string type, std::string bone_name);
+    void BindActorScript();
+    void RegisterIdleActor(SceneGraph* scene);
     void CreateRiggedObject();
     void RecreateRiggedObject(std::string _char_path);
     void ASDetachItem(int which);

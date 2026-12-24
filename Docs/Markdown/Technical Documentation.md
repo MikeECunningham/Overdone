@@ -3,6 +3,7 @@
 * [Logging Utility Design](Logging%20Utility%20Design.md)
 * [Handling JSON](Handling%20JSON.md)
 * [Decal Texture Atlas](Decal%20Texture%20Atlas.md)
+* [Profiling scenery and spawn costs](Performance%20diagnostics.md)
 * [Deployment Assistant](Deployment%20Assistant.md)
 * [Level Format](Level%20Format.md)
 * [Thoughts on How The AI Moves Around](Thoughts%20on%20How%20The%20AI%20Moves%20Around.md)

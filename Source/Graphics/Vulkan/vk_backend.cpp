@@ -1336,6 +1336,11 @@ FrameDiag LastFrameDiag() {
 }
 
 uint32_t TimestampValidBits() {
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_timestamp_bits();
+    }
+#endif
     return s.timestamp_bits;
 }
 

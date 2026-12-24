@@ -38,6 +38,7 @@
 #include <Graphics/graphics.h>
 #include <Graphics/graphics.h>
 #include <Graphics/textureref.h>
+#include <Graphics/bloodsurface.h>
 #include <Graphics/ColorWheel.h>
 #include <Graphics/converttexture.h>
 #include <Graphics/vbocontainer.h>
@@ -599,6 +600,7 @@ void Textures::DisposeTexture(int which, bool free_space) {
 // #pragma optimize("", on)
 
 void Textures::Dispose() {
+    BloodSurface::ReleaseItemMasks();
     blank_texture_ref.clear();
     blank_normal_texture_ref.clear();
 

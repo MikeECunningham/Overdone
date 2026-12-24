@@ -2724,6 +2724,9 @@ bool ShouldDefend(BlockOrDodge bod) {
         return false;
     }
 
+    if(!MovementObjectExists(chase_target_id)) {
+        return false;
+    }
     aio_defend_id = AIODefendId();
     MovementObject @char = ReadCharacterID(aio_defend_id);
 
@@ -2821,6 +2824,13 @@ bool WantsToStartActiveBlock(const Timestep &in ts) {
 }
 
 bool WantsToDodge(const Timestep &in ts) {
+    // The attacker can leave or be removed while the dodge timer is running.
+    // Cancel before consuming the cooldown or asking for a direction.
+    if(going_to_dodge && (chase_target_id == -1 || !MovementObjectExists(chase_target_id))) {
+        going_to_dodge = false;
+        return false;
+    }
+
     bool should_block = ShouldDefend(DODGE);
 
     if(should_block && !going_to_dodge) {

@@ -64,6 +64,8 @@ void dx_wait();
 uint64_t dx_frames();
 uint64_t dx_stat(uint32_t key);
 uint32_t dx_errors();
+uint32_t dx_timestamp_bits();
+void dx_timestamp(uint32_t);
 void dx_query_delete(uint32_t);
 void dx_query_begin(uint32_t);
 void dx_query_end();

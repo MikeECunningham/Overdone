@@ -24,6 +24,7 @@
 
 #include <AI/nav_storage.h>
 #include <Graphics/drawbatch.h>
+#include <Graphics/instance_uploads.h>
 #include <Graphics/lightprobecollection.hpp>
 #include <Graphics/dynamiclightcollection.hpp>
 #include <Graphics/flares.h>
@@ -115,7 +116,13 @@ class SceneGraph {
     typedef std::vector<Object *> object_list;
     object_list objects_;
     object_list collide_objects_;
-    object_list visible_objects_;  // Objects that have a Draw() function
+    // In scene order. Meshes without per-camera detail work are drawn
+    // exclusively by the material batches.
+    object_list visible_objects_;
+    void RefreshDrawRows();
+    void UpdateStaticBounds(EnvObject &object);
+    void RefreshMeshUpdate(EnvObject &object);
+    void SyncMeshes(float timestep);
     std::vector<EnvObject *> visible_static_meshes_;
     std::vector<ShadowCacheObjectLightBounds> visible_static_meshes_shadow_cache_bounds_;
     std::vector<uint32_t> visible_static_mesh_indices_;  // Draw order spans every prop in a generated landscape.
@@ -183,7 +190,15 @@ class SceneGraph {
     void LineCheckAll(const vec3 &start, const vec3 &end, std::vector<Collision> *collisions);
 
     void Update(float timestep, float curr_game_time);
-    void Draw(SceneGraph::SceneDrawType scene_draw_type);
+    // Lives on the stack for one depth/color pair, never across views.
+    struct ViewPrepass {
+        uint64_t revision = 0;
+        InstanceUploads uploads;
+        vec3 eye;
+        vec4 planes[6];
+        bool generated = false;
+    };
+    void Draw(SceneGraph::SceneDrawType scene_draw_type, ViewPrepass *prepass = nullptr);
 
     Object *GetLastSelected();
     void ReturnSelected(std::vector<Object *> *selected);
@@ -232,7 +247,7 @@ class SceneGraph {
         kDepthAllShadowCascades,
         kDepthPrePass
     };
-    void DrawDepthMap(const mat4 &proj_view_matrix, const vec4 *cull_planes, int num_cull_planes, DepthType depth_type, SceneDrawType scene_draw_type);
+    void DrawDepthMap(const mat4 &proj_view_matrix, const vec4 *cull_planes, int num_cull_planes, DepthType depth_type, SceneDrawType scene_draw_type, ViewPrepass *prepass = nullptr);
     int GetAndReserveID();
     // Overgrowth Online: a free id that isn't in `taken` (several new ids at once: GetAndReserveID
     // hands out the first free slot again until an object takes it). Never 0, the terrain's
@@ -279,6 +294,22 @@ class SceneGraph {
     void PreloadShaders();
 
    private:
+    struct StaticDrawRow {
+        vec3 center;
+        float radius;
+        EnvObject *mesh;
+    };
+    std::vector<StaticDrawRow> static_draw_rows_;
+    struct StaticBatch {
+        int start, end;
+    };
+    std::vector<EnvObject *> static_instances_;
+    std::vector<StaticBatch> static_batches_;
+    uint64_t view_revision_ = 1;
+    void GatherStatic(const vec3 &eye, const vec4 *planes, int count, bool generated);
+    uint64_t next_mesh_order_ = 0;
+    std::map<uint64_t, EnvObject *> pending_meshes_;
+    void PrepareStaticRows();
     bool visible_objects_need_sort;
     bool queued_level_reset_;
     typedef std::vector<Object *> IDMap;

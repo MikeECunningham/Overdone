@@ -6,6 +6,40 @@ fn sampling() -> D3D12_RESOURCE_STATES {
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
 }
 impl D12 {
+    // Consecutive batches of scenery often share the same attachments.
+    // Scene::draw excludes output aliases, except read-only depth, which
+    // has its own state. Volume slices share one subresource per mip.
+    pub(super) fn targets(&mut self, p: &Packet) -> Result {
+        let read = p.read_depth();
+        if self.bound.targets.as_ref() == Some(&(p.dst, read)) {
+            return Ok(());
+        }
+        self.bound.targets = None;
+        let mut colors = [D3D12_CPU_DESCRIPTOR_HANDLE::default(); MAX_MRT];
+        let mut volume = false;
+        for (i, &v) in p.dst.outputs().iter().enumerate() {
+            colors[i] = self.color(v, i as u32)?;
+            volume |= v.kind == TEXTURE_3D;
+        }
+        let depth = if p.dst.depth.id != 0 {
+            Some(self.depth(p.dst.depth, read)?)
+        } else {
+            None
+        };
+        unsafe {
+            self.batches[self.batch].list.OMSetRenderTargets(
+                p.dst.count as u32,
+                Some(colors.as_ptr()),
+                false,
+                depth.as_ref().map(ptr::from_ref),
+            );
+        }
+        if !volume {
+            self.bound.targets = Some((p.dst, read));
+        }
+        Ok(())
+    }
+
     pub(super) fn color(&mut self, v: View, index: u32) -> Result<D3D12_CPU_DESCRIPTOR_HANDLE> {
         let h = self.rtv.cpu(index);
         let mut desc = D3D12_RENDER_TARGET_VIEW_DESC {

@@ -75,6 +75,7 @@
 #include <Objects/hotspot.h>
 #include <Objects/terrainobject.h>
 #include <Objects/movementobject.h>
+#include <Objects/actor_preload.h>
 #include <Objects/reflectioncaptureobject.h>
 #include <Objects/placeholderobject.h>
 #include <Objects/envobject.h>
@@ -2322,9 +2323,7 @@ void Engine::Update() {
                 }
 
                 if (Online::Instance()->IsActive()) {
-                    for (auto eo : scenegraph_->visible_static_meshes_) {
-                        eo->Update(game_timer.timestep);
-                    }
+                    scenegraph_->SyncMeshes(game_timer.timestep);
                 }
 
                 if (scenegraph_->map_editor->state_ != MapEditor::kInGame) {
@@ -3109,10 +3108,10 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
         ActiveCameras::Get()->vignette_tint = vec3(1.0);
         float predraw_time = game_timer.GetRenderTime();
         // By index: a character's PreDrawCamera script makes its blob shadows
-        // the first time (CreateObject), which can grow objects_ mid-loop (a
+        // the first time (CreateObject), which can grow visible_objects_ mid-loop (a
         // range-for then read freed memory: a user's crash, 2026-10-19)
-        for (size_t i = 0; i < scenegraph_->objects_.size(); ++i) {
-            Object* obj = scenegraph_->objects_[i];
+        for (size_t i = 0; i < scenegraph_->visible_objects_.size(); ++i) {
+            Object* obj = scenegraph_->visible_objects_[i];
             if (!obj->parent) {
                 obj->PreDrawCamera(predraw_time);
             }
@@ -3127,12 +3126,13 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
     // Draw everything
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw scenegraph");
+        SceneGraph::ViewPrepass prepass;
         static const bool no_depth_prepass = config["debug_no_depth_prepass"].toNumber<bool>();  // (diagnostics)
         if (graphics->depth_prepass && !no_depth_prepass) {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw depth-only pass");
             mat4 proj = ActiveCameras::Get()->GetProjMatrix();
             mat4 view = ActiveCameras::Get()->GetViewMatrix();
-            scenegraph_->DrawDepthMap(proj * view, (const vec4*)ActiveCameras::Get()->frustumPlanes, 6, SceneGraph::kDepthPrePass, scene_draw_type);
+            scenegraph_->DrawDepthMap(proj * view, (const vec4*)ActiveCameras::Get()->frustumPlanes, 6, SceneGraph::kDepthPrePass, scene_draw_type, &prepass);
             // Overgrowth Online (RT): the sun's shadow and the ambient occlusion traced from
             // the prepass's depth (a single screen's final frame)
             if (post_effects_type == Engine::kFinal && drawing_viewport == kScreen && temporal_one_screen) {
@@ -3140,7 +3140,7 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
             }
         }
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw color pass");
-        scenegraph_->Draw(scene_draw_type);
+        scenegraph_->Draw(scene_draw_type, &prepass);
         Raytrace::EndScene();
     }
 
@@ -4223,7 +4223,8 @@ static void UpdateShadowCascades(SceneGraph* scenegraph) {
         {  // Perform per-frame, per-camera functions, like character LOD and spawning grass
             PROFILER_GPU_ZONE(g_profiler_ctx, "Pre-draw camera");
             float predraw_time = game_timer.GetRenderTime();
-            for (auto obj : scenegraph->objects_) {
+            for (size_t i = 0; i < scenegraph->visible_objects_.size(); ++i) {
+                Object* obj = scenegraph->visible_objects_[i];
                 if (!obj->parent) {
                     obj->PreDrawCamera(predraw_time);
                 }
@@ -4256,8 +4257,8 @@ static void UpdateShadowCascades(SceneGraph* scenegraph) {
         {  // Perform per-frame, per-camera functions, like character LOD and spawning grass
             PROFILER_GPU_ZONE(g_profiler_ctx, "Pre-draw camera");
             float predraw_time = game_timer.GetRenderTime();
-            for (int i = 0; i < scenegraph->objects_.size(); i++) {
-                auto obj = scenegraph->objects_[i];
+            for (int i = 0; i < scenegraph->visible_objects_.size(); i++) {
+                auto obj = scenegraph->visible_objects_[i];
                 if (!obj->parent) {
                     obj->PreDrawCamera(predraw_time);
                 }
@@ -4635,10 +4636,10 @@ void Engine::Draw() {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Pre-draw frame");
             float predraw_time = game_timer.GetRenderTime();
             // Using an index based for-loop because new items get added inside the angelscript PreDraw function
-            for (int i = 0; i < scenegraph_->objects_.size(); ++i) {
+            for (int i = 0; i < scenegraph_->visible_objects_.size(); ++i) {
                 // TODO: Handle removing an object in angelscript inside PreDraw function? Should all deletes from script be a queued delete?
                 //       May have to modify scripts to make that work right.
-                Object* obj = scenegraph_->objects_[i];
+                Object* obj = scenegraph_->visible_objects_[i];
                 if (!obj->parent) {
                     obj->PreDrawFrame(predraw_time);
                 }
@@ -4652,7 +4653,7 @@ void Engine::Draw() {
 
             PROFILER_GPU_ZONE(g_profiler_ctx, "Updating reflection capture cubemaps");
             std::vector<TextureRef> textures;
-            for (auto obj : scenegraph_->objects_) {
+            for (auto obj : scenegraph_->visible_objects_) {
                 ReflectionCaptureObject* reflection_obj = (ReflectionCaptureObject*)obj;
                 if (obj->GetType() == _reflection_capture_object) {
                     if (reflection_obj->cube_map_ref.valid()) {
@@ -4665,7 +4666,7 @@ void Engine::Draw() {
             textures.push_back(scenegraph_->sky->GetSpecularCubeMapTexture());
             scenegraph_->ref_cap_matrix.clear();
             scenegraph_->ref_cap_matrix_inverse.clear();
-            for (auto obj : scenegraph_->objects_) {
+            for (auto obj : scenegraph_->visible_objects_) {
                 ReflectionCaptureObject* reflection_obj = (ReflectionCaptureObject*)obj;
                 if (obj->GetType() == _reflection_capture_object) {
                     if (reflection_obj->cube_map_ref.valid()) {
@@ -4904,7 +4905,7 @@ void Engine::Draw() {
         {
             if (g_no_reflection_capture == false) {
                 PROFILER_GPU_ZONE(g_profiler_ctx, "Update reflection capture objects");
-                for (auto& object : scenegraph_->objects_) {
+                for (auto& object : scenegraph_->visible_objects_) {
                     Object* obj = object;
                     ReflectionCaptureObject* reflection_obj = (ReflectionCaptureObject*)obj;
                     if (obj->GetType() == _reflection_capture_object && reflection_obj->dirty) {
@@ -5988,6 +5989,7 @@ void Engine::LoadLevel(Path queued_level) {
                 }
             }
 
+            ActorPreload::Level(scenegraph_, [this]() { DrawLoadScreen(true); });
             AddLoadingText("Loading sky...");
             DrawLoadScreen(true);
 

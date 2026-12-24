@@ -70,6 +70,10 @@
 
 #include <Scripting/angelscript/add_on/scriptarray/scriptarray.h>
 #include <Scripting/angelscript/asfuncs.h>
+#include <Scripting/angelscript/ascrashdump.h>
+#include <chrono>
+#include <cstring>
+#include <future>
 
 #include <Game/level.h>
 #include <Logging/logdata.h>
@@ -4550,10 +4554,113 @@ void MovementObject::ReceiveMessage(std::string msg) {
     as_context->CallScriptFunction(as_funcs.receive_message, &args);
 }
 
-bool MovementObject::Initialize() {
-    SDL_assert(update_list_entry == -1);
-    update_list_entry = scenegraph_->LinkUpdateObject(this);
+namespace {
+struct SpawnReserve {
+    SceneGraph* scene = nullptr;
+    bool requested = false;
+    int delay = 0;
+    std::unique_ptr<MovementObject> actor;
+    MovementImage image;
+    // Declared last so that even exceptional cleanup joins the loader
+    // before releasing the actor and the private VM it owns.
+    std::future<bool> job;
+};
+thread_local std::unique_ptr<SpawnReserve> reserve;
+thread_local MovementObject* activating = nullptr;
+thread_local MovementImage activating_image;
+}  // namespace
+extern bool asdebugger_enabled;
+extern bool asprofiler_enabled;
 
+void MovementObject::ClearSpawn(SceneGraph* scene) {
+    if (reserve && reserve->scene == scene) reserve.reset();
+}
+
+void MovementObject::RegisterIdleActor(SceneGraph* scene) {
+    scenegraph_ = scene;
+    BindActorScript();
+    scenegraph_ = nullptr;
+    DeregisterAngelscriptContext(as_context.get());
+}
+
+void MovementObject::PreloadController(SceneGraph* scene, const std::string& name) {
+    if (!scene || asdebugger_enabled || asprofiler_enabled || std::getenv("OGMP_DISABLE_WAVE_CACHE")) return;
+    const Path script = FindFilePath(AssemblePath(script_dir_path, name), kDataPaths | kModPaths, false);
+    if (!script.isValid() || ASModule::FindImage(script)) return;
+    std::unique_ptr<MovementObject> idle(new MovementObject());
+    idle->RegisterIdleActor(scene);
+    bool cached = idle->as_context->module.CompileMovementImage(script);
+    if (std::getenv("OGMP_TRACE_SPAWN")) {
+        LOGI << "Spawn controller cached " << cached << " " << name << std::endl;
+    }
+}
+
+void MovementObject::PrepareSpawn(SceneGraph* scene) {
+    if (!reserve || reserve->scene != scene) {
+        reserve.reset(new SpawnReserve());
+        reserve->scene = scene;
+        reserve->delay = 4;
+        reserve->requested = Online::Instance()->IsSurvivalMode();
+    }
+    if (!reserve->requested || reserve->actor || asdebugger_enabled || asprofiler_enabled) return;
+    if (reserve->delay > 0) {
+        --reserve->delay;
+        return;
+    }
+    reserve->requested = false;
+    if (!scene->level || std::strstr(asGetLibraryOptions(), "AS_NO_THREADS") ||
+        std::getenv("OGMP_DISABLE_SPAWN_RESERVE")) return;
+    const Path script = FindFilePath(AssemblePath(script_dir_path, scene->level->GetNPCScript(nullptr)),
+                                     kDataPaths | kModPaths, false);
+    reserve->image = ASModule::FindImage(script);
+    if (!reserve->image) return;
+    // Bind all host properties at the actor's final address on the game
+    // thread. No ID, physics, script globals, or scene membership yet.
+    auto& actor = reserve->actor;
+    actor.reset(new MovementObject());
+    actor->RegisterIdleActor(scene);
+    auto* context = actor->as_context.get();
+    auto image = reserve->image;
+    try {
+        reserve->job = std::async(std::launch::async, [context, image]() {
+            struct ThreadState {
+                ~ThreadState() { asThreadCleanup(); }
+            } cleanup;
+            return context->module.PrepareImage(image);
+        });
+    } catch (const std::system_error&) {
+        // Thread creation is optional. The normal spawn path is always valid.
+        actor.reset();
+    }
+}
+
+Object* MovementObject::FromReserve(SceneGraph* scene, const EntityDescription& desc) {
+    if (!reserve || reserve->scene != scene) return CreateObjectFromDesc(desc);
+    reserve->requested = true;
+    reserve->delay = 2;
+    if (activating || !reserve->job.valid() ||
+        reserve->job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return CreateObjectFromDesc(desc);
+    }
+    auto actor = std::move(reserve->actor);
+    bool ready = false;
+    try {
+        ready = reserve->job.get();
+    } catch (const std::exception& e) {
+        LOGW << "Discarding failed NPC preload: " << e.what() << std::endl;
+    }
+    if (!ready || asdebugger_enabled || asprofiler_enabled) return CreateObjectFromDesc(desc);
+    // Loading the descriptor calls UpdateScriptParams. Hide the context
+    // until the normal Initialize step so it cannot call SetParameters early.
+    auto context = std::move(actor->as_context);
+    if (!actor->SetFromDesc(desc)) return nullptr;
+    actor->as_context = std::move(context);
+    activating_image = std::move(reserve->image);
+    activating = actor.release();
+    return activating;
+}
+
+void MovementObject::BindActorScript() {
     PROFILER_ENTER(g_profiler_ctx, "Preparing movementobject angelscript context");
     ASData as_data;
     as_data.scenegraph = scenegraph_;
@@ -4706,7 +4813,11 @@ bool MovementObject::Initialize() {
     character_script_getter.AttachToScript(as_context.get(), "character_getter");
     reaction_script_getter.AttachToScript(as_context.get(), "reaction_getter");
     PROFILER_LEAVE(g_profiler_ctx);
+}
 
+bool MovementObject::Initialize() {
+    SDL_assert(update_list_entry == -1);
+    update_list_entry = scenegraph_->LinkUpdateObject(this);
     PROFILER_ENTER(g_profiler_ctx, "Loading script");
     /*if(!object_script_path.empty()) {
         current_control_script_path = object_script_path;
@@ -4714,8 +4825,20 @@ bool MovementObject::Initialize() {
     current_control_script_path = scenegraph_->level->GetNPCScript(this);
     //}
     Path script_path = FindFilePath(AssemblePath(script_dir_path, current_control_script_path), kDataPaths | kModPaths);
-    while (as_context->LoadScript(script_path) == false) {
-    };
+    bool ready = false;
+    if (activating == this) {
+        activating = nullptr;
+        auto image = std::move(activating_image);
+        RegisterAngelscriptContext("movement_object", as_context.get());
+        ready = as_context->module.StartImage(script_path, image) && as_context->FinishLoadScript(script_path);
+        if (!ready) as_context.reset();
+        if (std::getenv("OGMP_TRACE_SPAWN")) LOGI << "Spawn reserve activated " << ready << std::endl;
+    }
+    if (!ready) {
+        BindActorScript();
+        while (!as_context->LoadScript(script_path)) {
+        }
+    }
     PROFILER_LEAVE(g_profiler_ctx);
 
     {
@@ -4845,9 +4968,11 @@ void MovementObject::AttachItemToSlotEditor(
             }
         }
 
+        // A scripted attachment callback can delete or replace this item.
+        if (scenegraph_->GetObjectFromID(which) != object) return;
         item_connections.resize(item_connections.size() + 1);
         ItemObjectScriptReader& item_connection = item_connections.back();
-        item_connection.AttachToItemObject((ItemObject*)scenegraph_->GetObjectFromID(which));
+        item_connection.AttachToItemObject(item_object);
         item_connection.attachment_type = type;
         item_connection.attachment_mirror = mirrored;
         item_connection.attachment_ref = attachment_ref;
@@ -5469,9 +5594,25 @@ RiggedObject* MovementObject::rigged_object() {
 }
 
 MovementObject::~MovementObject() {
+    if (activating == this) {
+        activating = nullptr;
+        activating_image.reset();
+    }
     RemovePhysicsShapes();
     while (!item_connections.empty()) {
         ItemObject* obj = item_connections.front().obj;
+        // A map or script connection records the original loadout. The
+        // weapon may have been dropped, thrown or taken by another fighter
+        // since then. Deleting a body in play must never reset that weapon
+        // to its authored position or wake it on its new owner.
+        if (!obj) {
+            item_connections.pop_front();
+            continue;
+        }
+        if (scenegraph_ && scenegraph_->map_editor && scenegraph_->map_editor->state_ == MapEditor::kInGame) {
+            item_connections.pop_front();
+            if (obj->HeldByWhom() != GetID() && obj->StuckInWhom() != GetID()) continue;
+        }
         Disconnect(*obj);
         obj->ActivatePhysics();
     }

@@ -254,6 +254,11 @@ struct State {
     std::vector<PlantWork> plant_work;  // the scene's
     VkPipelineLayout plant_layout = VK_NULL_HANDLE;
     VkPipeline plant = VK_NULL_HANDLE;
+    struct Rigid {
+        Surface surface;
+        size_t instance = ~size_t(0);
+    };
+    std::unordered_map<const Model*, Rigid> rigid;
     std::vector<VkAccelerationStructureInstanceKHR> instances;
     std::vector<const bool*> instance_built;  // (each instance's BLAS built: those not built yet are left out)
     uint64_t scene = 0;
@@ -1555,6 +1560,7 @@ bool Available() {
 }
 
 void BeginScene() {
+    s.rigid.clear();
     s.instances.clear();
     s.instance_built.clear();
     s.materials.clear();
@@ -1623,64 +1629,58 @@ uint32_t AddMaterial(VkDeviceAddress indices, VkDeviceAddress uvs, uint32_t slot
     return (uint32_t)s.materials.size() - 1;
 }
 
+// Match all material fields, including individual tint overrides. Comparing
+// object representations would also compare uninitialized padding.
+static bool SameSurface(const VkRt::Surface& a, const VkRt::Surface& b) {
+    return a.texture == b.texture && a.alpha_tested == b.alpha_tested && a.scroll == b.scroll &&
+           a.double_sided == b.double_sided && a.emitter == b.emitter && a.emission == b.emission &&
+           a.waterfall == b.waterfall && a.grass == b.grass && a.tint_mask == b.tint_mask &&
+           std::equal(a.tint, a.tint + 3, b.tint);
+}
+
+// The ray scene includes off-camera casters in scene order. Remember
+// the last compatible binding per model for this view. Only the pose
+// changes. Instance IDs stay stable even when models are interleaved.
 void AddMesh(const Model& model, const float t[16], const Surface& surface) {
-    if (!s.available) {
-        return;
-    }
-    const bool alpha_tested = surface.alpha_tested;
-    const bool double_sided = surface.double_sided;
-    const bool emitter = surface.emitter;
-    uint32_t slot = kNoTexture;
-    if (!SurfaceSlot(surface, &slot)) {
-        return;  // (its texture isn't there yet)
-    }
-    Blas* shared = SharedBlas(model);
-    if (shared == NULL) {
-        return;
-    }
-    Blas& b = *shared;
-    VkAccelerationStructureInstanceKHR inst = {};
-    for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 4; ++c) {
-            inst.transform.matrix[r][c] = t[c * 4 + r];
-        }
-    }
-    inst.instanceCustomIndex = AddMaterial(b.geometry.address + b.index_offset, b.geometry.address + b.uv_offset, slot, surface);
-    // (rt_shadow.comp's masks: opaque, alpha-tested, an opaque emitter the point lights' rays pass)
-    inst.mask = alpha_tested ? 0x02 : emitter ? 0x04 : 0x01;
-    inst.instanceShaderBindingTableRecordOffset = 0;
-    // (a single-sided opaque mesh's faces can be culled: the point lights' rays pass the
-    // faces turned away from the light; the rest stop every ray from either side)
-    inst.flags = (alpha_tested || double_sided ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR : kGlFacing) |
-                 (alpha_tested ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
-    inst.accelerationStructureReference = b.address;
-    s.instances.push_back(inst);
-    s.instance_built.push_back(&b.built);
+    AddMeshInstances(model, t, 1, surface);
 }
 
 void AddMeshInstances(const Model& model, const float* transforms, size_t count, const Surface& surface) {
     if (!s.available || count == 0) {
         return;
     }
-    uint32_t slot = kNoTexture;
-    if (!SurfaceSlot(surface, &slot)) {
-        return;
-    }
-    Blas* shared = SharedBlas(model);
-    if (shared == NULL) {
-        return;
-    }
-    Blas& b = *shared;
-    const uint32_t material = AddMaterial(b.geometry.address + b.index_offset, b.geometry.address + b.uv_offset, slot, surface);
-    const bool alpha_tested = surface.alpha_tested;
+    auto& entry = s.rigid[&model];
     VkAccelerationStructureInstanceKHR inst = {};
-    inst.instanceCustomIndex = material;
-    inst.mask = surface.grass ? 0x10 : alpha_tested ? 0x02 : surface.emitter ? 0x04 : 0x01;
-    inst.flags = (alpha_tested || surface.double_sided ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR : kGlFacing) |
-                 (alpha_tested ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
-    inst.accelerationStructureReference = b.address;
-    s.instances.reserve(s.instances.size() + count);
-    s.instance_built.reserve(s.instance_built.size() + count);
+    const bool* built;
+    if (entry.instance < s.instances.size() && SameSurface(entry.surface, surface)) {
+        inst = s.instances[entry.instance];
+        built = s.instance_built[entry.instance];
+    } else {
+        uint32_t slot = kNoTexture;
+        if (!SurfaceSlot(surface, &slot)) {
+            s.alpha_skipped += (int)(count - 1);
+            return;
+        }
+        Blas* shared = SharedBlas(model);
+        if (shared == NULL) {
+            return;
+        }
+        Blas& b = *shared;
+        const uint32_t material = AddMaterial(b.geometry.address + b.index_offset, b.geometry.address + b.uv_offset, slot, surface);
+        const bool alpha_tested = surface.alpha_tested;
+        inst.instanceCustomIndex = material;
+        inst.mask = surface.grass ? 0x10 : alpha_tested  ? 0x02
+                                       : surface.emitter ? 0x04
+                                                         : 0x01;
+        inst.flags = (alpha_tested || surface.double_sided ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR : kGlFacing) |
+                     (alpha_tested ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR);
+        inst.accelerationStructureReference = b.address;
+        built = &b.built;
+        entry.surface = surface;
+        entry.instance = s.instances.size();
+    }
+    // Allow geometric capacity growth across runs. Reserving the exact
+    // size for every short run repeatedly copies the whole scene.
     for (size_t i = 0; i < count; ++i) {
         const float* t = transforms + i * 16;
         for (int r = 0; r < 3; ++r) {
@@ -1689,7 +1689,7 @@ void AddMeshInstances(const Model& model, const float* transforms, size_t count,
             }
         }
         s.instances.push_back(inst);
-        s.instance_built.push_back(&b.built);
+        s.instance_built.push_back(built);
     }
 }
 
@@ -1754,7 +1754,7 @@ void AddPlant(const void* owner, const Model& model, const PlantPose& pose, cons
     s.instance_built.push_back(&b.built);
 }
 
-void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, size_t bone_count, GLuint texture) {
+void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, size_t bone_count, GLuint texture, const float* morphs, size_t morph_count) {
     if (!s.available || s.skin == VK_NULL_HANDLE || bones == NULL || bone_count == 0) {
         return;
     }
@@ -1779,10 +1779,10 @@ void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, s
     s.upload.resize(k.bones_offset + bone_count * 16 * sizeof(float));
     memcpy(&s.upload[k.bones_offset], bones, bone_count * 16 * sizeof(float));
     k.morphs_offset = ~0ull;
-    if (model.morph_transform_vec.size() >= vertices) {
+    if (morph_count >= vertices) {
         k.morphs_offset = AlignUp(s.upload.size(), 16);
         s.upload.resize(k.morphs_offset + vertices * 3 * sizeof(float));
-        memcpy(&s.upload[k.morphs_offset], model.morph_transform_vec.data(), vertices * 3 * sizeof(float));
+        memcpy(&s.upload[k.morphs_offset], morphs, vertices * 3 * sizeof(float));
     }
     s.skins.push_back(k);
     VkAccelerationStructureInstanceKHR inst = {};
@@ -2343,8 +2343,8 @@ bool TraceLighting(const LightingPass& p) {
             for (const Material& m : s.materials) {
                 alpha_tested += (m.flags & kMaterialAlphaTested) != 0 ? 1 : 0;
             }
-            LOGI << "Ray tracing: " << s.instances.size() << " instances (" << alpha_tested << " alpha-tested, " << s.alpha_skipped
-                 << " waiting for their texture), " << s.blases.size() << " meshes, " << s.skinned.size() << " skinned, " << s.plants.size()
+            LOGI << "Ray tracing: " << s.instances.size() << " instances, " << s.materials.size() << " materials (" << alpha_tested << " alpha-tested), " << s.alpha_skipped
+                 << " waiting for their texture, " << s.blases.size() << " meshes, " << s.skinned.size() << " skinned, " << s.plants.size()
                  << " plants moving" << std::endl;
         }
     }

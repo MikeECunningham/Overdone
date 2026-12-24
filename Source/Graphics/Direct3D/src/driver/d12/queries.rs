@@ -20,7 +20,7 @@ struct Value {
 pub(super) struct Queries {
     heap: ID3D12QueryHeap,
     results: ID3D12Resource,
-    free: Vec<u32>,
+    free: VecDeque<u32>,
     live: HashMap<u32, Value>,
     next: u64,
     recording: Option<Part>,
@@ -38,7 +38,7 @@ impl Queries {
         Ok(Self {
             heap: heap.ok_or("no occlusion query heap")?,
             results: bytes(device, D3D12_HEAP_TYPE_READBACK, u64::from(COUNT) * 8)?,
-            free: (0..COUNT).rev().collect(),
+            free: (0..COUNT).collect(),
             live: HashMap::new(),
             next: 0,
             recording: None,
@@ -66,7 +66,7 @@ impl Queries {
                 value.samples = value.samples.saturating_add(samples);
                 value.pending -= 1;
             }
-            self.free.push(part.slot);
+            self.free.push_back(part.slot);
         }
         unsafe { self.results.Unmap(0, Some(&D3D12_RANGE::default())) }
         Ok(())
@@ -75,7 +75,7 @@ impl Queries {
         let Some(value) = self.live.get_mut(&name) else {
             return;
         };
-        let Some(slot) = self.free.pop() else {
+        let Some(slot) = self.free.pop_front() else {
             // Conservatively show the actor if this frame exhausted the heap.
             value.samples = VISIBLE;
             return;
@@ -89,23 +89,43 @@ impl Queries {
         });
         value.pending += 1;
     }
-    pub fn end(&mut self, list: &ID3D12GraphicsCommandList, fence: u64) -> Option<u32> {
+    fn end(&mut self, list: &ID3D12GraphicsCommandList, fence: u64) -> Option<u32> {
         let mut part = self.recording.take()?;
-        unsafe {
-            list.EndQuery(&self.heap, D3D12_QUERY_TYPE_OCCLUSION, part.slot);
-            list.ResolveQueryData(
-                &self.heap,
-                D3D12_QUERY_TYPE_OCCLUSION,
-                part.slot,
-                1,
-                &self.results,
-                u64::from(part.slot) * 8,
-            );
-        }
+        unsafe { list.EndQuery(&self.heap, D3D12_QUERY_TYPE_OCCLUSION, part.slot) };
         let name = part.name;
         part.fence = fence;
         self.pending.push_back(part);
         Some(name)
+    }
+
+    // A resolve immediately after each character can drain the depth pass
+    // between draws. Resolve just before Close, grouping adjacent slots.
+    pub fn finish(&mut self, list: &ID3D12GraphicsCommandList, fence: u64) -> Option<u32> {
+        let resume = self.end(list, fence);
+        let mut slots = self
+            .pending
+            .iter()
+            .rev()
+            .take_while(|p| p.fence == fence)
+            .map(|p| p.slot)
+            .peekable();
+        while let Some(last) = slots.next() {
+            let mut first = last;
+            while slots.next_if(|slot| *slot + 1 == first).is_some() {
+                first -= 1;
+            }
+            unsafe {
+                list.ResolveQueryData(
+                    &self.heap,
+                    D3D12_QUERY_TYPE_OCCLUSION,
+                    first,
+                    last - first + 1,
+                    &self.results,
+                    u64::from(first) * 8,
+                );
+            }
+        }
+        resume
     }
     pub fn command(
         &mut self,

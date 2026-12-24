@@ -264,7 +264,7 @@ void EndOcclusion() {
 void WriteTimestamp(GLuint query) {
 #ifdef _WIN32
     if (UseDirect3D()) {
-        return;
+        return Direct3D::dx_timestamp(query);
     }
 #endif
     if (shut_down || !Ensure()) {

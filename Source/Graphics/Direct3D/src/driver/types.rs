@@ -38,6 +38,31 @@ pub struct Input {
     pub streams: [Stream; NSLOT],
     pub indices: u32,
 }
+
+impl Input {
+    /// Byte range referenced by a compact per-instance stream starting
+    /// at instance zero. Leave unusual layouts and large buffers resident.
+    pub fn instance_range(&self, slot: usize, instances: u32) -> Option<std::ops::Range<usize>> {
+        let s = self.streams[slot];
+        if s.buffer == 0 || s.divisor == 0 || s.stride == 0 || instances == 0 || slot == NSLOT - 1 {
+            return None;
+        }
+        let size = instances.div_ceil(s.divisor).checked_mul(s.stride)?;
+        if size > 256 * 1024 {
+            return None;
+        }
+        // All supported input formats use at most four bytes per component.
+        // Attribute offsets can exceed a stride in non-interleaved GL layouts.
+        for a in self.attrs.get(..self.len as usize)? {
+            if a.binding as usize == slot
+                && a.offset.checked_add(a.size.checked_mul(4)?)? > s.stride
+            {
+                return None;
+            }
+        }
+        Some(s.offset as usize..s.offset.checked_add(size)? as usize)
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct Style {
@@ -255,7 +280,7 @@ impl View {
         Format::new(self.format).expect("valid target format").color
     }
 }
-#[derive(Copy, Clone, Default, Debug)]
+#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
 pub struct Surface {
     pub colors: [View; MAX_MRT],
     pub count: usize,
@@ -328,6 +353,7 @@ pub struct Packet<'a> {
     pub program: &'a Program,
     pub state: State,
     pub input: &'a Input,
+    pub instances: &'a [&'a [u8]; NSLOT],
     pub cmd: Command,
     pub samples: &'a [Sample],
     pub blocks: &'a [&'a [u8]],
@@ -366,6 +392,12 @@ pub enum Query {
 }
 
 pub trait Device {
+    fn timestamp_bits(&self) -> u32 {
+        0
+    }
+    fn timestamp(&mut self, _name: u32) -> Result {
+        Err("timestamp queries unavailable".into())
+    }
     fn failure(&self) -> Option<&str> {
         None
     }
@@ -393,11 +425,17 @@ pub struct Field {
     pub offset: u32,
     pub divisor: u32,
 }
-#[derive(Default, PartialEq, Eq, Hash)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     pub vs: u64,
     fields: [Field; NATTR],
     n: usize,
+}
+impl std::hash::Hash for Layout {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.vs.hash(state);
+        self.fields().hash(state);
+    }
 }
 impl Layout {
     pub fn fields(&self) -> &[Field] {

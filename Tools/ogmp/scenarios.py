@@ -1762,6 +1762,22 @@ def _survival_formation(ctx):
 SCENARIOS["survival_formation"] = _survival_formation
 
 
+def _survival_preload(ctx):
+    from .survival_suite import survival_preload
+    return survival_preload(ctx)
+
+
+SCENARIOS["survival_preload"] = _survival_preload
+
+
+def _equipment_cleanup(ctx):
+    from .survival_suite import equipment_cleanup
+    return equipment_cleanup(ctx)
+
+
+SCENARIOS["equipment_cleanup"] = _equipment_cleanup
+
+
 def _survival_orders(ctx):
     from .survival_suite import survival_orders
     return survival_orders(ctx)

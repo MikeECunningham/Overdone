@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::super::forest::{Detail, Forest};
 use super::*;
-use output::{Files, Level, Sky, IDENTITY, TURNER, WHITE};
+use output::{Generated, Level, Sky, IDENTITY, TURNER, WHITE};
 use std::fmt::Write;
 
 fn itinerary(l: &Land) -> Vec<u8> {
@@ -120,14 +120,14 @@ fn player(level: &mut Level, l: &Land) {
     );
     let edge = f64::from(WALL);
     for side in [-edge, edge] {
-        level.env(
+        level.fixed_env(
             output::WALL,
             [side, 100., 0.],
             [1., 131., edge + 2.],
             IDENTITY,
             WHITE,
         );
-        level.env(
+        level.fixed_env(
             output::WALL,
             [0., 100., side],
             [edge + 2., 131., 1.],
@@ -149,7 +149,7 @@ fn decorate(level: &mut Level, l: &Land, forest: &Forest) {
                 o.foot.z + o.scale * (a * offset.z - b * offset.x),
             );
             let colour = [tint.x, tint.y, tint.z].map(|t| f64::from(t * o.tint));
-            level.env(file, p.vec(), [o.scale.into(); 3], yaw, colour);
+            level.fixed_env(file, p.vec(), [o.scale.into(); 3], yaw, colour);
         };
         match o.kind {
             Kind::Tree => {
@@ -187,7 +187,7 @@ fn decorate(level: &mut Level, l: &Land, forest: &Forest) {
                 let p = Point::new(o.foot.x, o.foot.y + o.height * 0.5, o.foot.z);
                 let scale = Point::new(o.sx, o.scale, if o.mirrored { -o.sz } else { o.sz });
                 let q = [-s * o.qy, c * o.qy, s * o.qw, c * o.qw].map(f64::from);
-                level.env(
+                level.fixed_env(
                     &format!("Data/Objects/{}", MODELS[o.model].file),
                     p.vec(),
                     scale.vec(),
@@ -198,7 +198,7 @@ fn decorate(level: &mut Level, l: &Land, forest: &Forest) {
         }
     }
     for p in &l.props {
-        level.env(
+        level.fixed_env(
             &format!("Data/Objects/{}", p.mesh.file),
             p.centre.vec(),
             p.scale.vec(),
@@ -208,7 +208,7 @@ fn decorate(level: &mut Level, l: &Land, forest: &Forest) {
     }
 }
 
-pub(super) fn emit(l: &Land, base: &str, forest: &Forest) -> Result<Files, String> {
+pub(super) fn emit(l: &Land, base: &str, forest: &Forest) -> Result<Generated, String> {
     let sky = Sky {
         dome: "BlueClouds.tga",
         sun: l.look.sun.vec(),

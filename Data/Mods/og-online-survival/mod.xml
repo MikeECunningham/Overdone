@@ -6,12 +6,12 @@
     <Description>Survive timed waves on sandbox and freeplay maps. Each team faces its own enemies. Clear a battery of waves to earn a break. On Traditional difficulty, the battery and wave set the budget for fighters, weapons and squads. A seed determines the draw. Difficulty Scaling can adjust the budget for party size and performance, and spend points on stats, training and equipment. After a wipe, the host can retry or return to the lobby. The host shares wave progress with joining players and records it in saves. Scaling and Progression can use wave and battery results.</Description>
     <Category>Gameplay</Category>
     <Thumbnail>Data/Images/og-online-survival.jpg</Thumbnail>
-    <Version>1.7.0</Version>
+    <Version>1.8.0</Version>
     <SupportedVersion>0.41.36</SupportedVersion>
     <EnabledByDefault>true</EnabledByDefault>
     <SupportsOnline>true</SupportsOnline>
     <NeedsRestart>false</NeedsRestart>
-    <Session feature="survival" network_version="14" save_version="1">
+    <Session feature="survival" network_version="15" save_version="1">
         <Rule key="bot_base_difficulty" value="0"/>
         <LobbySetting key="survival_starting_race" label="Starting race" description="Choose the species players start with in a new Survival run." default="1" modes="survival">
             <Choice>Mouse</Choice>

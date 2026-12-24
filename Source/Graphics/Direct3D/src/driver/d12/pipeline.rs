@@ -7,10 +7,11 @@ use crate::driver::fxc::blob_bytes;
 pub(super) struct Pipelines {
     signatures: HashMap<Signature, ID3D12RootSignature>,
     states: HashMap<Key, ID3D12PipelineState>,
+    bound: Option<(Signature, Key)>,
 }
 #[derive(PartialEq, Eq, Hash, Copy, Clone)]
 struct Signature([[u32; 2]; 2]);
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     vs: Layout,
     ps: u64,
@@ -197,6 +198,10 @@ fn create(
     }
 }
 impl Pipelines {
+    pub fn reset(&mut self) {
+        self.bound = None;
+    }
+
     pub fn bind(
         &mut self,
         device: &ID3D12Device,
@@ -206,10 +211,6 @@ impl Pipelines {
         let sig = Signature(
             [&p.program.vs, &p.program.ps].map(|s| [s.images.len() as u32, s.blocks.len() as u32]),
         );
-        let root = match self.signatures.entry(sig) {
-            std::collections::hash_map::Entry::Vacant(v) => v.insert(root(device, sig)?),
-            std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
-        };
         let format = |v: View| if v.id == 0 { 0 } else { v.render().0 };
         let key = Key {
             vs: p.layout()?,
@@ -225,6 +226,14 @@ impl Pipelines {
                 _ => 3,
             },
         };
+        let same_root = self.bound.as_ref().is_some_and(|(old, _)| *old == sig);
+        if same_root && self.bound.as_ref().is_some_and(|(_, old)| *old == key) {
+            return Ok(());
+        }
+        let root = match self.signatures.entry(sig) {
+            std::collections::hash_map::Entry::Vacant(v) => v.insert(root(device, sig)?),
+            std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
+        };
         let state = match self.states.entry(key) {
             std::collections::hash_map::Entry::Vacant(v) => {
                 let new = create(device, root, v.key(), p.program)?;
@@ -233,9 +242,12 @@ impl Pipelines {
             std::collections::hash_map::Entry::Occupied(v) => v.into_mut(),
         };
         unsafe {
-            list.SetGraphicsRootSignature(&*root);
+            if !same_root {
+                list.SetGraphicsRootSignature(&*root);
+            }
             list.SetPipelineState(&*state);
         }
+        self.bound = Some((sig, key));
         Ok(())
     }
 }

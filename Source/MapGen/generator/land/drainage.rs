@@ -47,7 +47,8 @@ struct Flood {
     bed: Vec<f32>,
 }
 impl Flood {
-    fn insert(&mut self, i: usize, parent: usize, spill: usize, y: f32) {
+    fn insert(&mut self, i: usize, parent: usize, spill: usize) {
+        let y = self.bed[i];
         let level = spill.max((y * 160. + 22400.5) as usize).min(65535);
         self.bed[i] = (level as f32 - 22400.) / 160.;
         self.next[i] = self.head[level];
@@ -70,14 +71,17 @@ pub(super) fn drainage<const STEP: usize>(l: &mut Land) -> (Vec<u32>, Vec<f32>) 
     let mut order = Vec::with_capacity(n * n);
     for i in 0..n * n {
         let c = &l.cells[index(i)];
+        // Keep the heights in flood order so a visit need not reach into
+        // the full terrain record. Once enqueued a cell can never move.
+        f.bed[i] = c.y;
         if c.bank <= 0. {
-            f.insert(i, i, 0, c.y);
+            f.insert(i, i, 0);
         }
     }
     for &j in &l.sinks {
         let i = (N - 1 - j / N) / STEP * n + j % N / STEP;
         if f.to[i] == UNVISITED {
-            f.insert(i, i, 0, l.cells[index(i)].y);
+            f.insert(i, i, 0);
         }
     }
     for h in 0..65536 {
@@ -86,11 +90,29 @@ pub(super) fn drainage<const STEP: usize>(l: &mut Land) -> (Vec<u32>, Vec<f32>) 
             f.head[h] = f.next[i];
             order.push(i as u32);
             let (u, v) = (i % n, i / n);
-            for b in v.saturating_sub(1)..=(v + 1).min(n - 1) {
-                for a in u.saturating_sub(1)..=(u + 1).min(n - 1) {
-                    let j = b * n + a;
-                    if f.to[j] == UNVISITED {
-                        f.insert(j, i, h, l.cells[index(j)].y);
+            let mut visit = |j: usize| {
+                if f.to[j] == UNVISITED {
+                    f.insert(j, i, h);
+                }
+            };
+            if u > 0 && u + 1 < n && v > 0 && v + 1 < n {
+                // Keep scan order. The bucket stack breaks ties in reverse.
+                for j in [
+                    i - n - 1,
+                    i - n,
+                    i - n + 1,
+                    i - 1,
+                    i + 1,
+                    i + n - 1,
+                    i + n,
+                    i + n + 1,
+                ] {
+                    visit(j);
+                }
+            } else {
+                for b in v.saturating_sub(1)..=(v + 1).min(n - 1) {
+                    for a in u.saturating_sub(1)..=(u + 1).min(n - 1) {
+                        visit(b * n + a);
                     }
                 }
             }
@@ -108,11 +130,7 @@ pub(super) fn drainage<const STEP: usize>(l: &mut Land) -> (Vec<u32>, Vec<f32>) 
         if i != j {
             area[j] += area[i];
         }
-        if STEP == 1 {
-            let c = &mut l.cells[index(i)];
-            c.y = f.bed[i];
-            c.runoff = sat((area[i].sqrt() - 2.) * 0.065);
-        } else if i != j {
+        if STEP != 1 && i != j {
             let bed = &f.bed;
             let slope = (bed[i] - bed[j]) / STEP as f32;
             let mut creep = 0.;
@@ -121,6 +139,19 @@ pub(super) fn drainage<const STEP: usize>(l: &mut Land) -> (Vec<u32>, Vec<f32>) 
             }
             cut[i] = 1.35f32.min(slope * 0.42 * area[i].sqrt()) + 0.32 * creep;
         }
+    }
+    if STEP == 1 {
+        // Apply the final values by contiguous rows, after the ordered sum.
+        output::rows(&mut l.cells, N, |row, cells| {
+            let start = (N - 1 - row) * N;
+            for (col, c) in cells.iter_mut().enumerate() {
+                let i = start + col;
+                if f.to[i] != UNVISITED {
+                    c.y = f.bed[i];
+                    c.runoff = sat((area[i].sqrt() - 2.) * 0.065);
+                }
+            }
+        });
     }
     (f.to, cut)
 }

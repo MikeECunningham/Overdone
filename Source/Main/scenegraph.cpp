@@ -23,6 +23,8 @@
 #include "scenegraph.h"
 
 #include <Graphics/decaltextures.h>
+#include <Graphics/batch_trace.h>
+#include <cstdlib>
 #include <Graphics/cluster_lookup.h>
 #include <Graphics/decal_cluster_bounds.h>
 #include <Graphics/flares.h>
@@ -45,6 +47,7 @@
 #include <Objects/group.h>
 #include <Objects/itemobject.h>
 #include <Objects/movementobject.h>
+#include <Objects/actor_preload.h>
 #include <Objects/navmeshhintobject.h>
 #include <Objects/navmeshregionobject.h>
 #include <Objects/navmeshconnectionobject.h>
@@ -175,12 +178,6 @@ struct ShaderLight {
     float padding;
 };
 
-struct DetailObjectSurfaceDrawCall {
-    EnvObject* draw_owner;
-    EnvObject** instance_array;
-    int num_instances;
-};
-
 #define NUM_GRID_COMPONENTS 2
 
 SceneGraph::SceneGraph()
@@ -203,6 +200,7 @@ SceneGraph::SceneGraph()
       partial_object_loop_counter(0),
       reflection_data_loaded(false),
       hotspots_modified_(false) {
+    visible_objects_need_sort = false;
     memset(destruction_sanity, 0, destruction_sanity_size * sizeof(Object*));
     for (int& destruction_memory_id : destruction_memory_ids) {
         destruction_memory_id = -1;
@@ -292,6 +290,18 @@ bool SceneGraph::addObject(Object* new_object) {
     return true;
 }
 
+static bool NeedsIndividualDraw(Object* object) {
+    return object->GetType() != _env_object || static_cast<EnvObject*>(object)->HasDetailObjectSurfaces();
+}
+
+// An editor reload can add or remove detail layers on a linked mesh.
+void SceneGraph::RefreshDrawRows() {
+    visible_objects_.clear();
+    for (auto object : objects_) {
+        if (NeedsIndividualDraw(object)) visible_objects_.push_back(object);
+    }
+}
+
 void SceneGraph::LinkObject(Object* new_object) {
     for (auto& i : destruction_sanity) {
         if (i == new_object) {
@@ -309,15 +319,17 @@ void SceneGraph::LinkObject(Object* new_object) {
     if (new_object->collidable) {
         collide_objects_.push_back(new_object);
     }
-    if (new_object->GetType() != _light_probe_object || new_object->GetType() != _dynamic_light_object) {
+    if (NeedsIndividualDraw(new_object)) {
         visible_objects_.push_back(new_object);
-        if (new_object->GetType() == _env_object) {
-            visible_static_meshes_.push_back((EnvObject*)new_object);
-            ShadowCacheObjectLightBounds env_object_light_bounds = {0};
-            visible_static_meshes_shadow_cache_bounds_.push_back(env_object_light_bounds);
-            visible_static_mesh_indices_.push_back(static_cast<uint32_t>(visible_static_meshes_.size() - 1));
-            visible_objects_need_sort = true;
-        }
+    }
+    if (new_object->GetType() == _env_object) {
+        auto* mesh = static_cast<EnvObject*>(new_object);
+        visible_static_meshes_.push_back(mesh);
+        mesh->mesh_order_ = ++next_mesh_order_;
+        if (mesh->update_list_entry != -1 || !mesh->incoming_online_env_update.empty()) RefreshMeshUpdate(*mesh);
+        visible_static_meshes_shadow_cache_bounds_.push_back({});
+        visible_static_mesh_indices_.push_back(static_cast<uint32_t>(visible_static_meshes_.size() - 1));
+        visible_objects_need_sort = true;
     }
     switch (new_object->GetType()) {
         case _terrain_type: {
@@ -447,6 +459,70 @@ static bool StaticMeshDrawSortIndices(uint32_t a_index, uint32_t b_index) {
         return a->ofr->path_ < b->ofr->path_;
     } else {
         return a->winding_flip < b->winding_flip;
+    }
+}
+
+// Keep frustum data in material order. A generated forest can contain
+// tens of thousands of props, of which only a fraction enter a given pass.
+// Enabled, transparent and asset-dependent draw ranges are still read live.
+void SceneGraph::PrepareStaticRows() {
+    if (visible_objects_need_sort) {
+        PROFILER_ZONE(g_profiler_ctx, "Sort visible objects");
+        g_static_mesh_draw_sort_entries = &visible_static_meshes_;
+        std::sort(visible_static_mesh_indices_.begin(), visible_static_mesh_indices_.end(), StaticMeshDrawSortIndices);
+        visible_objects_need_sort = false;
+    } else if (static_draw_rows_.size() == visible_static_mesh_indices_.size()) {
+        return;
+    }
+    ++view_revision_;
+    static_draw_rows_.clear();
+    static_draw_rows_.reserve(visible_static_mesh_indices_.size());
+    for (uint32_t index : visible_static_mesh_indices_) {
+        auto* mesh = visible_static_meshes_[index];
+        mesh->draw_row_ = static_cast<uint32_t>(static_draw_rows_.size());
+        static_draw_rows_.push_back({mesh->sphere_center_, mesh->sphere_radius_, mesh});
+    }
+}
+
+// Build contiguous material runs once per frustum. A shadow pass has
+// different planes. Only the explicitly paired color pass may reuse them.
+void SceneGraph::GatherStatic(const vec3& eye, const vec4* planes, int count, bool generated) {
+    ++view_revision_;
+    static_instances_.clear();
+    static_batches_.clear();
+    static_instances_.reserve(static_draw_rows_.size());
+    EnvObject* previous = nullptr;
+    for (const auto& row : static_draw_rows_) {
+        bool culled = false;
+        for (int i = 0; i < count; ++i) {
+            const auto& p = planes[i];
+            const float d = p[0] * row.center.x() + p[1] * row.center.y() + p[2] * row.center.z() + p[3];
+            if (d <= -row.radius) {
+                culled = true;
+                break;
+            }
+        }
+        auto* mesh = row.mesh;
+        if (culled || mesh->transparent || !mesh->enabled_ || !mesh->InDrawRange(eye, generated)) continue;
+        if (!previous || mesh->winding_flip != previous->winding_flip ||
+            (&*mesh->ofr != &*previous->ofr && mesh->ofr->path_ != previous->ofr->path_)) {
+            const int start = static_cast<int>(static_instances_.size());
+            static_batches_.push_back({start, start});
+        }
+        ++static_batches_.back().end;
+        static_instances_.push_back(mesh);
+        previous = mesh;
+    }
+}
+
+void SceneGraph::UpdateStaticBounds(EnvObject& object) {
+    if (object.draw_row_ < static_draw_rows_.size()) {
+        auto& row = static_draw_rows_[object.draw_row_];
+        if (row.mesh == &object) {
+            ++view_revision_;
+            row.center = object.sphere_center_;
+            row.radius = object.sphere_radius_;
+        }
     }
 }
 
@@ -614,7 +690,7 @@ static void UpdateShaderSuffix(SceneGraph* scenegraph, Object::DrawType object_d
 extern bool last_ofr_is_valid;
 
 // Draw all objects
-void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
+void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type, ViewPrepass* prepass) {
     if (g_debug_runtime_disable_scene_graph_draw) {
         return;
     }
@@ -646,25 +722,36 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     }
 
     // List static meshes
+    InstanceUploads* uploads = nullptr;
     PROFILER_ENTER(g_profiler_ctx, "Draw env object batches");
-    if (visible_objects_need_sort) {
-        PROFILER_ENTER(g_profiler_ctx, "Sort visible objects");
-        g_static_mesh_draw_sort_entries = &visible_static_meshes_;
-        std::sort(visible_static_mesh_indices_.begin(), visible_static_mesh_indices_.end(), StaticMeshDrawSortIndices);
-        visible_objects_need_sort = false;
-        PROFILER_LEAVE(g_profiler_ctx);
-    }
-    static std::vector<EnvObject*> static_meshes_to_draw;
-    static_meshes_to_draw.clear();
-    static_meshes_to_draw.reserve(visible_static_meshes_.size());
+    PrepareStaticRows();
     PROFILER_ENTER(g_profiler_ctx, "List visible objects / frustum cull");
-    if (!nav_mesh_renderer_.IsCollisionMeshVisible()) {
+    if (nav_mesh_renderer_.IsCollisionMeshVisible()) {
+        ++view_revision_;
+        static_instances_.clear();
+        static_batches_.clear();
+    } else {
         const bool generated = Generated::IsLevel(level_path_.GetOriginalPath()) && config["custom_level_shaders"].toBool();
-        for (uint32_t index : visible_static_mesh_indices_) {
-            EnvObject* eo = visible_static_meshes_[index];
-            if (!eo->transparent && eo->enabled_) {
-                if (camera->checkSphereInFrustum(eo->sphere_center_, eo->sphere_radius_) && eo->InDrawRange(camera->GetPos(), generated)) {
-                    static_meshes_to_draw.push_back(eo);
+        const vec3 eye = camera->GetPos();
+        const auto* planes = reinterpret_cast<const vec4*>(camera->frustumPlanes);
+        static_assert(sizeof(camera->frustumPlanes) == sizeof(ViewPrepass::planes), "frustum layout");
+        const bool reuse = prepass && prepass->revision == view_revision_ &&
+                           prepass->generated == generated && prepass->eye.x() == eye.x() &&
+                           prepass->eye.y() == eye.y() && prepass->eye.z() == eye.z() &&
+                           std::memcmp(prepass->planes, camera->frustumPlanes, sizeof(prepass->planes)) == 0;
+        if (!reuse) {
+            GatherStatic(eye, planes, 6, generated);
+        } else {
+            uploads = &prepass->uploads;
+            if (MeshBatches::active) MeshBatches::reused += static_instances_.size();
+            static const bool check = std::getenv("OGMP_CHECK_CULLING") != nullptr;
+            if (check) {
+                const auto expected = static_instances_;
+                const auto batches = static_batches_;
+                GatherStatic(eye, planes, 6, generated);
+                if (expected != static_instances_ || batches.size() != static_batches_.size()) std::abort();
+                for (size_t i = 0; i < batches.size(); ++i) {
+                    if (batches[i].start != static_batches_[i].start || batches[i].end != static_batches_[i].end) std::abort();
                 }
             }
         }
@@ -679,8 +766,6 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
     for (int i = 0; i < 4; ++i) {
         shadow_matrix[i] = camera->biasMatrix * graphics->cascade_shadow_mat[i];
     }
-    int batch_start = 0;
-
     if (!graphics->drawing_shadow && !(graphics->queued_screenshot && graphics->screenshot_mode == 1)) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw sky");
         sky->Draw(this);
@@ -691,58 +776,46 @@ void SceneGraph::Draw(SceneGraph::SceneDrawType scene_draw_type) {
         flares.Draw(Flares::kDiffuse);
     }
 
-    static std::vector<DetailObjectSurfaceDrawCall> detail_objects_surfaces_to_draw;
-    detail_objects_surfaces_to_draw.clear();
-    detail_objects_surfaces_to_draw.reserve(visible_static_meshes_.size());
-
     last_ofr_is_valid = false;
-    {  // (Overgrowth Online: a frame-timer zone)
-    PROFILER_GPU_ZONE(g_profiler_ctx, "Static meshes");
-    for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
-        if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
-                         static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-            static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kFullDraw);
-            if (static_meshes_to_draw[i - 1]->HasDetailObjectSurfaces()) {
-                detail_objects_surfaces_to_draw.push_back({static_meshes_to_draw[i - 1], &static_meshes_to_draw[batch_start], i - batch_start});
-            }
-            batch_start = i;
+    {
+        PROFILER_GPU_ZONE(g_profiler_ctx, "Static meshes");
+        for (const auto& b : static_batches_) {
+            static_instances_[b.end - 1]->DrawInstances(&static_instances_[b.start], b.end - b.start, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kFullDraw, uploads);
         }
-    }
-    EnvObject::AfterDrawInstances();
+        EnvObject::AfterDrawInstances();
     }
     {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Detail objects");
-        for (auto current : detail_objects_surfaces_to_draw) {
-            current.draw_owner->DrawDetailObjectInstances(current.instance_array, current.num_instances, Object::kFullDraw);
+        for (const auto& b : static_batches_) {
+            auto* owner = static_instances_[b.end - 1];
+            if (owner->HasDetailObjectSurfaces()) {
+                owner->DrawDetailObjectInstances(&static_instances_[b.start], b.end - b.start, Object::kFullDraw);
+            }
         }
     }
     if (g_draw_collision) {
-        batch_start = 0;
         last_ofr_is_valid = false;
-        for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
-            if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
-                             static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-                if (static_meshes_to_draw[i - 1]->ofr->bush_collision) {
-                    if (static_meshes_to_draw[i - 1]->plant_component_.get()) {
-                        HullCache* cache = static_meshes_to_draw[i - 1]->plant_component_->GetHullCache();
-                        if (cache) {
-                            for (int instance = batch_start; instance < i; ++instance) {
-                                EnvObject* eo = static_meshes_to_draw[instance];
-                                for (unsigned face_index = 0; face_index < cache->faces.size(); face_index += 3) {
-                                    for (int side = 0; side < 3; ++side) {
-                                        DebugDraw::Instance()->AddLine(eo->GetTransform() * cache->verts[cache->faces[face_index + side]], eo->GetTransform() * cache->verts[cache->faces[face_index + (side + 1) % 3]], vec4(0.0f, 1.0f, 0.0f, 1.0f), _delete_on_draw);
-                                    }
+        for (const auto& b : static_batches_) {
+            auto* owner = static_instances_[b.end - 1];
+            if (owner->ofr->bush_collision) {
+                if (owner->plant_component_.get()) {
+                    HullCache* cache = owner->plant_component_->GetHullCache();
+                    if (cache) {
+                        for (int instance = b.start; instance < b.end; ++instance) {
+                            EnvObject* eo = static_instances_[instance];
+                            for (unsigned face_index = 0; face_index < cache->faces.size(); face_index += 3) {
+                                for (int side = 0; side < 3; ++side) {
+                                    DebugDraw::Instance()->AddLine(eo->GetTransform() * cache->verts[cache->faces[face_index + side]], eo->GetTransform() * cache->verts[cache->faces[face_index + (side + 1) % 3]], vec4(0.0f, 1.0f, 0.0f, 1.0f), _delete_on_draw);
                                 }
                             }
                         }
                     }
-                } else {
-                    graphics->SetWireframe(true);
-                    static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kWireframe);
-                    // Intentionally not drawing detail object surfaces
-                    graphics->SetWireframe(false);
                 }
-                batch_start = i;
+            } else {
+                graphics->SetWireframe(true);
+                owner->DrawInstances(&static_instances_[b.start], b.end - b.start, proj_view_mat, prev_proj_view_mat, &shadow_matrix, cam_pos, Object::kWireframe);
+                // Intentionally not drawing detail object surfaces
+                graphics->SetWireframe(false);
             }
         }
         EnvObject::AfterDrawInstances();
@@ -951,6 +1024,8 @@ void SceneGraph::UnselectAll() {
 
 // Update all objects
 void SceneGraph::Update(float timestep, float curr_game_time) {
+    MovementObject::PrepareSpawn(this);
+    ActorPreload::Pump(this);
     if (queued_level_reset_) {
         PROFILER_ZONE(g_profiler_ctx, "Resetting level");
         queued_level_reset_ = false;
@@ -1235,6 +1310,13 @@ void SceneGraph::UnlinkObject(Object* o) {
     }
 
     RemoveObjFromList(o, &visible_objects_);
+    if (o->GetType() == _env_object) {
+        auto* mesh = static_cast<EnvObject*>(o);
+        pending_meshes_.erase(mesh->mesh_order_);
+        mesh->mesh_order_ = 0;
+        ++view_revision_;
+        static_draw_rows_.clear();
+    }
     RemoveDerivedObjFromListAndIndex(_env_object, o, &visible_static_meshes_, &visible_static_meshes_shadow_cache_bounds_, &visible_static_mesh_indices_);
     RemoveDerivedObjFromList(_terrain_type, o, &terrain_objects_, &terrain_objects_shadow_cache_bounds_);
     RemoveObjFromList(o, &collide_objects_);
@@ -1902,7 +1984,7 @@ float orient2d(const float* a, const float* b, const float* c) {
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 }
 
-void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_planes, int num_cull_planes, SceneGraph::DepthType depth_type, SceneDrawType scene_draw_type) {
+void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_planes, int num_cull_planes, SceneGraph::DepthType depth_type, SceneDrawType scene_draw_type, ViewPrepass* prepass) {
     if (g_debug_runtime_disable_scene_graph_draw_depth_map) {
         return;
     }
@@ -1940,68 +2022,40 @@ void SceneGraph::DrawDepthMap(const mat4& proj_view_matrix, const vec4* cull_pla
     }
 
     if (!kUseShadowCache) {
-        if (visible_objects_need_sort) {
-            PROFILER_ENTER(g_profiler_ctx, "Sort visible objects");
-            g_static_mesh_draw_sort_entries = &visible_static_meshes_;
-            std::sort(visible_static_mesh_indices_.begin(), visible_static_mesh_indices_.end(), StaticMeshDrawSortIndices);
-            visible_objects_need_sort = false;
-            PROFILER_LEAVE(g_profiler_ctx);
-        }
+        PrepareStaticRows();
         vec3 cam_pos = ActiveCameras::Get()->GetPos();
         // List static meshes
         PROFILER_ENTER(g_profiler_ctx, "Draw env object batches (depth only)");
-        static std::vector<EnvObject*> static_meshes_to_draw;
-        static_meshes_to_draw.clear();
-        static_meshes_to_draw.reserve(visible_static_meshes_.size());
         PROFILER_ENTER(g_profiler_ctx, "List visible objects / frustum cull");
         const bool generated = Generated::IsLevel(level_path_.GetOriginalPath()) && config["custom_level_shaders"].toBool();
-        for (uint32_t index : visible_static_mesh_indices_) {
-            EnvObject* eo = visible_static_meshes_[index];
-            if (!eo->transparent && eo->enabled_) {
-                bool culled = false;
-                for (int plane = 0; plane < num_cull_planes; ++plane) {
-                    if (dot(eo->sphere_center_, cull_planes[plane].xyz()) +
-                            cull_planes[plane][3] + eo->sphere_radius_ <=
-                        0.0f) {
-                        culled = true;
-                        break;
-                    }
-                }
-                if (!culled && eo->InDrawRange(cam_pos, generated)) {
-                    static_meshes_to_draw.push_back(eo);
-                }
+        GatherStatic(cam_pos, cull_planes, num_cull_planes, generated);
+        InstanceUploads* uploads = nullptr;
+        if (prepass && object_draw_type == Object::kDrawDepthOnly && num_cull_planes == 6) {
+            static const bool skip = std::getenv("OGMP_DISABLE_INSTANCE_REUSE") != nullptr;
+            if (!skip) {
+                uploads = &prepass->uploads;
+                uploads->Begin(static_batches_.size());
             }
+            prepass->revision = view_revision_;
+            prepass->eye = cam_pos;
+            prepass->generated = generated;
+            std::copy_n(cull_planes, 6, prepass->planes);
         }
         PROFILER_LEAVE(g_profiler_ctx);
+
         PROFILER_ENTER(g_profiler_ctx, "Issue draw calls");
-        int batch_start = 0;
         last_ofr_is_valid = false;
-        for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
-            if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
-                             static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-                static_meshes_to_draw[i - 1]->DrawInstances(&static_meshes_to_draw[batch_start], i - batch_start, proj_view_matrix, proj_view_matrix, NULL, cam_pos, object_draw_type);
-                batch_start = i;
-            }
+        for (const auto& b : static_batches_) {
+            static_instances_[b.end - 1]->DrawInstances(&static_instances_[b.start], b.end - b.start, proj_view_matrix, proj_view_matrix, NULL, cam_pos, object_draw_type, uploads);
         }
         EnvObject::AfterDrawInstances();
-        // (Overgrowth Online RT: the prepass draws the grass too where it's ray traced)
+        // Ray-traced grass participates in the primary depth pass too.
         if (object_draw_type != Object::kDrawDepthOnly || Raytrace::GrassInPrepass()) {
-            // Batch and draw detail objects
-            static std::vector<DetailObjectSurfaceDrawCall> detail_objects_surfaces_to_draw;
-            detail_objects_surfaces_to_draw.clear();
-            detail_objects_surfaces_to_draw.reserve(visible_static_meshes_.size());
-            batch_start = 0;
-            for (int i = 1, len = static_meshes_to_draw.size(); i <= len; ++i) {
-                if (i == len || (static_meshes_to_draw[i]->ofr->path_ != static_meshes_to_draw[i - 1]->ofr->path_ ||
-                                 static_meshes_to_draw[i]->winding_flip != static_meshes_to_draw[i - 1]->winding_flip)) {
-                    if (static_meshes_to_draw[i - 1]->HasDetailObjectSurfaces()) {
-                        detail_objects_surfaces_to_draw.push_back({static_meshes_to_draw[i - 1], &static_meshes_to_draw[batch_start], i - batch_start});
-                    }
-                    batch_start = i;
+            for (const auto& b : static_batches_) {
+                auto* owner = static_instances_[b.end - 1];
+                if (owner->HasDetailObjectSurfaces()) {
+                    owner->DrawDetailObjectInstances(&static_instances_[b.start], b.end - b.start, object_draw_type);
                 }
-            }
-            for (auto current : detail_objects_surfaces_to_draw) {
-                current.draw_owner->DrawDetailObjectInstances(current.instance_array, current.num_instances, object_draw_type);
             }
         }
         PROFILER_LEAVE(g_profiler_ctx);
@@ -2038,6 +2092,31 @@ int SceneGraph::GetFreeIDExcept(const std::set<int>& taken) {
     }
 }
 
+// Only a plant reacting to contact or a mesh with incoming transforms
+// needs the second online step. Preserve scene insertion order even when
+// plants fall asleep and swap slots in the actor update list.
+void SceneGraph::RefreshMeshUpdate(EnvObject& object) {
+    if (!object.mesh_order_) return;
+    if (object.update_list_entry == -1 && object.incoming_online_env_update.empty()) {
+        pending_meshes_.erase(object.mesh_order_);
+    } else {
+        pending_meshes_[object.mesh_order_] = &object;
+    }
+}
+
+void SceneGraph::SyncMeshes(float timestep) {
+    for (auto it = pending_meshes_.begin(); it != pending_meshes_.end();) {
+        const auto order = it->first;
+        auto* mesh = it->second;
+        mesh->Update(timestep);
+        // Update can put a plant to sleep or consume the last packet.
+        if (mesh->update_list_entry == -1 && mesh->incoming_online_env_update.empty()) {
+            pending_meshes_.erase(order);
+        }
+        it = pending_meshes_.upper_bound(order);
+    }
+}
+
 int SceneGraph::LinkUpdateObject(Object* obj) {
     if (num_update_objects < kMaxUpdateObjects) {
         int id = num_update_objects++;
@@ -2059,6 +2138,8 @@ void SceneGraph::UnlinkUpdateObject(Object* obj, int entry) {
 }
 
 void SceneGraph::Dispose() {
+    ActorPreload::Clear(this);
+    MovementObject::ClearSpawn(this);
     // A level script can still look up its player during dispose_level.
     // Deliver that final callback while the actors and their scripts exist.
     level->Dispose();
@@ -2068,6 +2149,9 @@ void SceneGraph::Dispose() {
     for (auto& object : objects_) {
         delete object;
     }
+    pending_meshes_.clear();
+    static_draw_rows_.clear();
+    visible_objects_.clear();
     object_from_id_map_.clear();
     if (bullet_world_) {
         bullet_world_->Dispose();

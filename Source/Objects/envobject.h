@@ -41,6 +41,7 @@
 #include <list>
 
 class DetailObjectSurface;
+struct InstanceUploads;
 class ObjectEditor;
 class ObjectsEditor;
 class DecalObject;
@@ -166,7 +167,7 @@ class EnvObject : public Object {
 
     // Drawing
     void Draw() override;
-    void DrawInstances(EnvObject **instance_array, int num_instances, const mat4 &proj_view_matrix, const mat4 &prev_proj_view_matrix, const std::vector<mat4> *shadow_matrix, const vec3 &cam_pos, Object::DrawType type);
+    void DrawInstances(EnvObject **instance_array, int num_instances, const mat4 &proj_view_matrix, const mat4 &prev_proj_view_matrix, const std::vector<mat4> *shadow_matrix, const vec3 &cam_pos, Object::DrawType type, InstanceUploads *uploads = nullptr);
     static void AfterDrawInstances();
     bool HasDetailObjectSurfaces() const { return !detail_object_surfaces.empty(); }
     // Overgrowth Online (RT): its grass and other detail objects, for the ray-traced scene
@@ -237,6 +238,10 @@ class EnvObject : public Object {
     TimeInterpolator network_time_interpolator;
 
    private:
+    friend class SceneGraph;
+    // Valid only when the matching row still refers to this mesh.
+    uint32_t draw_row_ = ~uint32_t(0);
+    uint64_t mesh_order_ = 0;
     void CalculateDisplayTint_();
 };
 
