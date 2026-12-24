@@ -3098,7 +3098,9 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
 
         // Overgrowth Online (TAA): a screen's final frame drawn jittered, its motion kept
         if (post_effects_type == Engine::kFinal && drawing_viewport == kScreen && temporal_one_screen) {
-            Temporal::BeginScene(view_cam, graphics->scene_dims[0], graphics->scene_dims[1], graphics->render_dims[0], graphics->render_dims[1]);
+            Temporal::BeginScene(view_cam, graphics->scene_dims[0], graphics->scene_dims[1],
+                                 graphics->render_dims[0], graphics->render_dims[1],
+                                 paused && (menu_paused || HasPlayerMenus()));
         }
     }
 

@@ -219,7 +219,7 @@ float RenderScale() {
     return scale;
 }
 
-bool BeginScene(Camera* camera, int width, int height, int out_width, int out_height) {
+bool BeginScene(Camera* camera, int width, int height, int out_width, int out_height, bool hold_view) {
     s.in_scene = false;
     s.pending = false;
     Graphics* graphics = Graphics::Instance();
@@ -233,7 +233,9 @@ bool BeginScene(Camera* camera, int width, int height, int out_width, int out_he
     const float ratio = (float)out_width / (float)width;
     s.phases = std::max(kPhases, (int)std::ceil((float)kPhases * ratio * ratio - 0.01f));
     const int phase = (int)(s.frame % (uint64_t)s.phases) + 1;
-    s.jitter = vec2(Halton(phase, 2) - 0.5f, Halton(phase, 3) - 0.5f);
+    // Keep the scene behind a pause menu on the pixel centres. The camera
+    // and the temporal resolver must agree on the sample offset.
+    s.jitter = hold_view ? vec2(0.0f) : vec2(Halton(phase, 2) - 0.5f, Halton(phase, 3) - 0.5f);
     camera->SetJitter(s.jitter[0] * 2.0f / (float)width, s.jitter[1] * 2.0f / (float)height);
     // Textures in the scene as sharp as at the render size (the upscaler's due: their
     // mips chosen for the output's pixels, not the scene's)

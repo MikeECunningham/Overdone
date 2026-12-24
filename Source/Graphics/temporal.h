@@ -59,7 +59,7 @@ bool RayReconstruction();
 // Engine::DrawScene, a screen's full draw: the camera jittered for this frame (the
 // scene at width x height, the post effects at out_width x out_height). False: no
 // temporal pass this frame (off, split screen, no scene target)
-bool BeginScene(Camera* camera, int width, int height, int out_width, int out_height);
+bool BeginScene(Camera* camera, int width, int height, int out_width, int out_height, bool hold_view);
 // ... after the scene, before the post effects: the camera unjittered again
 void EndScene(Camera* camera);
 // Between the two: what moves writes its motion (Graphics::SetDrawBuffers(3))

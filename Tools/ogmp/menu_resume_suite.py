@@ -259,6 +259,18 @@ def lobby_menu_pause(ctx):
     _skip(host)
     key(host, "Escape")
     expect(host, True, True)
+    # Freeze during a hit. The pause menu keeps processing input but may
+    # neither re-roll the camera shake nor ease the chase distance.
+    player = host.bridge.status()["my_avatar"]
+    script(host, "camera_shake=0.9f; cam_distance=0.5f;", player)
+    frozen = host.bridge.status()
+    for _ in range(12):
+        time.sleep(.025)
+        sample = host.bridge.status()
+        assert sample["paused"] and sample["game_time"] == frozen["game_time"]
+        assert math.dist(sample["camera_pos"], frozen["camera_pos"]) < 1e-5, (
+            "camera moved under pause menu", frozen["camera_pos"], sample["camera_pos"])
+    script(host, "camera_shake=0.0f;", player)
     key(host, "Escape")
     expect(host, False, False)
     guest.bridge.call("connect", ip="127.0.0.1:28671")

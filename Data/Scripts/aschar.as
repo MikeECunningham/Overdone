@@ -2427,10 +2427,19 @@ float resting_mouth_pose_time = 0.0f;
 float old_time = 0.0f;
 
 void UpdatePaused() {
-    if((this_mo.controller_id == 0 || GetSplitscreen()) && !this_mo.remote) {
-        Timestep ts(time_step, 1);
-        ApplyCameraControls(ts);
+    const int controller = this_mo.controller_id;
+    if(this_mo.remote || (controller != 0 && !GetSplitscreen()) ||
+       GetMenuPaused() || PlayerMenuHasFocus(controller)) {
+        return;
     }
+    // The UI keeps ticking while the simulation (including shake decay) is
+    // stopped. Keep the last camera pose unless the player is looking around
+    // during an explicit pause, e.g. when inspecting a scene in the editor.
+    if(GetLookXAxis(controller) == 0.0f && GetLookYAxis(controller) == 0.0f) {
+        return;
+    }
+    Timestep ts(time_step, 1);
+    ApplyCameraControls(ts);
 }
 
 string HexFromDigit(int val) {
