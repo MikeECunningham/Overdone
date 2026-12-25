@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current release is **0.43.0**. See [VERSION](VERSION)
+The current release is **0.44.0**. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -71,6 +71,11 @@ reuse more of their scenery and character data. Pausing during a hit now
 holds the camera steady. The engine still uses protocol **22**. Survival
 1.8.0 uses network schema **15**, so update the mod with the game.
 
+In 0.44.0, the engine spends less time passing events between characters
+and scripts. Mods can handle typed actor events alongside existing messages.
+Saved variants remember the difficulty preset and Survival seed rules.
+Players should update together. The network protocol remains **22**.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -78,7 +83,7 @@ CMake embeds it into the executable. The game displays the fork version and
 Git build metadata; multiplayer checks the fork version and the separately
 maintained local-multiplayer protocol revision.
 
-- Use `0.43.0-alpha.1`, `0.43.0-alpha.2`, etc. for testing builds.
+- Use `0.44.0-alpha.1`, `0.44.0-alpha.2`, etc. for testing builds.
 - Bump `VERSION` for each distributed revision. Ship the matching scripts and
   shaders with that executable; a matching number cannot detect files someone
   manually replaced afterward.
@@ -94,7 +99,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.43.0`. Attach the tested artifacts to that GitHub release.
+tag, such as `v0.44.0`. Attach the tested artifacts to that GitHub release.
 Mark testing builds as prereleases.
 Do not move a published tag to different code; publish another version instead.
 
