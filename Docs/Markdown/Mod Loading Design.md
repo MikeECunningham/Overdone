@@ -72,6 +72,11 @@ fields requested by `*.replay.json` files next to level XML. It reads only
 the declarations. The Lichenthrope recorder handles those fields. Overdone
 uses the session API below for persistent mod state.
 
+## Character scripts
+
+See [Actor events](Actor%20events.md) for calling another character by
+function name and sending typed events with a fallback for older controllers.
+
 ## Session mods
 
 Overgrowth Online installs **Difficulty Scaling**, **Friendly Progression** and

@@ -1882,6 +1882,12 @@ void asCContext::ExecuteNext()
 		l_sp -= AS_PTR_SIZE;
 		*(asPWORD*)l_sp = asPWORD(l_fp - asBC_SWORDARG0(l_bc));
 		l_bc++;
+#ifndef AS_DEBUG
+		// Overdone: a local address commonly precedes the native call.
+		// Reuse the ordinary handler with the exact CALLSYS PC so nested
+		// scripts, exceptions and line callbacks see the same registers.
+		if( *(asBYTE*)l_bc == asBC_CALLSYS ) goto call_system;
+#endif
 		break;
 
 	// Swap the top 2 pointers on the stack
@@ -2512,6 +2518,9 @@ void asCContext::ExecuteNext()
 		break;
 
 	case asBC_CALLSYS:
+#ifndef AS_DEBUG
+	call_system:
+#endif
 		{
 			// Get function ID from the argument
 			int i = asBC_INTARG(l_bc);
@@ -2975,6 +2984,19 @@ void asCContext::ExecuteNext()
 	case asBC_CpyVtoR4:
 		*(asDWORD*)&m_regs.valueRegister = *(asDWORD*)(l_fp - asBC_SWORDARG0(l_bc));
 		l_bc++;
+#ifndef AS_DEBUG
+		// Overdone: preserve the full value register even when only its
+		// low byte participates in the following branch.
+		{
+			const asBYTE branch = *(asBYTE*)l_bc;
+			if( branch == asBC_JLowZ || branch == asBC_JLowNZ )
+			{
+				const bool zero = *(asBYTE*)&m_regs.valueRegister == 0;
+				const bool taken = zero == (branch == asBC_JLowZ);
+				l_bc += 2 + (taken ? asBC_INTARG(l_bc) : 0);
+			}
+		}
+#endif
 		break;
 
 	case asBC_CpyVtoR8:

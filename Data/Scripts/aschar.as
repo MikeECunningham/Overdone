@@ -3295,8 +3295,12 @@ void Update(int num_frames) {
         if(knocked_out != _awake) {
             vec3 impulse = this_mo.GetFacing() * 1000.0f;
             this_mo.rigged_object().ApplyForceToRagdoll(impulse, this_mo.rigged_object().GetIKChainPos("head", 1));
-            if(MovementObjectExists(other_id))
-                ReadCharacterID(other_id).Execute("ChokedOut(" + this_mo.getID() + ", " + CHOKE_KNIFE_CUT + ");");
+            if(MovementObjectExists(other_id)) {
+                MovementObject@ target = ReadCharacterID(other_id);
+                if(!target.TryActorAction("ChokedOut", this_mo.GetID(), CHOKE_KNIFE_CUT)) {
+                    target.Execute("ChokedOut(" + this_mo.GetID() + ", " + CHOKE_KNIFE_CUT + ");");
+                }
+            }
         } else UnTether();
         being_executed = NO_EXECUTION;
     }
@@ -4392,7 +4396,10 @@ void HandleTethering(const Timestep &in ts) {
                 this_mo.MaterialEvent("choke_fall", this_mo.position);
                 int other_char_id = tether_id;
                 Ragdoll(_RGDL_LIMP);
-                ReadCharacterID(other_char_id).Execute("ChokedOut(" + this_mo.getID() + ", " + CHOKE_STRANGLE +  ");");
+                MovementObject@ target = ReadCharacterID(other_char_id);
+                if(!target.TryActorAction("ChokedOut", this_mo.GetID(), CHOKE_STRANGLE)) {
+                    target.Execute("ChokedOut(" + this_mo.getID() + ", " + CHOKE_STRANGLE + ");");
+                }
             }
         }
     }
@@ -4435,7 +4442,9 @@ void HandleTethering(const Timestep &in ts) {
             drag_target = head_pos;
         }
 
-        char.Execute("RagdollRefresh(1);");
+        if(!char.TryActorAction("RagdollRefresh", 1)) {
+            char.Execute("RagdollRefresh(1);");
+        }
 
         float old_drag_strength_mult = drag_strength_mult;
         drag_strength_mult = mix(1.0f, drag_strength_mult, pow(0.95f, ts.frames()));
@@ -6698,6 +6707,10 @@ void FixDiscontinuity() {
     queue_fix_discontinuity = true;
 }
 
+// Both halves of the controller opt in separately. Replacing either script
+// with a legacy mod leaves its original text interception path intact.
+void AcceptActorEvents() {}
+
 void ReceiveMessage(string msg) {
     TokenIterator token_iter;
     token_iter.Init();
@@ -6875,7 +6888,9 @@ void ReceiveMessage(string msg) {
                     if(holder_id == this_mo.GetID()) {
                         NotifyItemDetach(weapon_id);
                     } else {
-                        holder.Execute("NotifyItemDetach(" + weapon_id + ");");
+                        if(!holder.TryActorAction("NotifyItemDetach", weapon_id)) {
+                            holder.Execute("NotifyItemDetach(" + weapon_id + ");");
+                        }
                     }
                 }
 
@@ -6894,7 +6909,9 @@ void ReceiveMessage(string msg) {
                         MovementObject @char = ReadCharacterID(attacked_by_id);
 
                         if(GetCharPrimaryWeapon(char) == -1) {
-                            char.Execute("AttachWeapon(" + weapon + ");");
+                            if(!char.TryActorAction("AttachWeapon", weapon)) {
+                                char.Execute("AttachWeapon(" + weapon + ");");
+                            }
                         }
                     }
                 }
@@ -7293,7 +7310,9 @@ void GrabWeaponFromBody(int stuck_id, int weapon_id, const vec3 &in pos) {
     MovementObject@ char = ReadCharacterID(stuck_id);
 
     if(stuck_id != this_mo.getID()) {
-        char.Execute("WeaponRemovedFromBody(" + weapon_id + ", " + this_mo.GetID() + ");");
+        if(!char.TryActorAction("WeaponRemovedFromBody", weapon_id, this_mo.GetID())) {
+            char.Execute("WeaponRemovedFromBody(" + weapon_id + ", " + this_mo.GetID() + ");");
+        }
         char.rigged_object().ApplyForceToRagdoll(vec3(0.0f, 1000.0f, 0.0f), pos);
     }
 }
@@ -7468,14 +7487,22 @@ void HandleAnimationMiscEvent(const string &in event, const vec3 &in world_pos) 
 void AISound(vec3 pos, float max_range, SoundType type) {
     max_range *= StealthRangeMultiplier(this_mo);
     // DebugDrawWireSphere(pos, max_range, vec3(1.0f), _fade);
-    string msg = "nearby_sound " + pos.x + " " + pos.y + " " + pos.z + " " + max_range + " " + this_mo.getID() + " " + type;
     array<int> nearby_characters;
     // Rabbits hear twice as far, and sampled perception can add up to 50%.
     GetCharactersInSphere(pos, max_range * 3.0f, nearby_characters);
     int num_chars = nearby_characters.size();
 
+    if(num_chars == 0) return;
+    // Broad phase uses the original range. The narrow phase historically
+    // saw the decimal round trip. Preserve it once per emission, even for
+    // mixed groups of typed and text-only listeners.
+    string x = "" + pos.x, y = "" + pos.y, z = "" + pos.z, radius = "" + max_range;
+    int sender = this_mo.GetID();
+    string msg = "nearby_sound " + x + " " + y + " " + z + " " + radius + " " + sender + " " + type;
+    vec3 heard_pos(atof(x), atof(y), atof(z));
+    float heard_radius = atof(radius);
     for(int i = 0; i < num_chars; ++i) {
-        ReadCharacterID(nearby_characters[i]).ReceiveScriptMessage(msg);
+        ReadCharacterID(nearby_characters[i]).ReceiveActorEvent("nearby_sound", heard_pos, heard_radius, sender, int(type), msg);
     }
 }
 
@@ -7599,7 +7626,9 @@ void HandleAnimationCombatEvent(const string &in event, const vec3 &in world_pos
                         MovementObject @char = ReadCharacterID(attacked_by_id);
 
                         if(GetCharPrimaryWeapon(char) == -1) {
-                            char.Execute("AttachWeapon(" + item_obj.GetID() + ");");
+                            if(!char.TryActorAction("AttachWeapon", item_obj.GetID())) {
+                                char.Execute("AttachWeapon(" + item_obj.GetID() + ");");
+                            }
                         }
                     }
                 }
@@ -8180,7 +8209,9 @@ void UpdateGroundAttackControls(const Timestep &in ts) {
             can_feint = false;
             feinting = false;
             SetTargetID(sneak_throw_id);
-            char.Execute("Startle();");
+            if(!char.TryActorAction("Startle")) {
+                char.Execute("Startle();");
+            }
         }
     } else if(attack_id != -1) {
         if(this_mo.controlled) {
@@ -11822,7 +11853,8 @@ bool NeedsCombatPose() {
     const float _combat_pose_dist_threshold = 5.0f;
     const float _combat_pose_dist_threshold_2 =  _combat_pose_dist_threshold * _combat_pose_dist_threshold;
 
-    for(uint i = 0; i < situation.known_chars.size(); ++i) {
+    uint count = situation.known_chars.size();
+    for(uint i = 0; i < count; ++i) {
         if(!situation.known_chars[i].friendly &&
             situation.known_chars[i].knocked_out == _awake &&
             situation.known_chars[i].last_seen_time > time - 1.0f &&
@@ -11832,10 +11864,13 @@ bool NeedsCombatPose() {
 
             if(char !is null) {
                 if((char.GetIntVar("knocked_out") == _awake) &&
-                        distance_squared(char.position, this_mo.position) < _combat_pose_dist_threshold_2  &&
-                        char.QueryIntFunction("int IsUnaware()")!=1 &&
-                        ReadObjectFromID(char.GetID()).GetEnabled()) {
-                    return true;
+                        distance_squared(char.position, this_mo.position) < _combat_pose_dist_threshold_2) {
+                    if(char.QueryIntFunction("int IsUnaware()") != 1 &&
+                            ReadObjectFromID(char.GetID()).GetEnabled()) {
+                        return true;
+                    }
+                    // A mod's IsUnaware callback may have changed the list.
+                    count = situation.known_chars.size();
                 }
             }
         }
