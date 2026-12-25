@@ -21,7 +21,7 @@
             <Choice>Wolf</Choice>
         </LobbySetting>
         <LobbySetting key="survival_seed" label="Wave seed" description="Use the same seed to replay wave compositions." type="seed" modes="survival"/>
-        <LobbySetting key="og-online-survival.randomize_retries" label="Randomize seed between retries" default="0" modes="survival">
+        <LobbySetting key="og-online-survival.randomize_retries" label="Randomize seed between matches" description="Start with the wave seed shown. Get a new seed on retry or when returning to the lobby. Loaded games keep their original seed." default="0" modes="survival">
             <Choice>Off</Choice><Choice>On</Choice>
         </LobbySetting>
     </Session>

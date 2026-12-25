@@ -738,7 +738,8 @@ class Online {
     std::string ModeSettingsKey() const;
     static int NewLobbySeed(int previous);
     void InitializeLobbySeeds();
-    void RollSurvivalRetrySeed();
+    static constexpr const char* kRerollWaves = "og-online-survival.randomize_retries";
+    bool RollSurvivalSeed();
     bool IsCampaignPlayMode() const;
     bool ModeSettingAvailable(const std::string& modes) const;
     Json::Value LobbyModeSettings() const;

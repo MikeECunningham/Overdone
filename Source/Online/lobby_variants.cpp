@@ -274,6 +274,7 @@ bool SaveWithDescription(const string& name, const string& description) {
     auto next = library;
     Json::Value options(Json::objectValue);
     for (const auto& setting : Net()->mode_settings_[Mode()]) options[setting.first] = setting.second;
+    if (Net()->IsSurvivalMode()) options[Online::kRerollWaves] = Net()->ModeSetting(Online::kRerollWaves);
     if (!IsMode(Mode())) options["@match"] = CaptureMatchOptions();
     if (!description.empty()) options["@description"] = description;
     next[Mode()][name] = options;

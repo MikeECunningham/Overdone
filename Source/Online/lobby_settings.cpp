@@ -61,10 +61,10 @@ int Online::NewLobbySeed(int previous) {
     return seed == previous ? seed ^ 1 : seed;
 }
 
-void Online::RollSurvivalRetrySeed() {
-    if (!IsHosting() || !IsSurvivalMode() || !ModeSetting("og-online-survival.randomize_retries")) return;
+bool Online::RollSurvivalSeed() {
+    if (!IsHosting() || !IsSurvivalMode() || !ModeSetting(kRerollWaves)) return false;
     mode_settings_[ModeSettingsKey()]["survival_seed"] = NewLobbySeed(ModeSetting("survival_seed"));
-    BroadcastLobby();
+    return true;
 }
 
 void Online::InitializeLobbySeeds() {

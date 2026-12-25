@@ -1697,6 +1697,9 @@ bool Online::EndLobbyGame(PlayerID actor) {
     }
     CaptureLastMatch();
     party_.result.clear();
+    // Keep the completed game's seed in Last Match. The lobby previews
+    // the next one, so a host can still type a specific seed before Start.
+    if (!SessionSaves::Loading()) RollSurvivalSeed();
     SessionSaves::OnReturnToLobby();
     PrepareReturnToLobby();
     online_session->client_connection_manager.ParkConnectionsInLobby();
@@ -1986,6 +1989,8 @@ bool Online::RequestPause(unsigned local_index, bool paused, bool from_menu) {
 // permissions, roster, profiles and save policy belong to the session.
 Json::Value PvPRules::CaptureMatchOptions() {
     Json::Value snapshot(Json::objectValue);
+    const auto preset = config.GetClosestDifficulty();
+    if (preset != "Custom") snapshot["difficulty_preset"] = preset;
     for (const char* key : campaign_match_settings)
         if (MatchSettingAvailable(key) && config.HasKey(key))
             snapshot[key] = config[key].str();
@@ -1999,7 +2004,24 @@ bool PvPRules::RestoreMatchOptions(const Json::Value& snapshot) {
         if (!snapshot[key].isString() || !NormalizeCampaignMatchSetting(key, snapshot[key].asString(), &normalized))
             return false;
     }
-    ApplyCampaignMatchSnapshot(snapshot);
+    // Presets are identified by name, not the local menu order. Preserve
+    // individual overrides, including tutorial and scaling settings.
+    Json::Value resolved = snapshot;
+    if (snapshot.isMember("difficulty_preset")) {
+        Config defaults;
+        defaults.SetDifficultyPreset(snapshot["difficulty_preset"].asString(), false);
+        for (const char* key : {"game_difficulty", "global_time_scale_mult", "insane_ai", "tutorials"})
+            if (!resolved.isMember(key)) resolved[key] = defaults[key].str();
+    } else if (snapshot.isMember("game_difficulty") && !snapshot.isMember("insane_ai")) {
+        // Variants saved before Insane must not inherit it from the lobby.
+        resolved["insane_ai"] = "0";
+    }
+    ApplyCampaignMatchSnapshot(resolved);
+    if (resolved.isMember("game_difficulty")) {
+        const auto presets = config.GetDifficultyPresets();
+        const auto it = std::find(presets.begin(), presets.end(), config.GetClosestDifficulty());
+        if (it != presets.end()) config.GetRef("difficulty_preset_value") = int(it - presets.begin()) + 1;
+    }
     return true;
 }
 

@@ -94,11 +94,22 @@ def lobby_rulesets(ctx):
     h.bridge.wait(lambda: _probe(g, 'PvPRule("markers_enemy_blade")==0 && PvPRule("markers_friendly_blade")==1')=="true",
                   15, what="separate friendly and enemy waypoints")
     mode("survival")
-    _code(h, 'SetConfigValueBool("difficulty_scaling",true);')
+    _code(h, 'SetConfigValueString("difficulty_preset","Expert"); SetConfigValueInt("difficulty_preset_value",3); '
+             'SetConfigValueBool("difficulty_scaling",true);')
     assert _probe(h, 'LobbySetModeSetting("progression",1) && LobbySaveVariant("Climb")') == "true"
-    _code(h, 'SetConfigValueBool("difficulty_scaling",false); LobbySetModeSetting("progression",0);')
-    assert _probe(h, 'LobbyApplyVariant("Climb") && LobbyGetModeSetting("progression")==1 && '
-                     'GetConfigValueBool("difficulty_scaling")') == "true"
+    _code(h, 'SetConfigValueString("difficulty_preset","Insane"); SetConfigValueInt("difficulty_preset_value",4); '
+             'SetConfigValueBool("difficulty_scaling",false); LobbySetModeSetting("progression",0);')
+    assert _probe(h, 'LobbySetModeSetting("og-online-survival.randomize_retries",1) && '
+                     'LobbySetModeSetting("survival_seed",1234) && LobbySaveVariant("Shuffle")') == "true"
+    for name, preset, index, shuffle in [("Climb", "Expert", 3, 0), ("Shuffle", "Insane", 4, 1)]:
+        assert _probe(h, f'LobbyApplyVariant("{name}") && GetConfigValueInt("difficulty_preset_value")=={index} && '
+                         f'LobbyGetModeSetting("progression")=={1-shuffle} && '
+                         f'GetConfigValueBool("difficulty_scaling")=={str(not shuffle).lower()}') == "true"
+        check = (f'GetConfigValueString("difficulty_preset")=="{preset}" && '
+                 f'LobbyGetModeSetting("og-online-survival.randomize_retries")=={shuffle}')
+        assert _probe(h, check) == "true"
+        h.bridge.wait(lambda: _probe(g, check) == "true", 15, what=f"guest applies {name}")
+    assert _probe(h, 'LobbyGetModeSetting("survival_seed")==1234') == "true"
     assert not script_errors(h) and not script_errors(g)
     return {"passed":True, "metrics":{"modes":9, "peers":2}}
 

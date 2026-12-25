@@ -513,7 +513,7 @@ bool RetrySurvivalRun() {
     if (!net->IsHosting() || !net->IsSurvivalMode() || net->LobbyWaiting() || Loading() || !WorldReady()) return false;
     if (!survival_retry) {
         survival_retry = true;
-        net->RollSurvivalRetrySeed();
+        if (net->RollSurvivalSeed()) net->BroadcastLobby();
         Engine::Instance()->ScriptableUICallback(CurrentMap());
     }
     return true;
