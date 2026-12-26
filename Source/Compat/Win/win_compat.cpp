@@ -484,7 +484,7 @@ vector<string> &getSubdirectories(const char *basepath, vector<string> &mods) {
     return mods;
 }
 
-vector<string> &getDeepManifest(const char *basepath, const char *prefix, vector<string> &files) {
+vector<string> &getDeepManifest(const char *basepath, const char *prefix, vector<string> &files, bool recursive) {
     string s_prefix(prefix);
     wstring path_utf16_buf;
     string path(basepath);
@@ -523,9 +523,9 @@ vector<string> &getDeepManifest(const char *basepath, const char *prefix, vector
                     sub_prefix = s_prefix + "/" + output;
                 }
 
+                if (!recursive && (ffd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
                 if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                    // printf("modpath:%s\n", output.c_str() );
-                    if (output != string(".") && output != string("..")) {
+                    if (recursive && output != string(".") && output != string("..")) {
                         string fullpath = string(basepath) + "/" + output;
 
                         getDeepManifest(fullpath.c_str(), sub_prefix.c_str(), files);

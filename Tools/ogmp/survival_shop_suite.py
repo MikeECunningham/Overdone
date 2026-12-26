@@ -81,7 +81,7 @@ def survival_shop(ctx):
     for seat in seats:
         _code(host, f'LobbySetPlayerTeam({seat["id"]},1);')
     for key, value in {"survival_starting_race": 0, "progression": 1, "progression_shared": 1,
-                       "progression_shop_heal": 1, "progression_shop": 1, "progression_free_buffs": 0, "progression_timer": 1}.items():
+                       "progression_shop_heal": 1, "progression_shop": 1, "progression_levels": 0, "progression_timer": 1}.items():
         assert _probe(host, f'LobbySetModeSetting("{key}",{value})') == "true"
     _code(host, "LobbyStart();")
     for peer in peers:
@@ -145,7 +145,7 @@ def survival_shop(ctx):
         return layout if layout.get("sections") and layout.get("action_rects") else None
     layout = wait(visible_shop, "leader can see grouped upgrades and shop hit targets")
     assert layout["sections"] == ["Stats", "Limb guards", "Head armor", "Torso armor", "One-handed weapons", "Two-handed weapons", "Characters"]
-    # Three half-health teammates cost thirteen XP apiece. A second request
+    # Three half-health teammates cost thirteen coins apiece. A second request
     # must see either the recovered body or its outstanding remote receipt.
     assert "heal_all" in layout["action_rects"]
     assert {"bone_health", "flesh_health", "damage", "speed", "fall_resistance",
@@ -283,7 +283,7 @@ def survival_shop(ctx):
         raise AssertionError((discarded, state("battery"), state(f'{info}.GetInt("Survival Ground Battery")'),
                               state(f'{info}.HasParam("Survival Recall Slot")'), state(f'ReadItemID({discarded}).HeldByWhom()'),
                               state(f'ReadItemID({discarded}).StuckInWhom()'))) from exc
-    # Two dead teammates split a three-XP budget. The healthy payer receives none.
+    # Two dead teammates split a three-coin budget. The healthy payer receives none.
     team["w"]["held"] = 3
     path.write_text(json.dumps(record))
     load(1)

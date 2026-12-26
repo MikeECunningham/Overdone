@@ -60,8 +60,10 @@ void AIORefreshSettings() {
     aio_settings_next = time + 0.5f;
     aio_log = AIOCfgBool("aio_debug_log", false);
     bool was_on = aio_on;
-    aio_on = !this_mo.controlled && p_aio_enabled && (aio_bot_rank >= 0 ?
-        aio_bot_rank >= 3 : (aio_drills != 0 || AIOCfgBool("insane_ai", false)));
+    // Training refines the brain selected by the preset or promotion.
+    // Explicit companion ranks are independent of enemy difficulty.
+    bool insane = AIOCfgBool("insane_ai", false) && (campaign_archetype == -1 || campaign_archetype == 3);
+    aio_on = !this_mo.controlled && p_aio_enabled && (aio_bot_rank >= 0 ? aio_bot_rank >= 3 : insane);
     // Do not draw skills or personalities for classic AI. Also clear attack
     // observers once when a live bot is reassigned to a lower difficulty.
     if(!aio_on && !was_on && !aio_bind_active) return;

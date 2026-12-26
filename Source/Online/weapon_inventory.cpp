@@ -32,6 +32,8 @@ Json::Value SaveItem(ItemObject& item) {
     if (params->HasParam("Survival Party Loot") || params->HasParam("Survival Recall Slot")) row["party_loot"] = true;
     if (params->HasParam("No Save")) row["round_item"] = true;
     if (params->HasParam("Survival Weapon")) row["wave_weapon"] = params->ASGetInt("Survival Weapon");
+    if (params->HasParam("Survival Weapon Team")) row["loot_team"] = params->ASGetInt("Survival Weapon Team");
+    if (params->HasParam("Survival Loose Since")) row["loose_since"] = params->ASGetInt("Survival Loose Since");
     if (params->HasParam("Survival Ground Battery")) row["ground_battery"] = params->ASGetInt("Survival Ground Battery");
     return row;
 }
@@ -39,6 +41,8 @@ void RestoreTags(ItemObject& item, const Json::Value& row) {
     auto* params = item.GetScriptParams();
     if (row.isMember("recall") || row.get("party_loot",false).asBool()) params->ASSetInt("Survival Party Loot", 1);
     if (row.isMember("wave_weapon")) params->ASSetInt("Survival Weapon", row["wave_weapon"].asInt());
+    if (row.isMember("loot_team")) params->ASSetInt("Survival Weapon Team", row["loot_team"].asInt());
+    if (row.isMember("loose_since")) params->ASSetInt("Survival Loose Since", row["loose_since"].asInt());
     if (row.isMember("ground_battery")) params->ASSetInt("Survival Ground Battery", row["ground_battery"].asInt());
     if (row.get("round_item", false).asBool()) params->ASAddIntCheckbox("No Save", true);
     if (row.isMember("purchase")) Online::Instance()->TrackRestoredPurchase(row["purchase"].asUInt(), item);
@@ -141,7 +145,7 @@ bool ValidItem(const Json::Value& row, std::set<std::string>& checked_paths) {
         auto* type = root ? root->FirstChildElement("type") : nullptr;
         if (!type || !type->GetText() || std::string(type->GetText()) != "weapon") return false;
     }
-    for (const char* key : {"map_item", "purchase", "recall", "wave_weapon", "ground_battery"})
+    for (const char* key : {"map_item", "purchase", "recall", "wave_weapon", "ground_battery", "loot_team", "loose_since"})
         if (row.isMember(key) && (!row[key].isInt() || row[key].asInt() < 0)) return false;
     if (row.isMember("round_item") && !row["round_item"].isBool()) return false;
     if (row.isMember("party_loot") && !row["party_loot"].isBool()) return false;
@@ -164,7 +168,7 @@ Json::Value WeaponInventory::SaveSurvivalFloor(SceneGraph& scene) {
         if (!item.enabled_ || !item.item_ref().valid() || item.item_ref()->GetItemType() != _weapon ||
             item.HeldByWhom() >= 0 || item.StuckInWhom() >= 0 ||
             (!params->HasParam("Survival Party Loot") && !params->HasParam("Survival Recall Slot") &&
-             !params->HasParam("Progression Issued To Slot"))) continue;
+             !params->HasParam("Progression Issued To Slot") && !params->HasParam("Survival Loose Since"))) continue;
         auto row = SaveItem(item);
         const auto transform = item.GetPhysicsTransformIncludeOffset();
         const auto pos = transform.GetTranslationPart();

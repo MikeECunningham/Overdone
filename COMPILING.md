@@ -76,7 +76,7 @@ OVERGROWTH_BUILD_JOBS=6 \
 
 The helper downloads NRD v4.18.0 and its shader tools, compiles the Vulkan compute shaders to SPIR-V, and embeds them in `libNRD.so`. It also builds the game and places the library and its license beside the executable. To reuse an existing SDK, build it with the helper's options and the [REBLUR shader patch](Tools/patches/nrd-4.18-reblur-vulkan-sh.patch), then pass `-DNRD_SDK=/path/to/NRD` to the game build. The patch makes a shader write all four channels of the image used for diffuse global illumination.
 
-With Vulkan active, use **Settings → Ray Tracing → Denoiser → NVIDIA NRD**. A fresh profile selects NRD when available. The integration needs 224 bytes of Vulkan push constants. If the device or library is unavailable, the renderer uses the built-in GPU denoiser. DLSS and FSR currently require a Windows build.
+With Vulkan active, use **Settings → Ray Tracing → Denoiser → NVIDIA NRD**. A fresh profile selects NRD when available. The integration needs 224 bytes of Vulkan push constants. If the device or library is unavailable, the renderer uses the built-in GPU denoiser. [DLSS](#local-dlss-builds) is available in local Linux builds. The FSR integration requires Windows.
 
 ## Windows
 
@@ -97,24 +97,47 @@ $profilePath = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Wolfire/
 
 Replace `$gamePath` with the installation folder found through Steam. Visual Studio uses multiple configurations in one build directory: `--config Release` selects the optimized executable. Run it with the DLLs CMake places beside it.
 
-Windows 10 and 11 x64 start on **DirectX 12** and try **DirectX 11** if startup fails. To choose a renderer, use **Settings → Screen → Renderer** and restart. For a one-off test, append `-c "renderer: d3d12"` or `-c "renderer: d3d11"` to the launch command. Ray tracing and upscaling require Vulkan.
+Windows 10 and 11 x64 start on **DirectX 12** and try **DirectX 11** if startup fails. To choose a renderer, use **Settings → Screen → Renderer** and restart. For a one-off test, append `-c "renderer: d3d12"` or `-c "renderer: d3d11"` to the launch command. Ray tracing requires Vulkan. [Local DLSS builds](#local-dlss-builds) also support upscaling through DirectX and OpenGL.
 
 CMake builds the Direct3D renderer with Cargo. Both DirectX and Vulkan use glslang. When `VULKAN_SDK` does not provide the DLLs, CMake builds glslang 16.2.0 and places the DLLs beside the game. To supply them yourself, configure with `-DOVERDONE_BUILD_SHADER_RUNTIME=OFF` and put `glslang.dll` and `glslang-default-resource-limits.dll` beside `OvergrowthOnline.exe`. The optional DLSS, FSR and NRD SDKs are separate from the default build.
 
-### Local Windows DLSS builds
+### Local DLSS builds
 
-For a compatible NVIDIA RTX GPU, read [NVIDIA’s DLSS SDK terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt). If you agree, add `-DOVERDONE_FETCH_DLSS=ON` to the Visual Studio x64 configure command above. To enable it in an already configured build, run
+Read the [SDK 310.9.16 terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) before opting in. For local use with a compatible RTX GPU, install stable Rust with Cargo, configure the game normally and add the following switch. These commands reuse an existing x64 build directory.
 
-```powershell
+```sh
 cmake -S Projects -B Build -DOVERDONE_FETCH_DLSS=ON
 cmake --build Build --config Release --parallel 6
 ```
 
-CMake fetches the pinned 310.9.16 SDK from NVIDIA into `%LOCALAPPDATA%\Overdone\SDK`, shared with Lichenthrope. Supply `-DDLSS_SDK="C:/path/to/DLSS"` to use an installed copy. Use the Vulkan renderer and select DLSS under **Settings → Screen**.
+To use a local copy instead of downloading the SDK, replace the switch with `-DDLSS_SDK=/path/to/DLSS`. Point it at the directory containing the SDK’s `include` and `lib` folders. On Windows use the Visual Studio x64 toolchain. CMake shares the SDK cache in `%LOCALAPPDATA%\Overdone\SDK` with Lichenthrope and copies the runtimes and license beside the local executable. On x86-64 Linux the automatic download lives under `Build/Dependencies`. Keep the SDK in place when you play.
 
-The enabled build places the runtime DLLs and license beside the executable for local testing. Keep this build separate from public packages. [NVIDIA’s terms](https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt) set additional conditions for distribution. A fresh checkout builds without downloading the SDK unless you opt in.
+In **Settings → Screen**, choose a renderer, restart and select DLSS. Both platforms support Super Resolution and DLAA through Vulkan and OpenGL. Windows also supports DirectX 11 and 12. OpenGL shares GPU textures with Vulkan and requires a driver that supports both APIs on the same device. Ray tracing and Ray Reconstruction require Vulkan. The settings screen reports whether the build includes the SDK and the renderer can run it.
 
-The Windows recipe follows the checked-in CMake project. Changes made and tested on Linux still need Windows compilation and runtime checks before publishing a Windows package.
+The SDK is opt-in. Keep local builds separate from public packages. Use a clean directory with `-DOVERDONE_FETCH_DLSS=OFF -DDLSS_SDK:PATH=` for a distributable build without the NGX client or runtime.
+
+#### Checking the upscalers
+
+Use these tests with the opt-in build on a supported GPU. They check output pixels with synthetic textures, resize the buffers and reset image history. They do not require any game assets.
+
+For OpenGL, run the following in the source directory after configuring `Build` with the SDK.
+
+```sh
+cmake --build Build --config Release --target test_dlss_gl
+```
+
+- On Linux, run `Build/test_dlss_gl "$PWD/Build/"`.
+- On Windows with the Visual Studio generator, run `.\Build\Release\test_dlss_gl.exe "$PWD\Build"` in PowerShell.
+
+On Windows the driver needs `GL_EXT_memory_object_win32` and `GL_EXT_semaphore_win32`. If the driver or translation layer lacks these extensions, use Vulkan or DirectX. The game falls back to full-resolution temporal AA when the bridge is unavailable. The test exits with an error in that case so a fallback cannot pass as a successful DLSS evaluation.
+
+With the game and test bridge installed, `python -I Tools/ogmp.py run gl_autosave_dlss` also checks the first gameplay frame in Wolfire Survivors. It verifies that the autosave contains an image and that the GL debug callback saw no errors. Run `gl_autosave` for the same check without DLSS.
+
+For the native DirectX tests, use a VS 2022 x64 Developer PowerShell on Windows. Set `$env:DLSS_SDK` to the same SDK root the game uses. The tests exercise each API separately because each one initializes and shuts down its own NGX session.
+
+```powershell
+cargo test --manifest-path Source/Graphics/Direct3D/Cargo.toml --locked --release --features ngx --lib -- --ignored test_upscaler --test-threads=1 --nocapture
+```
 
 ## Build configurations and distribution
 

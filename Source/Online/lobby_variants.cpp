@@ -67,7 +67,9 @@ Presets Defaults(const string& mode) {
         }
         result.push_back({name, description, std::move(raw)});
     };
-    if (mode == "deathmatch") {
+    if (mode == "survival") {
+        result.push_back({"Wolfire Survivors", "Level up on your first kill. Fight a steady stream of enemies, choose upgrades on the move and face a boss every five minutes.", {{"og-online-survival.continuous", 1}, {"progression", 1}, {"progression_shop", 0}, {"progression_levels", 1}, {"progression_shared_xp", 1}}});
+    } else if (mode == "deathmatch") {
         offer("Free for all", "Everyone fights alone. The first player to reach the score limit wins.", {{"teams", 1}});
         offer("Blades only", "Everyone starts with a sword. Weapon pickups are disabled.", {{"base.weapon1", Category("sword")}, {"base.pickup", 0}});
         offer("Last life", "One life per round with extra bone health. Make it count.", {{"og-online-deathmatch.lives", 1}, {"og-online-deathmatch.rounds", 1}, {"base.bone", 150}});

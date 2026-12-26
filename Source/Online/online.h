@@ -793,7 +793,7 @@ class Online {
     bool CampaignCharacterOnMainTeam(ObjectID avatar);
     std::string CampaignWaitingText();
     bool CampaignEncounterDefeated(ObjectID hotspot, int goal) const;
-    void ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions = -1, float base = -1, uint8_t throw_ranks = 0, uint16_t drills = 0);
+    void ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions = -1, float base = -1, uint8_t throw_ranks = 0, uint16_t drills = 0, uint8_t archetype = 0);
     int AuthoredArmorRegions(ObjectID actor) const;
     bool CoopCampaign();                            // the level belongs to a linear (story) campaign
     vector<ObjectID> PlayerAvatarIDs();             // every player's character here

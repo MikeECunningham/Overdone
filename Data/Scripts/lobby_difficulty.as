@@ -8,8 +8,12 @@ void DrawInsaneControls() {
     if(LegacyOverhaulActive()) {
         ImGui_TextWrapped("The Overhaul mod replaces the built-in AI. Disable it in Mods to use Insane and bot training.");
     }
-    if(!ImGui_CollapsingHeader("Insane AI", 0)) return;
-    LobbyHint("These controls also apply to trained allies and enemies taught tactics by the director.");
+    bool allow_insane = GetConfigValueBool("insane_ai");
+    string title = allow_insane ? "Insane AI" : "Insane AI (lobby bots only)";
+    bool expanded = ImGui_CollapsingHeader(title+"###insane_settings", 0);
+    LobbyHint(allow_insane ? "These controls affect enemies and lobby bots that reach Insane."
+                          : "Only lobby bots set or trained to Insane use these tactics. The Director cannot give them to enemies.");
+    if(!expanded) return;
     for(uint i = 0; i < kInsaneScales.length(); ++i) {
         string key = kInsaneScales[i];
         array<string> values = {"0%", "25%", "50%", "75%", "100%"};
@@ -38,7 +42,7 @@ void DrawInsaneControls() {
 }
 
 void DrawLobbyBaseDifficulty() {
-    ImGui_TextColored(kLobbyTitle, "Starting difficulty");
+    ImGui_TextColored(kLobbyTitle, LobbyDynamicArchetype() ? "Maximum difficulty" : "Starting difficulty");
     array<string> presets = GetConfigValueOptions("difficulty_preset");
     string current = GetConfigValueString("difficulty_preset");
     ImGui_PushItemWidth(-1.0f);
@@ -55,6 +59,7 @@ void DrawLobbyBaseDifficulty() {
         MPEndCombo();
     }
     ImGui_PopItemWidth();
-    LobbyHint("Insane adds Overhaul fighters to Expert rules. Scaling can also train individual enemies.");
+    LobbyHint("Insane unlocks advanced tactics. Dynamic archetype uses this selection as the highest difficulty enemies can reach.");
+    DrawLobbyArchetype();
     DrawInsaneControls();
 }

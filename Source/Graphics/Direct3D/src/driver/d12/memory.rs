@@ -360,11 +360,16 @@ impl Batch {
         unsafe {
             self.allocator.Reset().map_err(error)?;
             self.list.Reset(&self.allocator, None).map_err(error)?;
+        }
+        self.bind_heaps();
+        Ok(())
+    }
+    pub fn bind_heaps(&self) {
+        unsafe {
             self.list.SetDescriptorHeaps(&[
                 Some(self.views.raw.clone()),
                 Some(self.samplers.raw.clone()),
             ]);
         }
-        Ok(())
     }
 }

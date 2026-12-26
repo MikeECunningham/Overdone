@@ -23,6 +23,8 @@ pub mod shader;
 #[cfg(any(windows, test))]
 mod startup;
 #[cfg(all(test, windows))]
-mod tests;
+pub(crate) mod tests;
 #[cfg(windows)]
 mod types;
+#[cfg(windows)]
+pub mod upscale;

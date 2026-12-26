@@ -1,8 +1,8 @@
-"""Exercise independent XP sources, pooled damage loss, defeat and Arena score transitions."""
+"""Exercise coin and level rewards, checkpoint rewind and Arena score transitions."""
 import math
 
 from .campaign_scaling_suite import RENDER_KEYS
-from .mode_settings_suite import ARENA, ARENA_MAP, _code, _probe
+from .mode_settings_suite import ARENA, ARENA_MAP, _code, _probe, _resume
 from .newcampaign_local_suite import CAMPAIGN, FIRST, _ready, _rows, _skip
 from .scenarios import script_errors
 
@@ -16,6 +16,10 @@ def progression_rewards(ctx):
     def wallet():
         view = bridge.call("progression", actor=owner)["view"]
         return view["held"], view["pooled"]
+
+    def meter():
+        view = bridge.call("progression", actor=owner)["view"]
+        return view["level"], view["level_xp"], view["level_queue"]
 
     def rolls():
         return bridge.call("progression", actor=owner)["ledger"]["reward_generation"]
@@ -36,7 +40,7 @@ def progression_rewards(ctx):
     _code(host, 'LobbyBeginHost();'
           f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
           'LobbySetModeSetting("progression",1);')
-    settings(gain_damage=1, gain_kill=1, loss_damage=1, loss_death=1, gain_checkpoint=1, free_buffs=1)
+    settings(gain_damage=1, gain_kill=1, loss_damage=1, loss_death=1, gain_checkpoint=1, levels=1)
     _code(host, 'LobbyStart();')
     _ready(host, FIRST)
     _skip(host)
@@ -49,7 +53,7 @@ def progression_rewards(ctx):
         goal = bridge.call("spawn", path=f"Data/Objects/{controller}.xml", pos=pos)["object_id"]
         controllers.append(goal)
         before = wallet()
-        rolls_before = rolls()
+        xp_before = meter()[1]
         level(f'Object@ o = ReadObjectFromID({goal}); ScriptParams@ p = o.GetScriptParams();'
               'p.SetString("goal_0","reach 17");p.SetString("goal_1","reach 18");'
               f'p.SetString("player_spawn","{marker} {hero}");o.ReceiveScriptMessage("player_entered_checkpoint 17 {hero}");')
@@ -57,8 +61,8 @@ def progression_rewards(ctx):
         level(f'ReadObjectFromID({goal}).ReceiveScriptMessage("player_entered_checkpoint 18 {hero}");')
         wait(lambda: _probe(host, f"cast<Hotspot@>(ReadObjectFromID({goal})).GetIntVar(\"progress\")", "level") == "2",
              "objective without a valid respawn marker advances")
-        assert wallet()[0] == sum(before) + 31.25, "a non-spawn objective awarded checkpoint XP"
-        assert rolls() == rolls_before + 1, "only the objective with a real checkpoint should roll"
+        assert wallet()[0] == sum(before) + 31.25, "a non-spawn objective awarded checkpoint coins"
+        assert meter()[1] == xp_before + 31.25 and not rolls(), "checkpoint XP below the threshold must not roll"
     for goal in controllers:
         level(f"QueueDeleteObjectID({goal});")
     enemy = bridge.call("spawn", path="Data/Objects/IGF_Characters/IGF_GuardActor.xml",
@@ -72,6 +76,8 @@ def progression_rewards(ctx):
     assert wallet() == (held, pooled + damage * 5), wallet()
     level("ProgressionCheckpoint(7);ProgressionCheckpoint(7);ProgressionCheckpoint();")
     banked, pool = wallet()
+    wait(lambda: meter()[0] == 2 and rolls() == 1, "first level earned")
+    anchor = meter()
     assert (banked, pool) == (held + pooled + damage * 5 + 31.25, 0), wallet()
     level(f"ProgressionResetAttempt();ProgressionReportHit({enemy},{hero},.25f,false);"
           f"ProgressionReportHit({hero},{enemy},.25f,false);")
@@ -94,13 +100,14 @@ def progression_rewards(ctx):
     _code(host, f"attacked_by_id={enemy};SetKnockedOut(_unconscious);SetKnockedOut(_dead);", hero)
     assert wallet() == (after_partial, damage * 9 - 2 * bounty), wallet()
     level('level.SendMessage("reset");')
-    wait(lambda: wallet() == (after_partial, 0) and bridge.me()["knocked_out"] == 0, "retry clears only the leftover pool")
+    wait(lambda: wallet() == (banked, 0) and bridge.me()["knocked_out"] == 0, "retry restores checkpoint wallet")
+    assert meter() == anchor
     _code(host, "attacked_by_id=-1;SetKnockedOut(_dead);", bridge.me()["id"])
     after_repeat, pending = wallet()
-    assert 0 <= after_repeat < after_partial and pending == 0, "A second death with no pool must hit the bank"
+    assert 0 <= after_repeat < banked and pending == 0, "A second death with no pool must hit the bank"
     before_shop = sum(wallet())
     level("ProgressionBeginShop(false);")
-    assert wallet() == (before_shop, 0), "The shop banks XP without paying a checkpoint bonus"
+    assert wallet() == (before_shop, 0), "The shop banks coins without paying a checkpoint bonus"
 
     level("LobbyEndGame();")
     wait(lambda: bridge.status()["online"]["lobby_waiting"] and not bridge.status()["level_loaded"], "lobby")
@@ -108,7 +115,7 @@ def progression_rewards(ctx):
           'LobbySetModeSetting("progression",1);LobbySetForceTeams(true);')
     bot = bridge.call("session_slots", action="add")["created"]
     _code(host, f"LobbySetPlayerTeam({owner},1);LobbySetPlayerTeam({bot},2);")
-    settings(gain_damage=1, gain_kill=0, loss_damage=1, loss_death=0, gain_round=1, gain_match=1, free_buffs=1)
+    settings(gain_damage=1, gain_kill=0, loss_damage=1, loss_death=0, gain_round=1, gain_match=1, levels=1)
     _code(host, 'LobbyStart();')
     _ready(host, ARENA_MAP)
     wait(lambda: phase(2), "first fight")
@@ -131,13 +138,13 @@ def progression_rewards(ctx):
         combat_earned += wallet()[1]
         _code(host, f"attacked_by_id={hero};SetKnockedOut(_unconscious);Ragdoll(_RGDL_LIMP);", enemy)
         wait(lambda: phase(3), "winning round")
-        assert math.isclose(wallet()[0], starting_balance + combat_earned + score * 31.25) and wallet()[1] == 0, wallet()
-        assert rolls() == initial_rolls + score
+        assert math.isclose(wallet()[0], starting_balance + combat_earned + score * 31.25 + (125 if score == 2 else 0)) and wallet()[1] == 0, wallet()
+        assert meter()[0] >= score, "arena round transition lost XP"
         if score == 1:
             wait(lambda: phase(2), "second fight")
     wait(lambda: phase(4), "winning match")
     assert math.isclose(wallet()[0], starting_balance + combat_earned + 187.5) and wallet()[1] == 0, wallet()
-    assert rolls() == initial_rolls + 2, "the deciding round should roll exactly once"
+    assert meter()[0] >= 3 and rolls() > initial_rolls, "the match should cross multiple level thresholds"
     arena_won_xp = wallet()[0] - starting_balance
 
     level("LobbyEndGame();")
@@ -153,7 +160,7 @@ def progression_rewards(ctx):
     assert shared_pool == 0
     level(f"ProgressionReportHit({enemy},{hero},1.f,false);ProgressionReportHit({enemy},{hero},.5f,false);")
     earned = wallet()[1]
-    assert earned > 0 and wallet()[0] == shared_bank, "Defeat loss alone must keep Arena combat XP pooled"
+    assert earned > 0 and wallet()[0] == shared_bank, "Defeat loss alone must keep Arena combat coins pooled"
     level(f"ProgressionReportHit({hero},{enemy},1.f,false);")
     assert wallet() == (shared_bank, earned), "The ordinary damage penalty is off"
     level(f"ProgressionReportHit({hero},{enemy},0,true);")
@@ -174,7 +181,7 @@ def progression_rewards(ctx):
     assert math.isclose(wallet()[0], shared_bank - half_bounty * .6) and wallet()[1] == 0, wallet()
     assert not script_errors(host), script_errors(host)
     return {"passed": True, "metrics": {"campaign_damage_xp": damage, "death_bounty": bounty,
-            "partial_pool_bank_loss": banked - after_partial, "empty_pool_bank_loss": after_partial - after_repeat,
+            "partial_pool_bank_loss": banked - after_partial, "empty_pool_bank_loss": banked - after_repeat,
             "arena_won_xp": arena_won_xp, "shared_arena_surplus_banked": surplus}, "notes": []}
 
 
@@ -186,8 +193,7 @@ def checkpoint_reward_slots(ctx):
     def wait(fn, what):
         return host.bridge.wait(fn, 45, step=.1, what=what)
 
-    def start():
-        _code(host, "LobbyStart();")
+    def ready():
         for peer in (host, guest):
             _ready(peer, FIRST)
         _skip(host)
@@ -204,21 +210,22 @@ def checkpoint_reward_slots(ctx):
 
     _code(host, 'LobbyBeginHost();'
           f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
-          'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_free_buffs",1);'
-          'LobbySetModeSetting("progression_shared",0);LobbySetModeSetting("progression_gain_checkpoint",0);LobbySetModeSetting("progression_timer",0);')
+          'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_levels",1);'
+          'LobbySetModeSetting("progression_shared",0);LobbySetModeSetting("progression_shared_xp",0);LobbySetModeSetting("progression_gain_checkpoint",1);LobbySetModeSetting("progression_timer",0);')
     guest.bridge.call("connect", ip="127.0.0.1:28778")
     wait(lambda: len(_rows(host)) == len(_rows(guest)) == 2, "both human slots")
     owner, visitor = [p["id"] for p in sorted(_rows(host), key=lambda p: not p["host"])]
-    start()
-    # Stop as soon as both have a backlog and at least one roll differed.
-    for step in range(1, 257):
-        level(f"ProgressionCheckpoint({step}, 1000123);")
-        hands = queues()
-        rolls = [{h["generation"] for h in hands.get(p, [])} for p in (owner, visitor)]
-        if min(map(len, rolls)) >= 2 and rolls[0] != rolls[1]:
-            break
-    else:
-        raise AssertionError("expected distinct, independently rolled checkpoint hands")
+    _code(host, "LobbyStart();")
+    ready()
+    # Twelve 31.25 XP checkpoints buy three levels per player, with 75 XP left.
+    step = 12
+    level(f"for(int i=1; i<={step}; ++i) ProgressionCheckpoint(i,1000123);")
+    wait(lambda: all(len(queues().get(i, [])) == 1 for i in (owner, visitor)), "one drawn hand per seat")
+    hands = queues()
+    assert hands[owner][0]["generation"] != hands[visitor][0]["generation"]
+    for i in owner, visitor:
+        v = data(host,i)["view"]
+        assert (v["level"], v["level_xp"], v["level_queue"]) == (4,75,2), v
     generation = data(host, owner)["ledger"]["reward_generation"]
     level(f"ProgressionCheckpoint({step},1000123);ProgressionCheckpoint();ProgressionResetAttempt();"
           f"ProgressionCheckpoint({step},1000123);")
@@ -226,33 +233,33 @@ def checkpoint_reward_slots(ctx):
     for peer, seat in ((host, owner), (guest, visitor)):
         wait(lambda: data(peer, seat)["view"]["reward_pending"], "offered an in-play hand")
         view = data(peer, seat)["view"]
-        assert len({card["id"] for card in view["reward_cards"]}) == 1 and not view["shop_open"]
+        assert len({card["id"] for card in view["reward_cards"]}) == 2 and not view["shop_open"]
     key = data(host, owner)["view"]["reward_cards"][0]["id"]
     token = hands[owner][0]["generation"]
     assert not data(guest, owner, action="reward", key=key)["submitted"]
     assert data(host, owner, action="reward", key=key, generation=token)["submitted"]
     assert not data(host, owner, action="reward", key=key, generation=token)["submitted"]
-    assert queues()[owner] == hands[owner][1:] and queues()[visitor] == hands[visitor]
+    assert queues()[owner] != hands[owner] and queues()[visitor] == hands[visitor]
+    assert data(host, owner)["view"]["level_queue"] == 1
+    generation += 1
     owed = queues()
 
     level("ProgressionBeginShop(false);")
-    wait(lambda: data(guest, visitor)["view"]["shop_open"], "paid shop opens with pending free choices")
+    wait(lambda: data(guest, visitor)["view"]["shop_open"], "paid shop opens with pending level choices")
     for peer, seat in ((host, owner), (guest, visitor)):
         assert data(peer, seat, action="ready")["submitted"]
     wait(lambda: not data(host, owner)["view"]["shop_open"], "paid shop closes independently")
     assert queues() == owed and data(host, owner)["ledger"]["reward_generation"] == generation
     assert _probe(host, "SessionSave(2)", "level") == "true"
     wait(lambda: _probe(host, "SessionSaveExists(2)", "level") == "true", "checkpoint ledger saved")
-    assert _probe(host, "SessionLoad(2)", "level") == "true"
-    wait(lambda: all(p.bridge.status()["online"]["lobby_waiting"] and not p.bridge.status()["level_loaded"]
-                     for p in (host, guest)), "saved lobby reopens")
-    start()
+    _resume(host, 2, guest, context=None)
+    ready()
     wait(lambda: queues() == owed and data(guest, visitor)["view"]["reward_generation"] == owed[visitor][0]["generation"],
          "restored both slots and the original guest hand")
     level(f"ProgressionCheckpoint({step},1000123);")
     assert data(host, owner)["ledger"]["reward_generation"] == generation
     view = data(guest, visitor)["view"]
     assert data(guest, visitor, action="reward", key=view["reward_cards"][0]["id"])["submitted"]
-    wait(lambda: queues()[visitor] == owed[visitor][1:], "guest claimed their saved hand exactly once")
+    wait(lambda: queues()[visitor] != owed[visitor] and data(host, visitor)["view"]["level_queue"] == 1, "guest claimed their saved hand exactly once")
     assert all(not script_errors(p) for p in (host, guest))
-    return {"passed": True, "metrics": {"checkpoints": step, "awards": list(map(len, rolls))}, "notes": []}
+    return {"passed": True, "metrics": {"checkpoints": step, "levels_earned": 3}, "notes": []}

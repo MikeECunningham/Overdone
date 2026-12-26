@@ -3,16 +3,49 @@
     <Id>og-online-survival</Id>
     <Name>Survival</Name>
     <Author>Overgrowth Online</Author>
-    <Description>Survive timed waves on sandbox and freeplay maps. Each team faces its own enemies. Clear a battery of waves to earn a break. On Traditional difficulty, the battery and wave set the budget for fighters, weapons and squads. A seed determines the draw. Difficulty Scaling can adjust the budget for party size and performance, and spend points on stats, training and equipment. After a wipe, the host can retry or return to the lobby. The host shares wave progress with joining players and records it in saves. Scaling and Progression can use wave and battery results.</Description>
+    <Description>Fight waves on sandbox and freeplay maps, with breaks between batteries and a boss at the end of every fifth battery. Choose Wolfire Survivors for continuous enemies, a boss every five minutes and level choices during combat. The director can spend points on faster arrivals or tougher opponents. Each team faces its own enemies.</Description>
     <Category>Gameplay</Category>
     <Thumbnail>Data/Images/og-online-survival.jpg</Thumbnail>
-    <Version>1.8.0</Version>
+    <Version>1.10.1</Version>
     <SupportedVersion>0.41.36</SupportedVersion>
     <EnabledByDefault>true</EnabledByDefault>
     <SupportsOnline>true</SupportsOnline>
     <NeedsRestart>false</NeedsRestart>
-    <Session feature="survival" network_version="15" save_version="1">
+    <Session feature="survival" network_version="17" save_version="2">
         <Rule key="bot_base_difficulty" value="0"/>
+        <LobbySetting key="og-online-survival.continuous" label="Spawn pattern" description="Batteries have waves, a break and a chance to shop. Continuous sends individual enemies without breaks. Both patterns use the same Progression options." default="0" modes="survival">
+            <Choice>Batteries</Choice><Choice>Continuous</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.boss_frequency" label="Boss frequency" path="Spawns" description="One boss per team every set number of batteries or minutes. The Director cannot buy earlier bosses." default="3" modes="survival">
+            <Choice>Off</Choice><Choice>Every 2</Choice><Choice>Every 3</Choice><Choice>Every 5</Choice><Choice>Every 8</Choice><Choice>Every 10</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.boss_budget" label="Boss budget" path="Spawns" description="Add 24 points to the selected multiple of a normal arrival or wave. A boss spends the whole order alone." default="2" modes="survival">
+            <Choice>2x</Choice><Choice>3x</Choice><Choice>4x</Choice><Choice>6x</Choice><Choice>8x</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.spawn_distance" label="Spawn distance" path="Spawns" description="Scale the distance band around the team. It gradually grows as the run goes on. The Director still checks for safe approaches." default="1" modes="survival">
+            <Choice>Close</Choice><Choice>Standard</Choice><Choice>Far</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.weapon_lifetime" label="Enemy weapon sale" path="Spawns" description="Time outside enemy possession before a weapon disappears and pays level XP. Carrying it counts. Pattern default is 30 seconds in Continuous and off in Batteries." default="0" modes="survival">
+            <Choice>Pattern default</Choice><Choice>Off</Choice><Choice>15 seconds</Choice><Choice>30 seconds</Choice><Choice>60 seconds</Choice><Choice>90 seconds</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.arrival_delay" label="Base arrival delay" path="Spawns" description="Time between individual arrivals before the Director spends points to shorten it. The first enemy arrives at the end of deployment." default="4" modes="survival" depends_on="og-online-survival.continuous">
+            <Choice>5 seconds</Choice><Choice>8 seconds</Choice><Choice>12 seconds</Choice><Choice>15 seconds</Choice><Choice>20 seconds</Choice><Choice>30 seconds</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.acceleration" label="Maximum delay reduction" path="Spawns" description="Limit how much of the base arrival delay the Director may buy away in half-second steps. Off keeps a fixed interval." default="2" modes="survival" depends_on="og-online-survival.continuous">
+            <Choice>Off</Choice><Choice>25%</Choice><Choice>50%</Choice><Choice>75%</Choice><Choice>80%</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.arrival_growth" label="Budget growth" path="Spawns" description="Time per extra base point in the Director’s continuous spawn budget. Also controls when tougher species and weapons become available." default="1" modes="survival" depends_on="og-online-survival.continuous">
+            <Choice>10 seconds</Choice><Choice>18 seconds</Choice><Choice>30 seconds</Choice><Choice>45 seconds</Choice><Choice>60 seconds</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.waves" label="Waves per battery" path="Spawns" description="Increase the wave count as batteries progress or use a fixed number. The Director accounts for the number of waves when planning a budget." default="0" modes="survival">
+            <Choice>Progressive</Choice><Choice>1</Choice><Choice>2</Choice><Choice>3</Choice><Choice>4</Choice><Choice>5</Choice><Choice>6</Choice><Choice>7</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.wave_delay" label="Base wave delay" path="Spawns" description="Time until the next wave, before the extra time for larger groups." default="2" modes="survival">
+            <Choice>10 seconds</Choice><Choice>15 seconds</Choice><Choice>20 seconds</Choice><Choice>30 seconds</Choice><Choice>45 seconds</Choice><Choice>60 seconds</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-survival.wave_extra" label="Per extra fighter" path="Spawns" description="Add this much time to the wave delay for each fighter after the first." default="2" modes="survival">
+            <Choice>Off</Choice><Choice>1 second</Choice><Choice>3 seconds</Choice><Choice>5 seconds</Choice>
+        </LobbySetting>
         <LobbySetting key="survival_starting_race" label="Starting race" description="Choose the species players start with in a new Survival run." default="1" modes="survival">
             <Choice>Mouse</Choice>
             <Choice>Rabbit</Choice>
@@ -20,8 +53,8 @@
             <Choice>Dog</Choice>
             <Choice>Wolf</Choice>
         </LobbySetting>
-        <LobbySetting key="survival_seed" label="Wave seed" description="Use the same seed to replay wave compositions." type="seed" modes="survival"/>
-        <LobbySetting key="og-online-survival.randomize_retries" label="Randomize seed between matches" description="Start with the wave seed shown. Get a new seed on retry or when returning to the lobby. Loaded games keep their original seed." default="0" modes="survival">
+        <LobbySetting key="survival_seed" label="Spawn seed" description="Use the same seed to repeat enemy choices." type="seed" modes="survival"/>
+        <LobbySetting key="og-online-survival.randomize_retries" label="Randomize seed between matches" description="Start with the spawn seed shown. Get a new seed on retry or when returning to the lobby. Loaded games keep their original seed." default="0" modes="survival">
             <Choice>Off</Choice><Choice>On</Choice>
         </LobbySetting>
     </Session>

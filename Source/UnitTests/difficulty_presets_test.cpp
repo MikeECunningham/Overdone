@@ -87,7 +87,7 @@ void difficulty_test::test<4>() {
     const int all = Options(sample);
     const int training = all & ~classic;
     ensure_equals(training, (1 << Training) | (31 << Judgment));
-    for (int i = Judgment; i < OptionCount; ++i) {
+    for (int i = Judgment; i < Archetype; ++i) {
         for (int credits = 0; credits <= 8; ++credits) {
             const auto plan = Buy(credits, 1 << i, 5);
             ensure_equals(Rank(plan, Option(i)), std::min(credits, DrillLimit));

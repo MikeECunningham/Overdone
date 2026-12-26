@@ -50,6 +50,7 @@
 #include <Graphics/flares.h>
 #include <Graphics/render_backend.h>
 #include <Graphics/Direct3D/direct3d.h>
+#include <Graphics/Vulkan/vk_ngx.h>
 #include <Graphics/temporal.h>
 #include <Graphics/Vulkan/vk_backend.h>
 #include <Graphics/Vulkan/vk_draw.h>
@@ -515,8 +516,10 @@ void Graphics::BlitRenderTarget(const RenderTarget& src, int src_color, const Pi
     if (!depth) {
         mask = GL_COLOR_BUFFER_BIT;
         if (!UseExplicitRenderer()) {  // (Vulkan: stage 5.5)
-            glNamedFramebufferReadBuffer(src_fbo, src_fbo != 0 ? GL_COLOR_ATTACHMENT0 + src_color : GL_BACK);
-            glNamedFramebufferDrawBuffer(dst_fbo, dst_fbo != 0 ? GL_COLOR_ATTACHMENT0 + dst_color : GL_BACK);
+            // Only off-screen targets have selectable color attachments. Leave
+            // the window's back buffer to the window system (see ReadPixels).
+            if (src_fbo) glNamedFramebufferReadBuffer(src_fbo, GL_COLOR_ATTACHMENT0 + src_color);
+            if (dst_fbo) glNamedFramebufferDrawBuffer(dst_fbo, GL_COLOR_ATTACHMENT0 + dst_color);
         }
         for (CachedFramebuffer& c : render_targets_) {
             if (c.fbo == dst_fbo) {
@@ -615,7 +618,9 @@ void Graphics::ReadPixels(const PixelRect& r, GLenum format, GLenum type, void* 
         }
         return;
     }
-    glNamedFramebufferReadBuffer(current_fbo_, current_fbo_ != 0 ? GL_COLOR_ATTACHMENT0 + color : GL_BACK);
+    // The window already reads from the back buffer. On a redirected window
+    // (e.g. Proton) setting GL_BACK on framebuffer 0 via DSA can be invalid.
+    if (current_fbo_) glNamedFramebufferReadBuffer(current_fbo_, GL_COLOR_ATTACHMENT0 + color);
     glReadPixels(r.x, r.y, r.w, r.h, format, type, out);
 }
 
@@ -1142,6 +1147,7 @@ void Graphics::WindowResized(ivec2 value) {
 }
 
 void Graphics::Dispose() {
+    VkNgx::ShutdownInterop();
     GL_PERF_FINALIZE();
 
     static_shadow_depth_ref.clear();

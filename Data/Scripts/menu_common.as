@@ -74,9 +74,9 @@ bool menu_numbered = true;
 
 float checkbox_size = 35.0f;
 float checkmark_size = 40.0f;
-vec2 old_mouse_pos;
 int active_slider = -1;
-bool checking_slider_movement = false;
+float drag_offset = 0.0f;
+string drag_config;
 
 const bool kAnimateMenu = false;
 
@@ -184,8 +184,8 @@ class GUIElement{
     void ResetKeyBinding(){};
     void AddTooltip(){};
     void RemoveTooltip(){};
-    void SlideX(int value){};
-    void SlideY(int value){};
+    bool StartDrag(vec2 pointer){ return false; }
+    void DragTo(vec2 pointer){}
     void SetNext(GUIElement@ _next) {
         @next = @_next;
     }
@@ -452,10 +452,7 @@ class Slider : GUIElement{
 
     float max_value = 100.0f;
     float min_value = 0.0f;
-    vec2 old_mouse_pos;
-    bool moving = false;
-    float max_x_slide = 100.0f;
-    float min_x_slide = 0;
+    float max_x_slide;
     float config_value;
     float max_percentage;
     float min_percentage;
@@ -469,132 +466,88 @@ class Slider : GUIElement{
         max_value = _max_value;
         min_value = _min_value;
         max_x_slide = parent.getSizeX() - slider_image.getSizeX();
-        min_x_slide = 0.0f;
         max_percentage = _max_percentage;
         min_percentage = _min_percentage;
         exponential_curve = _exponential_curve;
         PutCurrentValue();
     }
 
-    void PutCurrentValue(){
-        config_value = GetConfigValueFloat(config_name);
-        
-        float value_range = max_value - min_value;
-
-        if( config_value < min_value ) {
-            config_value = min_value;
-        }
-
-        if( exponential_curve ) {
-            float value_linear = (config_value-min_value) / value_range;
-            assert( value_linear >= 0.0f && value_linear <= 1.0f );
-            slider_value = sqrt(value_linear);
-        } else {
-            slider_value = (config_value-min_value) / value_range;
-        }
-
-        float new_label_value = min_percentage + (max_percentage-min_percentage) * slider_value;
-        value_label.setText(int(new_label_value) + "%");
-        
-        float new_slider_displacement = max_x_slide * slider_value;
-        slider_image.setDisplacementX( new_slider_displacement );
+    void DrawValue(){
+        float percent = min_percentage + (max_percentage - min_percentage) * slider_value;
+        value_label.setText(int(percent + 0.5f) + "%");
+        slider_image.setDisplacementX(max_x_slide * slider_value);
     }
 
-    void SlideX(int value){
-        float current_x_displacement = slider_image.getDisplacementX();
-        float multiplier = 5.0f;
-        float new_slider_displacement;
-        new_slider_displacement = min(max_x_slide,max(value + current_x_displacement, min_x_slide));
+    void PutCurrentValue(){
+        config_value = GetConfigValueFloat(config_name);
+        float ratio = min(1.0f, max(0.0f, (config_value - min_value) / (max_value - min_value)));
+        slider_value = exponential_curve ? sqrt(ratio) : ratio;
+        DrawValue();
+    }
 
-        slider_value = new_slider_displacement / max_x_slide;
-
-        float new_label_value = min_percentage + (max_percentage-min_percentage) * slider_value;
-
-        value_label.setText(ceil(new_label_value) + "%");
-        
-        slider_image.setDisplacementX( new_slider_displacement );
-
-        if( exponential_curve ) {
-            config_value = min_value + (max_value-min_value) * (slider_value*slider_value);
-        } else {
-            config_value = min_value + (max_value-min_value) * slider_value;
-        }
-
-        //Log( info, config_name + ": " + slider_value + " " + slider_value*slider_value + " " + config_value);
+    void SetFraction(float value){
+        float fraction = min(1.0f, max(0.0f, value));
+        if(fraction == slider_value) return;
+        slider_value = fraction;
+        float ratio = exponential_curve ? fraction * fraction : fraction;
+        config_value = min_value + (max_value - min_value) * ratio;
         SetConfigValueFloat(config_name, config_value);
+        DrawValue();
+    }
 
-        RefreshAllOptions();
+    float TrackX(){
+        return parent.getScreenPosition().x / screenMetrics.GUItoScreenXScale;
+    }
+
+    bool StartDrag(vec2 pointer){
+        if(!parent.isMouseOver() || max_x_slide <= 0.0f) return false;
+        // Keep a press on the thumb exactly where it was grabbed. A press
+        // elsewhere on the track places the centre under the pointer.
+        drag_offset = slider_image.isMouseOver() ?
+            pointer.x - TrackX() - slider_image.getDisplacementX() : slider_image.getSizeX() * 0.5f;
+        return true;
+    }
+
+    void DragTo(vec2 pointer){
+        SetFraction((pointer.x - TrackX() - drag_offset) / max_x_slide);
     }
 
     void SwitchOption(string value){
-        float current_x_displacement = slider_image.getDisplacementX();
-        float multiplier = 5.0f;
-        float new_slider_displacement;
-        if(value == "+"){
-            slider_value = max(0.0f, min(1.0f, slider_value + (1.0f / 100.0f) * multiplier));
-            new_slider_displacement = max_x_slide * slider_value;
-        }
-        else if(value == "-"){
-            slider_value = max(0.0f, min(1.0f, slider_value - (1.0f / 100.0f) * multiplier));
-            new_slider_displacement = max_x_slide * slider_value;
-        }
-        else if(value == "click_jump_value"){
-            float scaling_x = screenMetrics.GUIToScreen(vec2(1)).x;
-            float zero_pos = parent.getScreenPosition().x;
-            float mouse_pos = imGUI.guistate.mousePosition.x * scaling_x;
-            float difference = (mouse_pos - zero_pos) * (1.0f + scaling_x);
-
-            slider_value = max(0.0f,min(1.0f,difference / max_x_slide));
-            new_slider_displacement = max_x_slide * slider_value;
-        }
-        float new_label_value = (min_percentage + max_percentage * slider_value);
-        value_label.setText(ceil(new_label_value) + "%");
-        
-        slider_image.setDisplacementX( new_slider_displacement );
-
-        if( exponential_curve ) {
-            config_value = min_value + (max_value-min_value) * (slider_value*slider_value);
-        } else {
-            config_value = min_value + (max_value-min_value) * slider_value;
-        }
-
-        //Log( info, config_name + ": " + slider_value + " " + slider_value*slider_value + " " + config_value);
-        SetConfigValueFloat(config_name, config_value);
-
+        if(value == "+") SetFraction(slider_value + 0.05f);
+        else if(value == "-") SetFraction(slider_value - 0.05f);
         RefreshAllOptions();
     }
 }
 
 class ScrollBar : GUIElement{
     IMImage@ slider_image;
-    int current_pos = 0;
-    int threshold = 25;
-    ScrollBar(IMContainer@ _parent, IMImage@ _slider_image){
-        @slider_image = @_slider_image;
-        @parent = @_parent;
+    int last_row, row;
+    float travel;
+    ScrollBar(IMContainer@ track, IMImage@ thumb, int current, int maximum, float distance){
+        @slider_image = thumb;
+        @parent = track;
+        last_row = maximum;
+        row = current;
+        travel = distance;
     }
-    void PutCurrentValue(){
+
+    float TrackY() {
+        return parent.getScreenPosition().y / screenMetrics.GUItoScreenYScale;
     }
-    void SwitchOption(string value){
-        if(value == "+"){
-            
-        }
-        else if(value == "-"){
-            
-        }
-        else if(value == "click_jump_value"){
-            
-        }
+
+    bool StartDrag(vec2 pointer){
+        bool handle = slider_image.isMouseOver();
+        if(!handle && !parent.isMouseOver()) return false;
+        drag_offset = handle ? pointer.y - TrackY() - travel * row / last_row : slider_image.getSizeY() * 0.5f;
+        return true;
     }
-    void SlideY(int value){
-        current_pos += value;
-        if(current_pos > threshold){
-            imGUI.receiveMessage( IMMessage("shift_menu", 1) );
-            current_pos -= threshold;
-        }else if(current_pos < 0 - threshold){
-            imGUI.receiveMessage( IMMessage("shift_menu", -1) );
-            current_pos += threshold;
-        }
+
+    void DragTo(vec2 pointer){
+        // Rows can be rebuilt during capture. The grab point and the track's
+        // physical travel stay fixed even for a list with thousands of rows.
+        float fraction = min(1.0f, max(0.0f, (pointer.y - TrackY() - drag_offset) / travel));
+        int target = int(fraction * last_row + 0.5f);
+        if(target != row) imGUI.receiveMessage(IMMessage("shift_menu", target - row));
     }
 }
 
@@ -2244,13 +2197,6 @@ void AddSlider(string text, IMDivider@ parent, string config_name, float max_val
     slider_image.scaleToSizeX(slider_width);
     slider_holder.setElement(slider_image);
 
-    IMMessage on_enter("slider_activate");
-    IMMessage on_over("slider_move_check");
-    //Use the index as to find the correct ui element. So it doesn't have to search for it based on Text.
-    on_over.addInt(gui_elements.size());
-    on_enter.addInt(gui_elements.size());
-    IMMessage on_exit("slider_deactivate");
-
     IMImage slider_button_image(slider_button);
     slider_button_image.setColor(button_font.color);
     slider_button_image.addMouseOverBehavior(text_color_mouse_over, "");
@@ -2259,18 +2205,10 @@ void AddSlider(string text, IMDivider@ parent, string config_name, float max_val
     slider_button_image.setRotation(45);
     slider_button_image.scaleToSizeX(slider_button_size);
 
-    slider_button_image.addMouseOverBehavior(IMFixedMessageOnMouseOver( on_enter, on_over, on_exit ), "");
 
     slider_holder.addFloatingElement(slider_button_image, "slider_button", vec2(0,slider_holder.getSizeY() / 2.0f - slider_button_size / 2.0f));
     slider_holder.setName("slider_container");
     
-    IMContainer background_click_catcher(slider_width, slider_height);
-    IMMessage click_jump_value("option_changed");
-    click_jump_value.addString(text);
-    click_jump_value.addString("click_jump_value");
-    //background_click_catcher.addLeftMouseClickBehavior(IMFixedMessageOnClick(click_jump_value), "");
-    slider_parent.addFloatingElement(background_click_catcher, "background_click_catcher", vec2(0), 0);
-
     slider_parent.setElement(slider_holder);
 
     right_container.setElement(slider_parent);
@@ -2302,7 +2240,6 @@ void AddScrollBar(IMDivider@ parent, float bar_width, float bar_height, int num_
     float vertical_trailing_space = 10.0f;
     float leading_trailing_space = 200.0f;
     bar_height -= (2.0f * 50.0f);
-    float button_height = bar_height / num_items * max_items;
     
     //Don't show the scrollbar if there is enough roof for every item.
     if(num_items <= max_items){
@@ -2310,8 +2247,9 @@ void AddScrollBar(IMDivider@ parent, float bar_width, float bar_height, int num_
         return;
     }
     
+    float button_height = min(bar_height-1.0f, max(48.0f, bar_height / num_items * max_items));
     IMDivider main_divider("slider_main_divider", DOVertical);
-    IMContainer main_container("scrollbar", bar_width, bar_height);
+    IMContainer main_container("scrollbar", bar_width, bar_height + 100.0f);
     AddNextPageArrow(main_divider, -1);
     
     main_container.setAlignment(CACenter, CACenter);
@@ -2325,13 +2263,6 @@ void AddScrollBar(IMDivider@ parent, float bar_width, float bar_height, int num_
     slider_image.setClip(false);
     slider_holder.setElement(slider_image);
 
-    IMMessage on_enter("slider_activate");
-    IMMessage on_over("slider_move_check");
-    //Use the index as to find the correct ui element. So it doesn't have to search for it based on Text.
-    on_over.addInt(gui_elements.size());
-    on_enter.addInt(gui_elements.size());
-    IMMessage on_exit("slider_deactivate");
-
     IMImage slider_button_image( slider_button_vert );
     slider_button_image.setColor(button_font.color);
     slider_button_image.addMouseOverBehavior(text_color_mouse_over, "");
@@ -2339,8 +2270,7 @@ void AddScrollBar(IMDivider@ parent, float bar_width, float bar_height, int num_
     slider_button_image.setZOrdering(3);
     slider_button_image.setSize(vec2(slider_button_size, button_height));
 
-    slider_button_image.addMouseOverBehavior(IMFixedMessageOnMouseOver( on_enter, on_over, on_exit ), "");
-    float slider_pos_y = bar_height / num_items * current_item;
+    float slider_pos_y = (bar_height - button_height) * current_item / (num_items - max_items);
     slider_holder.addFloatingElement(slider_button_image, "slider_button", vec2(bar_width / 2.0f - slider_button_size / 2.0f, slider_pos_y));
     slider_holder.setName("slider_container");
 
@@ -2350,7 +2280,7 @@ void AddScrollBar(IMDivider@ parent, float bar_width, float bar_height, int num_
     IMMessage message_down("shift_menu", 1);
     
     AddControllerItem(main_container, null, null, null, message_up, message_down);
-    gui_elements.insertLast(ScrollBar(main_container, slider_button_image));
+    gui_elements.insertLast(ScrollBar(slider_holder, slider_button_image, current_item, num_items - max_items, bar_height - button_height));
     AddNextPageArrow(main_divider, 1);
     main_container.setElement(main_divider);
     parent.append(main_container);
@@ -3426,9 +3356,10 @@ void AddNoResults(IMDivider@ parent, bool fadein, string message = "Nothing foun
 }
 
 void UpdateKeyboardMouse(){
-    if(GetInputDown(controller_player, "mousescrollup")){
+    // A local pause menu suppresses gameplay bindings, including the unfiltered wheel.
+    if(GetInputDownFiltered(controller_player, "mousescrollup", KIMF_MENU)){
         imGUI.receiveMessage(IMMessage( "shift_menu", -1));
-    } else if(GetInputDown(controller_player, "mousescrolldown")){
+    } else if(GetInputDownFiltered(controller_player, "mousescrolldown", KIMF_MENU)){
         imGUI.receiveMessage(IMMessage( "shift_menu", 1));
     }
 }
@@ -3504,27 +3435,33 @@ void AddTextInput(IMDivider@ parent, TextBox@ textbox, string on_click_message_n
     parent.append(container);
 }
 
+// Run immediately after IMGUI samples the mouse. Hover only decides who
+// owns a fresh press. Crossing a second widget can never steal a drag.
 void UpdateMovingSlider(){
-    if(active_slider != -1){
-        bool held = imGUI.guistate.leftMouseState == kMouseStillDown;
-        bool released = imGUI.guistate.leftMouseState == kMouseUp;
-        if(held || (checking_slider_movement && released)){
-            vec2 current_mouse_pos = imGUI.guistate.mousePosition;
-            checking_slider_movement = true;
-            if(current_mouse_pos.x != old_mouse_pos.x){
-                gui_elements[active_slider].SlideX(int(current_mouse_pos.x - old_mouse_pos.x));
-                old_mouse_pos.x = current_mouse_pos.x;
-            }
-            if(current_mouse_pos.y != old_mouse_pos.y){
-                gui_elements[active_slider].SlideY(int(current_mouse_pos.y - old_mouse_pos.y));
-                old_mouse_pos.y = current_mouse_pos.y;
-            }
+    UIMouseState state = imGUI.guistate.leftMouseState;
+    vec2 pointer = imGUI.guistate.mousePosition;
+    if(state == kMouseStillUp || OptionMenuOpen()){
+        active_slider = -1;
+        return;
+    }
+    if(state == kMouseDown){
+        active_slider = -1;
+        for(uint i = 0; i < gui_elements.length(); ++i){
+            if(!gui_elements[i].StartDrag(pointer)) continue;
+            active_slider = int(i);
+            drag_config = gui_elements[i].config_name;
+            break;
         }
-        if(!held && checking_slider_movement){
-            active_slider = -1;
-            checking_slider_movement = false;
-            imGUI.receiveMessage(IMMessage("refresh_options"));
-        }
+    }
+    if(active_slider < 0) return;
+    if(uint(active_slider) >= gui_elements.length() || gui_elements[active_slider].config_name != drag_config){
+        active_slider = -1;
+        return;
+    }
+    gui_elements[active_slider].DragTo(pointer);
+    if(state == kMouseUp){
+        active_slider = -1;
+        if(drag_config != "") RefreshAllOptions();
     }
 }
 

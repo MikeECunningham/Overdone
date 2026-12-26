@@ -27,6 +27,7 @@ void Update() {
     }
     UpdateController();
     imGUI.update();
+    UpdateSaveCards();
 }
 
 void Resize() {

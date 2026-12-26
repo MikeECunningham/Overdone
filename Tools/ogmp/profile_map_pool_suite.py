@@ -66,9 +66,10 @@ def profile_map_pool(ctx):
     wait(lambda: any(p["name"] == "Raider" for p in _rows(host)), "host applied guest selection")
     _code(host, f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
           'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_shared",0);'
-          'LobbySetModeSetting("progression_shop_heal",1);LobbySetModeSetting("progression_timer",0);LobbySetModeSetting("progression_free_buffs",1);'
+          'LobbySetModeSetting("progression_shop_heal",1);LobbySetModeSetting("progression_timer",0);LobbySetModeSetting("progression_levels",1);'
           'LobbySetModeSetting("progression_gain_checkpoint",1);LobbyAddBot();')
     bot = next(p["id"] for p in _rows(host) if p["bot"])
+    assert _probe(host, f"LobbySetBotDifficulty({bot},2)") == "true", "start below the unlocked AI tier"
     start()
     _skip(host)
     shared = (initial["Turner"] - {"health"}) | (initial["Raider"] - {"bone_damage"}) | {"bone_health", "flesh_health", "damage"}
@@ -76,8 +77,10 @@ def profile_map_pool(ctx):
     assert "bone_damage" not in migrated_owned and migrated_owned["damage"]
     for peer, player in ((host, owner), (guest, visitor)):
         wait(lambda: set(data(peer, player)["ledger"].get("map_upgrades", [])) == shared, "shared starting pool")
-    # Enough ordinary checkpoint XP to prove that an unavailable purchase is refused for eligibility.
-    _code(host, "for(int i=1;i<=70;++i) ProgressionCheckpoint(i,483);ProgressionBeginShop(false);", "level")
+    # Enough ordinary checkpoint income to prove that an unavailable purchase is refused for eligibility.
+    _code(host, "for(int i=1;i<=70;++i) ProgressionCheckpoint(i,483);", "level")
+    wait(lambda: data(host, owner)["view"]["reward_pending"], "first level before entering shop")
+    _code(host, "ProgressionBeginShop(false);", "level")
     expected = {"bone_health", "flesh_health", "damage", "armor_3", "dog_knife"}
     for peer, player in ((host, owner), (guest, visitor)):
         wait(lambda: card_keys(peer, player) == expected, "both shops expose the union")
@@ -86,7 +89,7 @@ def profile_map_pool(ctx):
         assert view["reward_cards"] and {c["id"] for c in view["reward_cards"]} <= expected | {"ai"}
         wait(lambda: panel(peer, player).get("visible_cards"), "populated upgrade display")
         assert not panel(peer, player).get("empty_upgrades")
-    assert card_keys(host, owner, target=bot) == expected | {"ai"}
+    assert card_keys(host, owner, target=bot) == expected | {"ai"}, card_keys(host, owner, target=bot)
     assert not data(host, owner, action="buy", key="speed")["submitted"]
     for material in (1, 2):
         armor = next(c for c in data(host, owner)["view"]["cards"] if c["id"] == "armor_3")

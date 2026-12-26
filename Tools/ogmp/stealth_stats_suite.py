@@ -29,7 +29,7 @@ def stealth_stats(ctx):
     _code(host, 'LobbyBeginHost();'
           f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
           'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_shared",1);'
-          'LobbySetModeSetting("progression_free_buffs",1);', "menu")
+          'LobbySetModeSetting("progression_levels",1);', "menu")
     guest.bridge.call("connect", ip="127.0.0.1:28561")
     wait(lambda: all(len(_rows(p)) == 2 for p in peers), "two human seats")
     _code(host, "LobbyStart();", "menu")
@@ -62,31 +62,31 @@ def stealth_stats(ctx):
     assert all(cards[key]["rarity"] == 0 for key in common_stats)
     assert cards["luck"]["cost"] == cards["bone_health"]["cost"]
     assert "+16% resilience to blunt damage" in cards["bone_health"]["description"]
-    assert "7% of base range" in cards["stealth_active"]["description"]
-    assert "+4 percentage points" in cards["luck"]["description"]
+    assert "-7% sight and sound range" in cards["stealth_active"]["description"]
+    assert "+1 Luck" in cards["luck"]["description"]
     untrained_speed = float(probe("", "run_speed/_base_run_speed", hero))
     for key in ("stealth_passive","stealth_active","luck","speed","damage"):
-        for _ in seats:
-            assert data(buyer,leader,action="buy",key=key)["submitted"]
+        assert data(buyer,leader,action="buy",key=key)["submitted"]
     def installed():
         return all(stats(p,r["avatar_id"]).get("progression_stealth_passive") == 1 and
                    stats(p,r["avatar_id"]).get("progression_stealth_active") == 1 and
                    stats(p,r["avatar_id"]).get("progression_speed") == 1
                    for p in peers for r in seats)
     wait(installed, "shared stealth ranks installed on both peers")
-    wait(lambda: all(data(p,r["id"])["view"]["stats"]["luck_rank"] == 1 for p in peers for r in seats),
+    wait(lambda: all(data(p,r["id"])["view"]["stats"]["luck_rank"] == 7 for p in peers for r in seats),
          "shared Luck propagated to both HUDs")
     for p in peers:
         ledger = data(p,owner)["ledger"]
         assert all(row["stealth_passive"] == row["stealth_active"] == row["luck"] == 1 for row in ledger["players"])
         side_stats = data(p,owner)["view"]["stats"]
-        assert math.isclose(side_stats["reward_chance"], .24)
-        assert math.isclose(side_stats["passive_range"], .93, abs_tol=1e-6)
-        assert math.isclose(side_stats["active_range"], .93, abs_tol=1e-6)
+        assert side_stats["level_choices"] == 2
+        growth = 1 + .0025 * (data(p,owner)["view"]["level"] - 1)
+        assert math.isclose(side_stats["passive_range"], .965 / growth, abs_tol=1e-6)
+        assert math.isclose(side_stats["active_range"], .93 / growth, abs_tol=1e-6)
         assert math.isclose(side_stats["movement"], untrained_speed * 1.06, abs_tol=1e-5)
     assert math.isclose(float(probe("", "run_speed/_base_run_speed", hero)), untrained_speed * 1.06, abs_tol=1e-5)
     next_cards = {c["id"]: c for c in data(buyer,leader)["view"]["cards"]}
-    assert "6.64% of base range" in next_cards["stealth_active"]["description"]
+    assert "6.64% sight and sound range" in next_cards["stealth_active"]["description"]
     assert next_cards["stealth_active"]["cost"] > cards["stealth_active"]["cost"]
     assert data(host,owner,action="ready")["submitted"]
     wait(lambda: not data(host,owner)["view"].get("shop_open"), "shared shop closes")
@@ -138,9 +138,9 @@ def stealth_stats(ctx):
                             'HandleTethering(step);tethered=_TETHERED_FREE;', 'temp_health', observer))
     base, faster, opposed = choke(0,near),choke(0,hero),choke(10,hero)
     assert math.isclose(base,.125,abs_tol=1e-5),base
-    assert math.isclose(faster/base,1.12,abs_tol=1e-4),(base,faster)
+    assert math.isclose(faster/base,1.12*growth,abs_tol=1e-4),(base,faster)
     assert math.isclose(opposed/faster,1/2.3157895,abs_tol=1e-4),(faster,opposed)
     assert all(not script_errors(p) for p in peers), [script_errors(p) for p in peers]
-    return {"passed":True,"metrics":{"shared_stealth_rank":1,"shared_luck_rank":1,"reward_chance":.24,
+    return {"passed":True,"metrics":{"shared_stealth_rank":1,"shared_luck_rank":1,"level_choices":2,
                                       "sight_perception":1.5,"hearing_perception":1.225,
                                       "choke_damage":{"base":base,"bone_rank_1":faster,"health_10_bone_1":opposed}},"notes":[]}

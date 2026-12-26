@@ -52,7 +52,7 @@ def survival_recall(ctx):
         _code(host, f'LobbySetPlayerTeam({p["id"]},1);')
     _code(host, 'LobbySetModeSetting("survival_seed",8);LobbySetModeSetting("progression",1);'
           'LobbySetModeSetting("progression_shop",1);LobbySetModeSetting("progression_shared",1);'
-          'LobbySetModeSetting("progression_gain_round",1);LobbySetModeSetting("progression_free_buffs",0);'
+          'LobbySetModeSetting("progression_gain_round",1);LobbySetModeSetting("progression_levels",0);'
           'LobbySetModeSetting("progression_timer",0);LobbyStart();')
     for peer in peers:
         _ready(peer, SANDBOX_MAP)

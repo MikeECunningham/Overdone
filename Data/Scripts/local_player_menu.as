@@ -430,11 +430,6 @@ void ProcessPlayerTeamsMessage(IMMessage@ message) {
     } else if(message.name == "option_changed") {
         for(uint i = 0; i < gui_elements.size(); ++i)
             if(gui_elements[i].name == message.getString(0)) gui_elements[i].SwitchOption(message.getString(1));
-    } else if(message.name == "slider_activate") {
-        old_mouse_pos = imGUI.guistate.mousePosition;
-        active_slider = message.getInt(0);
-    } else if(message.name == "slider_deactivate") {
-        if(!checking_slider_movement) active_slider = -1;
     } else if(message.name == "close_all_open_menus") CloseAllOptionMenus();
 }
 
@@ -545,7 +540,6 @@ void ProcessBotNameMessage(IMMessage@ message) {
 }
 
 void Update() {
-    if(save_cards_open) UpdateSaveCards();
     if(!save_cards_open && !personal_settings && !personal_teams && !personal_bot_name &&
        (world_paused != GetPlayerMenuWorldPaused() || player_menu_revision != LobbySnapshotRevision())) {
         BuildPlayerPauseMenu();
@@ -557,9 +551,7 @@ void Update() {
     }
     if(personal_teams) {
         if(player_menu_revision != LobbySnapshotRevision() && !OptionMenuOpen()) BuildPlayerTeamsMenu();
-        UpdateMovingSlider();
-        if(MenuOwnsKeyboard() && GetInputPressed(controller_player, "mousescrollup")) imGUI.receiveMessage(IMMessage("shift_menu", -1));
-        if(MenuOwnsKeyboard() && GetInputPressed(controller_player, "mousescrolldown")) imGUI.receiveMessage(IMMessage("shift_menu", 1));
+        if(MenuOwnsKeyboard()) UpdateKeyboardMouse();
     }
     while(imGUI.getMessageQueueSize() > 0) {
         IMMessage@ message = imGUI.getNextMessage();
@@ -617,6 +609,9 @@ void Update() {
         }
     }
     imGUI.update();
+    if(save_cards_open) UpdateSaveCards();
+    else if(personal_settings) UpdateSettingsDrag();
+    else if(personal_teams) UpdateMovingSlider();
     if(!capture_input) UpdateController();
     if(GetInputPressed(controller_player, "menu_cancel")) MenuBack();
 }

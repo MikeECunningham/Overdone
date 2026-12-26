@@ -61,7 +61,7 @@ constexpr float full_stats_height = 19 * stats_line_height + 25.0f;
 
 float gameplay_scale(const Box& area) {
     const float scale = std::max(0.55f, std::min({1.16f, area.w / 420.0f, area.h / 480.0f}));
-    // In very small split views, leave room below the centered stats for the XP bars.
+    // In very small split views, leave room below the centered stats for the balances.
     return std::min({scale, area.w / (stats_width + 24.0f), area.h / (full_stats_height + 2 * 58.0f)});
 }
 
@@ -101,7 +101,7 @@ ImVec2 arena_units() {
     return {display.x / graphics->window_dims[0], display.y / graphics->window_dims[1]};
 }
 
-// Keep the interpolated amounts across level loads. A commit moves XP between
+// Keep the interpolated amounts across level loads. A commit moves coins between
 // the two bars even when the server sends both new totals in one snapshot.
 struct Wallet {
     bool seen = false;
@@ -305,13 +305,20 @@ void balance(ImDrawList* draw, const Wallet& wallet, Box box, double now, float 
         double amount = i ? wallet.pool : wallet.held;
         const double fill = i ? wallet.pooled_fraction() : wallet.held_fraction();
         ImU32 color = i ? purple : green;
-        const char* caption = i ? "Pooled XP" : "Held XP";
+        const char* caption = i ? "Unbanked" : "Coins";
         const std::string total = std::to_string(std::llround(amount));
         const float text_units = font(false)->CalcTextSizeA(1,10000,0,caption).x +
                                  font(true)->CalcTextSizeA(1,10000,0,total.c_str()).x*wallet.pulse(now);
-        const float text_size = std::min({18*scale, w*0.14f, (w-5*scale)/std::max(1.f,text_units)});
-        label(draw, {x,box.y+2*scale,w,box.h}, caption, text_size, color);
-        const float prefix = font(false)->CalcTextSizeA(text_size, 10000, 0, caption).x + 5*scale;
+        const float text_size = std::min({18 * scale, w * 0.14f, (w - 5 * scale) / std::max(1.f, text_units + (i ? 0.f : 1.f))});
+        const float coin = i ? 0.f : text_size;
+        if (coin > 0) {
+            const ImVec2 center{x + .40f * coin, box.y + 2 * scale + .55f * coin};
+            draw->AddCircleFilled(center, .40f * coin, IM_COL32(255, 220, 139, 255));
+            draw->AddCircleFilled(center, .31f * coin, IM_COL32(197, 125, 45, 255));
+            draw->AddCircleFilled({center.x - .02f * coin, center.y - .04f * coin}, .23f * coin, gold);
+        }
+        label(draw, {x + coin, box.y + 2 * scale, w - coin, box.h}, caption, text_size, color);
+        const float prefix = coin + font(false)->CalcTextSizeA(text_size, 10000, 0, caption).x + 5 * scale;
         label(draw, {x+prefix,box.y+2*scale,w-prefix,box.h}, total, text_size*wallet.pulse(now), color, true);
         draw->AddRectFilled({x,y}, {x+w,y+h}, IM_COL32(83,75,77,255));
         draw->AddRectFilled({x,y}, {x+w*float(fill),y+h}, color);
@@ -359,9 +366,9 @@ void stats_column(ImDrawList* draw, Box box, const Json::Value& stats, float sca
     row("Passive stealth", number((1-stats["passive_range"].asDouble())*100)+"%");
     row("Active stealth", number((1-stats["active_range"].asDouble())*100)+"%");
     if (stats.isMember("luck_rank")) {
-        const bool shared = stats.isMember("shared_reward_chance");
-        const double chance = stats[shared ? "shared_reward_chance" : "reward_chance"].asDouble();
-        row("Luck", std::to_string(stats["luck_rank"].asInt()) + " (" + number(chance * 100, 1) + (shared ? "% party)" : "%)"));
+        std::string luck = std::to_string(stats["luck_rank"].asInt());
+        if (stats.isMember("level_choices")) luck += " (" + std::to_string(stats["level_choices"].asInt()) + " cards)";
+        row("Luck", luck);
     }
     y += 5*scale;
     const auto& armor = stats["armor"];
@@ -489,9 +496,7 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
     if (healing) {
         const double price = v["heal_all_price"].asDouble();
         const float offset = choose ? target_width+gap : 0;
-        p.buttons.push_back({"heal_all", "Heal All   "+number(price, price == std::floor(price) ? 0 : 2)+" XP",
-                             "Heal the most injured teammates first.", "", Action::Heal,
-                             {x+offset,y,w-offset,primary},price>0,false,player.player_id});
+        p.buttons.push_back({"heal_all", "Heal All   " + number(price, price == std::floor(price) ? 0 : 2) + " coins", "Heal the most injured teammates first.", "", Action::Heal, {x + offset, y, w - offset, primary}, price > 0, false, player.player_id});
     }
     if (choose || healing) y += primary+gap;
     p.columns = w >= 615*s && area.h >= 450 && !seat.dropdown;
@@ -560,10 +565,7 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
             for (const auto* entry : groups[group]) {
                 const auto& card = *entry;
                 const int col = index%columns, r = index/columns;
-                p.buttons.push_back({card["id"].asString(),card["label"].asString(),card["description"].asString(),
-                                     std::to_string(card["cost"].asInt())+" XP",Action::Buy,
-                                     {list.x+col*(size+gap),first_row+r*(height+gap),size,height},card["available"].asBool(),true,UINT32_MAX,
-                                     static_cast<unsigned>(std::max(0,std::min(4,card["rarity"].asInt()))), card["armor_material"].asInt()});
+                p.buttons.push_back({card["id"].asString(), card["label"].asString(), card["description"].asString(), std::to_string(card["cost"].asInt()) + " coins", Action::Buy, {list.x + col * (size + gap), first_row + r * (height + gap), size, height}, card["available"].asBool(), true, UINT32_MAX, static_cast<unsigned>(std::max(0, std::min(4, card["rarity"].asInt()))), card["armor_material"].asInt()});
                 auto& button = p.buttons.back();
                 button.tier_owned = card["tier_owned"].asInt();
                 button.tier_total = card["tier_total"].asInt();
@@ -609,9 +611,8 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
     if (p.columns || seat.page == Page::Loadout) {
         if (v["can_sell_floor"].asBool()) {
             const double price = v["floor_sale_price"].asDouble();
-            row(c,Action::SellFloor,"sell_floor","Sell floor trash   "+number(price,price == std::floor(price) ? 0 : 1)+" XP"+
-                (keyboard_owner ? "   [F]" : "   [Square / X]"),
-                v["floor_sale_count"].asInt() > 0,UINT32_MAX,
+            row(c, Action::SellFloor, "sell_floor", "Sell floor trash   " + number(price, price == std::floor(price) ? 0 : 1) + " coins" + (keyboard_owner ? "   [F]" : "   [Square / X]"),
+                v["floor_sale_count"].asInt() > 0, UINT32_MAX,
                 "Sell loose weapons across the map for 10% of their base price.");
         }
         for (const auto& member : v["equipment"]) {
@@ -625,8 +626,7 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
                 p.buttons.back().box.w = name_width;
                 p.total[c] -= line+gap;
                 const int quote = member["heal_quote"].asInt();
-                row(c,Action::Heal,"heal_member","Heal   "+std::to_string(quote)+" / "+
-                    std::to_string(member["heal_max"].asInt())+" XP",can_buy && quote>0 && member["heal_funds"].asDouble()>0,id);
+                row(c, Action::Heal, "heal_member", "Heal   " + std::to_string(quote) + " / " + std::to_string(member["heal_max"].asInt()) + " coins", can_buy && quote > 0 && member["heal_funds"].asDouble() > 0, id);
                 p.buttons.back().box.x += name_width+gap;
                 p.buttons.back().box.w = width-name_width-gap;
             }
@@ -645,7 +645,7 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
                 std::string title = item.get("label","Empty").asString();
                 if (item.isMember("price")) {
                     const double price = item["price"].asDouble();
-                    title += "   "+number(price, price == std::floor(price) ? 0 : 1)+" XP";
+                    title += "   " + number(price, price == std::floor(price) ? 0 : 1) + " coins";
                 }
                 const int physical = item.get("support_item", item["item"]).asInt();
                 row(c,Action::Sell,item.get("sell_key","carried_"+socket).asString(),title,
@@ -747,10 +747,47 @@ SDL_Scancode shop_shortcut(Seat& seat, const Keyboard& keys, bool accepting) {
     return SDL_SCANCODE_UNKNOWN;
 }
 
-void checkpoint_reward(ImDrawList* draw, const Box& viewport,
-                       const PlayerState& player, Seat& seat, const Json::Value& view, bool keyboard_owner,
-                       Json::Value& audit) {
+// Level progress has its own scale. Coin estimates never drive this bar.
+void level_meter(ImDrawList* draw, Box box, const Json::Value& view, float scale) {
+    const auto xp = view["level_xp"].asDouble();
+    const auto target = std::max(1., view["level_target"].asDouble());
+    const std::string caption = "Lv " + std::to_string(view["level"].asInt()) + "    " +
+                                std::to_string(int64_t(xp)) + " / " + std::to_string(int64_t(target)) + " XP";
+    draw->AddRectFilled(box.min(), box.max(), IM_COL32(24, 21, 19, 220), 3 * scale);
+    const float w = box.w - 12 * scale;
+    const float size = std::min(17 * scale, w / std::max(1.f, font(true)->CalcTextSizeA(1, 10000, 0, caption.c_str()).x));
+    label(draw, {box.x + 6 * scale, box.y + 3 * scale, w, box.h}, caption, size, ivory, true);
+    const float y = box.y + box.h - 8 * scale;
+    draw->AddRectFilled({box.x + 6 * scale, y}, {box.x + 6 * scale + w, y + 4 * scale}, IM_COL32(83, 75, 77, 255));
+    draw->AddRectFilled({box.x + 6 * scale, y}, {box.x + 6 * scale + w * float(std::min(1., xp / target)), y + 4 * scale}, gold);
+}
+
+// A receipt, never an interactive card. Keep the sightline and D-pad
+// choices clear even on a narrow split-screen viewport.
+void chest_receipt(ImDrawList* draw, Box area, const Json::Value& view, float s, Json::Value& audit) {
+    const auto& items = view["boss_chest"];
+    if (items.empty()) return;
+    const float width = std::min(area.w * .41f, 276 * s), step = 22 * s;
+    const float x = area.x + area.w - width - 12 * s, top = area.y + area.h * .20f;
+    draw->AddRectFilled({x, top}, {x + width, top + (items.size() + 1) * step + 4 * s}, ink, 4 * s);
+    label(draw, {x + 9 * s, top + 2 * s, width - 16 * s, step}, "Boss chest   +" + std::to_string(view["boss_chest_count"].asInt()), 16 * s, gold, true);
+    float y = top + step;
+    for (const auto& item : items) {
+        const auto& tier = tiers[std::min(4, std::max(0, item["rarity"].asInt()))];
+        const auto who = item.get("recipient", "").asString();
+        const std::string text = (who.empty() ? "" : who + " / ") + item["label"].asString();
+        draw->AddRectFilled({x + 4 * s, y + 2 * s}, {x + 7 * s, y + step - 2 * s}, tier.accent);
+        label(draw, {x + 12 * s, y + 2 * s, width - 18 * s, step}, text, 15 * s, ivory, false);
+        y += step;
+    }
+    audit["boss_chest"] = items;
+}
+
+void level_reward(ImDrawList* draw, const Box& viewport,
+                  const PlayerState& player, Seat& seat, const Json::Value& view, bool keyboard_owner,
+                  Json::Value& audit) {
     const auto& cards = view["reward_cards"];
+    if (cards.empty()) return;
     const unsigned generation = view["reward_generation"].asUInt();
     const bool already_shown = generation == seat.reward_generation;
     seat.reward_generation = generation;
@@ -772,22 +809,27 @@ void checkpoint_reward(ImDrawList* draw, const Box& viewport,
     const bool has_pad = std::any_of(pads.begin(), pads.end(), [&](auto& p) { return p.second->player_input == input_id; });
     if (!pad_events.empty()) seat.next_reward_pad = pad_events.back().s_id + 1;
 
-    const int cols = cards.size() == 1 || viewport.h > 1.4f * viewport.w ? 1 : 2;
-    const int rows = (static_cast<int>(cards.size()) + cols - 1) / cols;
-    const float panel_width = cols == 1 ? 300.f : 510.f;
-    const float panel_height = 28.f + rows * (88.f + 5.f);
-    // Give larger views larger type, while keeping every choice inside its seat.
-    const float scale = std::min({.7f + std::min(viewport.w / 1200.f, viewport.h / 600.f),
-                                  viewport.w / (panel_width + 20.f), viewport.h / (panel_height + 20.f)});
-    const float gap = 5*scale, pad = 7*scale, heading = 28*scale;
+    const int count = int(cards.size());
+    const int cols = std::min(count, viewport.w >= 820.f ? 4 : viewport.w >= 360.f ? 2
+                                                                                   : 1);
+    const int rows = (count + cols - 1) / cols;
+    const float panel_width = cols * 245.f;
+    const float panel_height = 24.f + rows * 61.f;
+    const float scale = std::min({.78f + viewport.h / 2100.f, viewport.w / (panel_width + 24.f),
+                                  viewport.h * .31f / panel_height});
+    const float gap = 5 * scale, pad = 6 * scale, heading = 24 * scale;
     const float width = panel_width*scale;
     const float cell_w = (width-(cols-1)*gap)/cols;
-    const float cell_h = 88*scale;
-    const float top = viewport.y + (viewport.h-panel_height*scale)*.5f;
+    const float cell_h = 56 * scale;
+    const float top = viewport.y + viewport.h - 52 * gameplay_scale(viewport) - panel_height * scale;
     const float left = viewport.x + (viewport.w-width)*.5f;
     const float right = left+width;
     draw->AddRectFilled({left,top},{right,top+heading},ink,3*scale);
-    label(draw,{left+pad,top+scale,width-2*pad,heading},"Choose a free upgrade",17*scale,ivory,true);
+    std::string title = "Level up";
+    if (view.isMember("level_recipient")) title += "   " + view["level_recipient"].asString();
+    if (view["level_queue"].asInt()) title += "   +" + std::to_string(view["level_queue"].asInt()) + " queued";
+    label(draw, {left + pad, top + scale, width - 2 * pad - 58 * scale, heading}, title, 16 * scale, ivory, true);
+    for (float v : {left, top, right, top + panel_height * scale}) audit["choice_rect"].append(v);
     const bool show_pad = has_pad || !keyboard_owner;
     if (show_pad) {
         const float hint_w = font(true)->CalcTextSizeA(16*scale,10000,0,"D-PAD").x + pad;
@@ -1298,15 +1340,13 @@ void Draw(Engine& engine) {
         auto view = FriendlyProgression::View(player.player_id,online->ModeSetting("progression_shared") ? player.player_id : seat.target);
         if (!view["enabled"].asBool()) continue;
         const bool spectator = online->IsClient() && FriendlyProgression::ShopOpen() &&
-            view["shared"].asBool() && view["shop_enabled"].asBool() && !view["reward_pending"].asBool();
+                               view["shared"].asBool() && view["shop_enabled"].asBool();
         if (spectator) {
             view = FriendlyProgression::View(online->LobbyHostPlayerID(),online->LobbyHostPlayerID());
             view["spectating"] = true;
             view["can_force_finish"] = view["can_loop"] = view["reward_pending"] = false;
         }
-        // A Survival battery's reward hand is the first part of that seat's intermission.
-        const bool battery_reward = view["shop_open"].asBool() && online->IsSurvivalMode() && view["reward_pending"].asBool();
-        bool open = view["shop_open"].asBool() && !battery_reward;
+        const bool open = view["shop_open"].asBool();
         const bool full_shop = open && (!spectator || count == 1) && view["shared"].asBool() && view["shop_enabled"].asBool();
         Box area = full_shop ? Box{0,0,display.x,display.y} : gameplay_viewport(std::max(0,player.screen-1),count,display);
         const vec2 inset = DifficultyHUD::ShopInset(player.player_id);
@@ -1316,7 +1356,7 @@ void Draw(Engine& engine) {
         const int actual = devices->GetLocalPlayerInputID(player.local_index);
         const PlayerInput* input = devices->GetController(actual);
         const bool keyboard_owner = int(player.local_index) == devices->LocalKeyboardPlayerIndex();
-        const bool personal_menu = !battery_reward && engine.PlayerHasMenu(actual);
+        const bool personal_menu = engine.PlayerHasMenu(actual);
         const bool display_reward = !open && view["reward_pending"].asBool() &&
             !engine.waiting_for_input_ && !engine.paused && !personal_menu &&
             !online->TimeFrozen() && !online->CoopCutscene() && !online->RemoteCutsceneActive() &&
@@ -1359,11 +1399,23 @@ void Draw(Engine& engine) {
         if (open) shop(draw,player,view,area,seat,input,keyboard_owner,now,audit);
         else if (!engine.waiting_for_input_ && !personal_menu) {
             const float s = gameplay_scale(area);
-            const Box wallet = gameplay_wallet(area,s);
-            balance(draw,seat.wallet,wallet,now,s);
+            Box wallet = gameplay_wallet(area, s);
+            const bool coins = view["shop_enabled"].asBool();
+            if (view["xp_enabled"].asBool()) {
+                if (coins) {
+                    const float width = std::min(wallet.w, area.w * .54f);
+                    wallet.x += wallet.w - width;
+                    wallet.w = width;
+                }
+                const float right = coins ? wallet.x - 6 * s : wallet.x + wallet.w;
+                const float width = std::min(214 * s, right - area.x - 12 * s);
+                level_meter(draw, {right - width, wallet.y, width, wallet.h}, view, s);
+            }
+            if (coins) balance(draw, seat.wallet, wallet, now, s);
             const Box stats = gameplay_stats(area, s, stats_rows(view["stats"]));
             if (config["show_stats_readout"].toBool()) stats_column(draw,stats,view["stats"],s,false);
-            if (display_reward) checkpoint_reward(draw,area,player,seat,view,keyboard_owner,audit);
+            if (view.isMember("boss_chest")) chest_receipt(draw, area, view, s, audit);
+            if (display_reward) level_reward(draw, area, player, seat, view, keyboard_owner, audit);
             for (float value : {stats.x, stats.y, stats.x+stats.w, stats.y+stats.h}) audit["stats_rect"].append(value);
             if (arena_score_frame == ImGui::GetFrameCount())
                 for (float value : {arena_score.x, arena_score.y, arena_score.x+arena_score.w, arena_score.y+arena_score.h})

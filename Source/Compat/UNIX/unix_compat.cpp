@@ -278,7 +278,7 @@ std::vector<std::string> &getSubdirectories(const char *basepath, std::vector<st
     return mods;
 }
 
-std::vector<std::string> &getDeepManifest(const char *basepath, const char *prefix, std::vector<std::string> &files) {
+std::vector<std::string> &getDeepManifest(const char *basepath, const char *prefix, std::vector<std::string> &files, bool recursive) {
     std::string s_prefix(prefix);
     DIR *moddir = opendir(basepath);
     std::string path(basepath);
@@ -306,10 +306,10 @@ std::vector<std::string> &getDeepManifest(const char *basepath, const char *pref
 
                 struct stat filestat;
                 // Using lstat because the file mode in dirent doesnt exist outside linux and bsd.
-                lstat(fullPath.c_str(), &filestat);
+                if (lstat(fullPath.c_str(), &filestat) != 0) continue;
 
                 if (S_ISDIR(filestat.st_mode) || S_ISLNK(filestat.st_mode)) {
-                    getDeepManifest(fullPath.c_str(), sub_prefix.c_str(), files);
+                    if (recursive) getDeepManifest(fullPath.c_str(), sub_prefix.c_str(), files);
                 } else if (S_ISREG(filestat.st_mode)) {
                     files.push_back(sub_prefix);
                 }

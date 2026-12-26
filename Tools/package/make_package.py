@@ -19,7 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)  # Also support python -I
-from check_content import copy_overlay
+from check_content import copy_overlay, require_public_renderer
 
 args = sys.argv[1:]
 build = ROOT + "/" + (args[args.index("--build") + 1] if "--build" in args else "Build_steam/Release")
@@ -27,6 +27,10 @@ suffix = args[args.index("--name") + 1] if "--name" in args else ""
 version = (Path(ROOT) / "VERSION").read_text(encoding="utf-8").strip()
 name = f"OvergrowthOnline_{version}{suffix}"
 out = f"{ROOT}/dist/{name}"
+
+require_public_renderer((Path(build) / "OvergrowthOnline.exe").read_bytes())
+if any(p.name.lower().startswith("nvngx") for p in Path(build).iterdir()):
+    sys.exit("Stale NGX runtime beside the executable. Use a clean build directory.")
 
 if os.path.isdir(out):
     shutil.rmtree(out)
@@ -92,11 +96,8 @@ for lib in ["implot", "tclap", "zstd", "tween", "FastQuadricMeshSimplification",
     shutil.copy2(f"{HERE}/licenses/{lib}.txt", f"{online}/licenses/{lib}.txt")
 shutil.copy2(HERE + "/THIRD_PARTY.txt", online + "/licenses/THIRD_PARTY.txt")
 shutil.copy2(ROOT + "/Source/MapGen/NOTICE.txt", online + "/licenses/GeneratedMaps.txt")
-# The upscalers' runtimes (a build with DLSS_SDK / FIDELITYFX_SDK: CMake put them beside the
-# exe, the DLLs went out with the rest above) and their licences
-for dll, lic, notice in [("nvngx_dlss.dll", "nvngx_dlss_LICENSE.txt", "NVIDIA-DLSS"),
-                         ("nvngx_dlssd.dll", "nvngx_dlss_LICENSE.txt", "NVIDIA-DLSS"),  # (Ray Reconstruction: the DLSS SDK's)
-                         ("NRD.dll", "NRD_LICENSE.txt", "NVIDIA-NRD"),  # (the ray tracing's denoisers: NRD_SDK)
+# CMake installs the denoiser and FSR licenses beside their DLLs.
+for dll, lic, notice in [("NRD.dll", "NRD_LICENSE.txt", "NVIDIA-NRD"),  # (the ray tracing's denoisers: NRD_SDK)
                          ("amd_fidelityfx_vk.dll", "amd_fidelityfx_LICENSE.txt", "AMD-FidelityFX")]:
     if os.path.exists(f"{build}/{dll}"):
         if not os.path.exists(f"{build}/{lic}"):

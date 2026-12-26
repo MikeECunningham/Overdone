@@ -673,6 +673,7 @@ void Update(int paused) {
     if(has_gui){
         UpdateSettings(false);
         imGUI.update();
+        UpdateSettingsDrag();
         if(!capture_input)
             UpdateController();
     }

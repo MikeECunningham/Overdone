@@ -40,6 +40,7 @@ impl Images {
             }
         }
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn allocate(
         &mut self,
         device: &mut dyn Device,
@@ -48,9 +49,13 @@ impl Images {
         format: u32,
         size: [u32; 3],
         samples: u32,
+        writable: bool,
     ) -> Result {
         let [width, height, n] = size;
         let kind = self.views.get(&name).ok_or("unknown texture name")?.kind;
+        if writable && (format != RGBA16F || samples != 1 || n != 1 || kind != TEXTURE_2D) {
+            return Err("Expected a single FP16 upscaler output texture".into());
+        }
         if size.contains(&0)
             || width > 16384
             || height > 16384
@@ -70,6 +75,7 @@ impl Images {
         let depth = if kind == TEXTURE_3D { n } else { 1 };
         let desc = Image {
             kind,
+            writable,
             width,
             height,
             depth,

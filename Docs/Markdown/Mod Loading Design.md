@@ -94,19 +94,13 @@ Arena event hooks and campaign shop transitions.
 **Difficulty Scaling** contributes the host's budget sources, purchase rates
 and encounter events. All peers use the host's settings. Saves include
 earned pressure, completion and retry history, and the captured purchase rates.
-**Friendly Progression** lets the host choose XP rules for each mode. Kill rewards
-start enabled. Damage dealt can also earn XP. Damage taken can cost pooled XP,
-and defeat can draw from pooled XP first and committed XP for any shortfall.
-Campaign checkpoints and Arena round and match wins have
-independent bonuses. An older Arena save that awarded XP for damage keeps its
-damage rewards and penalties when loaded. The host can offer a paid XP shop
-and free upgrades independently. The host rolls for participating fighters at each
-campaign checkpoint, Arena round end or Survival battery clear. Shared upgrades
-combine human and bot rolls into at most one choice. Luck determines the chance
-to receive an offer, its size and its price distribution. Peers receive the
-host's rules, draws, wallets and purchases. Saves keep race unlocks, Luck and
-the size and order of pending choices. Earlier saves retain their outstanding
-four-card offers and the races unlocked under the old upgrade sequence.
+**Friendly Progression** separates XP from the coin wallet. The host selects
+which events pay, whether sharing applies to the level bar or to upgrade
+choices, and who can set handicaps. Players spend coins in the shop. Levels
+consume XP at each threshold and retain any excess. The session stores the
+order of the hand on screen and a count for later levels. Drawing each hand
+only when it comes up lets the previous pick change the next one. Losing XP
+can empty the current bar without reducing a player's level.
 
 ### Declare a lobby option
 

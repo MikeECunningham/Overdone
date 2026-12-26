@@ -11,6 +11,81 @@ from .newcampaign_local_suite import CAMPAIGN, FIRST, _code, _join_pad, _probe, 
 from .scenarios import script_errors
 
 
+def save_grid(ctx):
+    """Exercise sparse saves through the rendered menu, including queued writes."""
+    from .gui_navigation_suite import GUI, _main_button
+    from .mode_settings_suite import SANDBOX_MAP, _resume
+
+    g = GUI(ctx, "save_grid")
+    cards = Path(g.inst.writedir, "Data/SessionSaves")
+
+    def file(slot):
+        return cards / f"slot{slot}.json"
+
+    def new_card(slot):
+        g.code("OpenSaveCards(true);")
+        _, button = _main_button(g, "new_save")
+        g.pointer(button)
+        g.click(button)
+        g.wait(lambda: file(slot).exists() and g.probe("writing_slot") == "-1", "new manual save")
+
+    try:
+        g.code(f'LobbyBeginHost();LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
+               'SetConfigValueBool("player_invincible",true);LobbySetModeSetting("progression",0);LobbyStart();')
+        _ready(g.inst, SANDBOX_MAP)
+        g.wait(file(0).exists, "initial autosave")
+        g.key("Escape")
+        g.wait(lambda: g.status()["open_menu_players"], "pause menu")
+        g.player = 0
+        automatic = file(0).read_bytes()
+        new_card(1)
+        original = file(1).read_bytes()
+        g.code("for(int i=2;i<=17;++i) SessionSaveNew(); SessionSave(50001);")
+        g.wait(lambda: all(file(i).exists() for i in [*range(2, 18), 50001]), "queued sparse saves")
+        # A transferred save can be missing the screenshot. It must still
+        # be selectable and loadable without asking the renderer for a missing asset.
+        image_id = json.loads(file(50001).read_text())["image_id"]
+        thumb = Path(g.inst.writedir, "Data/Textures/SessionSaves", f"slot50001-{image_id}.jpg")
+        thumb.rename(thumb.with_suffix(".missing"))
+        g.code("OpenSaveCards(false);")
+        g.wait(lambda: g.probe("save_slots.length()==18 && SaveRowCount()==5") == "true",
+               "grid excludes the pinned autosave")
+        g.code('SetConfigValueString("test_gui_probe","missing");'
+               'for(uint i=0;i<controller_items.length();++i){'
+               'if(controller_items[i].getName()!="save_50001") continue;'
+               'array<IMElement@>@ parts=cast<IMContainer@>(controller_items[i]).getFloatingContents();'
+               'for(uint j=0;j<parts.length();++j) if(parts[j].getName()=="no_preview")'
+               'SetConfigValueString("test_gui_probe","selectable");}SaveConfig();')
+        assert g.stored_probe() == "selectable"
+        ctx.shot(g.inst, "sparse_grid")
+        g.inst.bridge.call("pointer", x=540, y=345, wheel=-1)
+        g.wait(lambda: g.probe("save_first_row") == "1", "scroll one row")
+        thumb = "cast<ScrollBar@>(gui_elements[0]).slider_image"
+        x, y = map(float, g.probe(f'{thumb}.getScreenPosition().x+"|"+{thumb}.getScreenPosition().y').split("|"))
+        g.pointer([x+10, y+10]*2, 1)
+        g.pointer([x+10, y+420]*2, 1)
+        g.wait(lambda: g.probe("save_first_row") == "3", "thumb reaches the partial final row")
+        g.pointer([x-110, y-140]*2, 1)
+        g.pointer([x-110, y-140]*2)
+        g.wait(lambda: g.probe("save_first_row") == "0", "reverse drag outside the track")
+        g.code('SaveCardMessage(IMMessage("request_delete",8));SaveCardMessage(IMMessage("confirm_delete"));')
+        g.wait(lambda: not file(8).exists(), "delete a manual save")
+        new_card(8)
+        assert file(0).read_bytes() == automatic and file(1).read_bytes() == original
+        assert g.probe("save_slots.length()") == "18"
+        ctx.shot(g.inst, "pinned_new_save")
+        g.key("Escape")
+        g.key("Escape")
+        g.player = None
+        g.wait(lambda: not g.status()["open_menu_players"], "back to gameplay")
+        _resume(g.inst, 50001)
+        _ready(g.inst, SANDBOX_MAP)
+        assert not script_errors(g.inst), script_errors(g.inst)
+        return {"passed": True, "metrics": {"manual_saves": 18, "loaded": 50001}, "notes": []}
+    finally:
+        g.close()
+
+
 def versus_inventory(ctx):
     from .mode_settings_suite import _code as execute, _probe as probe
     mode = "com-wolfire-versus"

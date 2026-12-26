@@ -34,26 +34,34 @@ fn report(message: String) {
         log(&message)
     }
 }
+fn scene<T>(body: impl FnOnce(&mut Scene) -> Result<T>) -> Result<Option<T>> {
+    DEVICE
+        .try_with(|cell| {
+            let mut state = cell
+                .try_borrow_mut()
+                .map_err(|_| "nested render operation".to_string())?;
+            state.as_mut().map(body).transpose()
+        })
+        .unwrap_or(Ok(None))
+}
+// An optional effect may fail without making the whole device unusable.
+// Preserve graphics startup recovery for required calls only.
+pub(super) fn with_scene<T>(body: impl FnOnce(&mut Scene) -> Result<T>) -> Result<T> {
+    scene(body)?.ok_or_else(|| "Direct3D device unavailable".into())
+}
 fn call<T: Default>(body: impl FnOnce(&mut Scene) -> Result<T>) -> T {
-    match DEVICE.try_with(|cell| {
-        let mut state = cell
-            .try_borrow_mut()
-            .map_err(|_| "nested render operation".to_string())?;
-        match state.as_mut() {
-            Some(scene) => body(scene).inspect_err(|reason| {
-                // A rejected command list can prevent all later allocations.
-                // Capture the first error while its cause is still available.
-                scene.startup.error(reason);
-            }),
-            None => Ok(T::default()),
-        }
+    match scene(|s| {
+        body(s).inspect_err(|reason| {
+            // A rejected command list can prevent all later allocations.
+            // Capture the first error while its cause is still available.
+            s.startup.error(reason);
+        })
     }) {
-        Ok(Ok(value)) => value,
-        Ok(Err(e)) => {
+        Ok(value) => value.unwrap_or_default(),
+        Err(e) => {
             report(e);
             T::default()
         }
-        Err(_) => T::default(),
     }
 }
 /// # Safety
@@ -246,10 +254,18 @@ pub extern "C" fn dx_storage(
     h: u32,
     d: u32,
     samples: u32,
+    writable: bool,
 ) {
     call(|s| {
-        s.images
-            .allocate(&mut *s.device, id, levels, format, [w, h, d], samples)
+        s.images.allocate(
+            &mut *s.device,
+            id,
+            levels,
+            format,
+            [w, h, d],
+            samples,
+            writable,
+        )
     })
 }
 #[no_mangle]

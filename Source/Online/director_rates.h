@@ -5,19 +5,20 @@
 #include <limits>
 
 namespace DirectorRates {
-// The first six fields travel as the shop quote. Party is stored alongside
-// them in the encounter snapshot but only read when awarding credits.
+// Preserve the party field at bit 18 in saved encounters. Price quotes skip
+// it and add the promotion curve at bit 21.
 enum Field { AI,
              Stats,
              Armor,
              Weapons,
              Count,
              Species,
-             Party };
+             Party,
+             Archetype };
 constexpr int Standard = 2;
-constexpr int QuoteMask = (1 << (3 * Party)) - 1;
-constexpr int Pack(int ai, int stats, int armor, int weapons, int count, int species, int party = 0) {
-    return ai | stats << 3 | armor << 6 | weapons << 9 | count << 12 | species << 15 | party << 18;
+constexpr int QuoteMask = ((1 << (3 * Party)) - 1) | (7 << (3 * Archetype));
+constexpr int Pack(int ai, int stats, int armor, int weapons, int count, int species, int party = 0, int archetype = 0) {
+    return ai | stats << 3 | armor << 6 | weapons << 9 | count << 12 | species << 15 | party << 18 | archetype << 21;
 }
 constexpr int Get(int rates, Field field) {
     return rates == -1 ? Standard : ((rates >> (3 * field)) & 7);
@@ -27,11 +28,12 @@ int FromLobby(const Lobby& host) {
     return Pack(host.ModeSetting("challenge_ai"), host.ModeSetting("challenge_stats"),
                 host.ModeSetting("challenge_armor"), host.ModeSetting("challenge_weapons"),
                 host.ModeSetting("challenge_count"), host.ModeSetting("challenge_species"),
-                host.ModeSetting("challenge_party"));
+                host.ModeSetting("challenge_party"),
+                host.ModeSetting("challenge_dynamic_archetype") ? host.ModeSetting("challenge_archetype") : 0);
 }
 inline bool Valid(int rates) {
-    if (rates < 0 || rates >= (1 << 21)) return false;
-    for (int i = 0; i <= Party; ++i)
+    if (rates < 0 || rates >= (1 << 24)) return false;
+    for (int i = 0; i <= Archetype; ++i)
         if (Get(rates, Field(i)) > 4) return false;
     return true;
 }

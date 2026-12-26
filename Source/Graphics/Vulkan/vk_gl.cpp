@@ -340,14 +340,13 @@ bool IsCubeTarget(GLenum target) {
 bool next_writable = false;  // (NextTextureWritable: for the next MakeStorage)
 
 void MakeStorage(GLuint name, GLenum target, uint32_t levels, GLenum internalformat, uint32_t w, uint32_t h, uint32_t d, uint32_t samples) {
-#ifdef _WIN32
-    if (UseDirect3D()) {
-        next_writable = false;
-        return Direct3D::dx_storage(name, levels, internalformat, w, h, d, samples);
-    }
-#endif
     const bool writable = next_writable;
     next_writable = false;
+#ifdef _WIN32
+    if (UseDirect3D()) {
+        return Direct3D::dx_storage(name, levels, internalformat, w, h, d, samples, writable);
+    }
+#endif
     Texture* t = FindTexture(name, "TextureStorage");
     if (t == NULL) {
         return;

@@ -16,6 +16,14 @@ ART = {"ctf/ctf-marker.png", "ctf/ctf.jpg", "deathmatch/deathmatch.jpg",
        "scaling/og-online-scaling.jpg", "progression/og-online-progression.jpg"}
 
 
+def require_public_renderer(executable):
+    # NGX is statically linked on both platforms. A DLL allowlist alone
+    # cannot distinguish our local SDK build. This is the project ID used
+    # exclusively in vk_ngx.cpp and the optional DirectX/OpenGL bridge.
+    if b"6d1f3a92-5c4e-4b8a-9e07-2f6b8c1d4a53" in executable:
+        raise ValueError("Local DLSS build. Use -DOVERDONE_FETCH_DLSS=OFF -DDLSS_SDK:PATH= for a public package.")
+
+
 def allowed(path):
     """Only scripts, selectors, reference descriptors and reviewed UI images."""
     if path.is_relative_to(MOD):

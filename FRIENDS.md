@@ -71,7 +71,7 @@ $profilePath = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "Wolfire/
 
 Replace `$gamePath` with your own installation folder. Keep the executable in `Build/Release` with its adjacent DLLs. Keep `--write-dir` to give the fork its own profile instead of the stock game's settings. This is a source-build recipe; a Windows download must also be compiled and tested on Windows before it is published.
 
-For local DLSS on a Windows RTX system, see the [optional setup and NVIDIA terms](COMPILING.md#local-windows-dlss-builds). The Visual Studio configure switch is `-DOVERDONE_FETCH_DLSS=ON`.
+For local DLSS builds on Windows or Linux, see the [optional setup and SDK terms](COMPILING.md#local-dlss-builds).
 
 ## Ledge grabs
 

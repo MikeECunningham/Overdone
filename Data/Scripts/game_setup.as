@@ -311,7 +311,7 @@ void LobbySeatOpen(uint id) {
 
 void DrawSeatControls(const LobbyPlayer &in player, float scale) {
     int locals = LocalPlayers();
-    bool show_handicaps = LobbyHasProgression() && LobbyGetModeSetting("progression") != 0;
+    bool show_handicaps = LobbyHasRules() && LobbyGetModeSetting("progression") != 0;
     float width = ImGui_GetContentRegionAvailWidth();
     vec2 row_top = ImGui_GetCursorScreenPos();
     LobbyProfileRow@ profile;
@@ -389,9 +389,9 @@ void DrawSeatControls(const LobbyPlayer &in player, float scale) {
     if(show_handicaps && !player.bot) {
         bool handicap = LobbyGetPlayerHandicap(player.id);
         ImGui_BeginDisabled(!LobbyCanSetPlayerHandicap(player.id));
-        if(MPCheckbox("XP handicap", handicap)) LobbySetPlayerHandicap(player.id, handicap);
+        if(MPCheckbox("Defeat handicap", handicap)) LobbySetPlayerHandicap(player.id, handicap);
         ImGui_EndDisabled();
-        LobbyHint("Defeat awards committed XP to " + LobbyShortName(player.name) + " (slot " + player.slot_index + "). Shared upgrades credit their team's wallet.");
+        LobbyHint("Defeat grants level XP and banked coins to " + LobbyShortName(player.name) + " for each enabled system. Shared balances credit their team.");
     }
     // Size the actions as a single row, reclaiming space for unavailable actions.
     bool can_assign = assign_ids.length() > 0;
@@ -917,7 +917,7 @@ void DrawGUI() {
     float header_h = floor(min(80*scale,max(48.0f,height*.118f)));
     float cards_h = floor(max(58.0f,min(height*.217f,width*.178f)));
     int selected = LobbySelectedMode();
-    if(lobby_page == lp_difficulty && (!LobbyHasProgression() || !LobbyHasRules())) LobbyRoot(0);
+    if(lobby_page == lp_difficulty && (!LobbyHasDifficulty() || !LobbyHasRules())) LobbyRoot(0);
     if((!lobby_compact && lobby_page == lp_players) ||
        (single_player && (lobby_page == lp_players || lobby_page == lp_host || lobby_page == lp_teams))) LobbyRoot(0);
     if(selected < 0 && (lobby_page == lp_maps || lobby_page == lp_modes)) LobbyRoot(0);

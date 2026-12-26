@@ -1,6 +1,6 @@
 // Rules share one navigation stack. A slash in an option path creates a submenu.
 // License: Apache-2.0.
-bool LobbyHasProgression() {
+bool LobbyHasDifficulty() {
     return LobbyModeIsCampaign() || LobbyModeIsArena() || LobbyGetMode() == "survival";
 }
 
@@ -48,12 +48,21 @@ bool LobbyOptionRow(const string &in id, const string &in label, const string &i
 }
 
 void LobbyOptionControl(const LobbyOption &in option) {
+    if(option.key == "progression_shared_xp" && LobbyGetModeSetting("progression_shared_choices") != 0) return;
+    bool stream = LobbyGetMode() == "survival" && LobbyGetModeSetting("og-online-survival.continuous") != 0;
+    if(stream && (option.key == "og-online-survival.waves" || option.key == "og-online-survival.wave_delay" ||
+                  option.key == "og-online-survival.wave_extra")) return;
     array<string>@ choices = option.Choices();
     int value = LobbyGetModeSetting(option.key);
     string help = option.description == "" ? option.label : option.description;
+    string caption = option.label;
+    if(option.key == "og-online-survival.boss_frequency")
+        caption = stream ? "Boss interval (minutes)" : "Boss interval (batteries)";
+    if(stream && (option.key == "progression_gain_round" || option.key == "progression_gain_match"))
+        help += " Continuous spawns have no waves or batteries to clear.";
     ImGui_PushID(option.key);
     if(choices.length() == 2 && choices[0] == "Off" && choices[1] == "On") {
-        if(LobbyOptionRow("toggle", option.label, value != 0 ? "On" : "Off",help))
+        if(LobbyOptionRow("toggle", caption, value != 0 ? "On" : "Off",help))
             LobbyEditOption(option.key, value == 0 ? 1 : 0);
     } else {
         float width = ImGui_GetContentRegionAvailWidth();
@@ -61,7 +70,7 @@ void LobbyOptionControl(const LobbyOption &in option) {
         float line = ImGui_GetFrameHeight()+4.0f;
         vec2 a = ImGui_GetCursorScreenPos();
         ImGui_Dummy(vec2(left,line));
-        LobbyCaption(option.label, a+vec2(12,0), a+vec2(left,line),kLobbyTitle);
+        LobbyCaption(caption, a+vec2(12,0), a+vec2(left,line),kLobbyTitle);
         LobbyHint(help);
         ImGui_SameLine(0,lobby_gap);
         if(choices.length() == 0) {
@@ -87,7 +96,7 @@ void LobbyOptionControl(const LobbyOption &in option) {
 void LobbyRulesList() {
     bool root = lobby_path == "";
     bool mode = LobbyHasRules();
-    if(root && mode && LobbyHasProgression()) {
+    if(root && mode && LobbyHasDifficulty()) {
         if(LobbyOptionRow("difficulty","Difficulty",LobbyScalingDifficulty() ? "Scaling" : GetConfigValueString("difficulty_preset"),
                           "Select a difficulty preset and configure optional enemy scaling.")) {
             LobbyOpen(lp_difficulty);

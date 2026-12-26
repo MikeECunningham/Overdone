@@ -7,6 +7,7 @@
 // A bot's training overrides the room preset. The director ranks
 // are attached to the actor at the same time as its other scaling factors.
 int aio_bot_rank = -1;
+int campaign_archetype = -1; // -1 inherits the preset, 0..3 are Director purchases
 int aio_drills = 0;
 // These indices follow DifficultyDirector::Option starting at Judgment.
 enum AIODrill { DrillJudgment, DrillFeints, DrillJumpKicks, DrillAerial, DrillThrows }

@@ -145,6 +145,8 @@ def main():
                                            "campaign_weapon_scaling": "false", "tutorials": "false"})
             try:
                 host.start()
+                if name == "overhaul":
+                    _code(host, 'SetConfigValueString("difficulty_preset","Insane");')
                 _code(host, f'LobbyBeginHost();LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
                       'LobbySetModeSetting("challenge_time",0);LobbySetModeSetting("challenge_performance",1);'
                       'LobbySetModeSetting("challenge_performance_rate",4);LobbySetModeSetting("progression",1);'

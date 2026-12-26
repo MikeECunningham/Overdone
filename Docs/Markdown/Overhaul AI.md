@@ -6,7 +6,7 @@ The host can adjust **Insane AI** under Difficulty. Skill variation at 100% mixe
 
 ## How scaling spends its points
 
-With **AI scaling** on, the director can teach an individual enemy Insane tactics even on a lower preset. The director pays from the same budget as weapons, armor and other upgrades. Each of the five skills costs **one point per rank**, up to five ranks per skill.
+The Director only buys tactical drills for Insane enemies. With **Dynamic archetype** on, select Insane as the maximum and enable **Archetype promotions**. Each enemy starts on Casual and needs three promotions before it can learn drills. The Director pays for training, equipment and promotions from the same budget. Each skill has up to five ranks. Its base cost is one credit per rank before the **AI training** price adjustment.
 
 | Skill | Each rank adds | At rank five |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ With **AI scaling** on, the director can teach an individual enemy Insane tactic
 | Aerial combat | 10% | +50% |
 | Throws | 8% | +40% |
 
-Companion AI promotions in the shop cost 1,800 XP for Hardcore, 3,400 for Expert, 10,000 for Insane and 15,000 for Scaling.
+Companion AI promotions in the shop cost 1,800 coins for Hardcore, 3,400 for Expert, 10,000 for Insane and 15,000 for Scaling.
 
 These multipliers apply after the character’s own preferences. Setting a drive to zero keeps it off. The fighter still needs a viable attack. Skill gates are 35% for reading openings, 45% for blade judgment, 60% for evaluating exchanges and 70% for checking dodge exits.
 
@@ -24,7 +24,7 @@ These multipliers apply after the character’s own preferences. Setting a drive
 
 Leave this older mod disabled to use the built-in fighters. It supplies its own character and enemy scripts, which take precedence over the built-in scripts when enabled.
 
-The host can tune NPCs live under **F9 → Overhaul AI**. A level author can also tune each fighter in the character editor. Overhaul responds to all three original difficulty presets. The Difficulty Scaling adapter applies the host’s encounter pressure to four Overhaul controls on hostile fighters.
+The host can tune NPCs live under **F9 → Overhaul AI**. A level author can also tune each fighter in the character editor. Overhaul responds to all three original difficulty presets. The Difficulty Scaling adapter can raise four Overhaul controls on Insane enemies. An older controller that cannot report individual promotions keeps its authored controls in Dynamic archetype mode.
 
 ## What a fighter does
 
@@ -52,7 +52,7 @@ The four F9 sliders run from **0 to 2×** and default to **1×**. Each scales th
 
 - **Casual, Hardcore and Expert all work.** Their combat difficulty values are 0, 0.5 and 1. The Game Difficulty slider supplies intermediate values. Overhaul reads this value live. Chase prediction looks back 150, 95 or 40 milliseconds respectively. An eligible aerial counter starts with a difficulty coefficient of 0.25, 0.50 or 0.75 before air skill and learned behavior. Feints use 0.10, 0.275 or 0.45 before their other multipliers. Group size changes at 0.5, so Hardcore and Expert share the ordinary striker allowance. The preset's game speed, tutorial and automatic ledge-grab settings retain their separate functions. [Preset definitions](../../Source/Internal/config.cpp#L364) · [Live difficulty read](../../mod/overgrowth-online/Data/Scripts/aschar.as#L2830) · [Chase prediction](../../mod/overgrowth-online/Data/Scripts/enemycontrol.as#L3183)
 - **Active time, level or match completion, and performance** feed the host's encounter pressure when enabled. Off, Gentle, Standard, Brisk and Nightmare are rates for the relevant scaling controls. Choosing Nightmare for AI scaling does not select a fourth Overhaul combat preset. In a solo lobby on `fight_test.xml` with both mods active, completing an encounter added 4% pressure with the tested settings. The same live Overhaul fighter also changed from 0.5 to 1 when the host selected Expert. [Lobby settings](../../Data/Scripts/settings.as#L681) · [Difficulty Scaling rules](Campaign%20Difficulty.md)
-- **AI training** controls how quickly the cost of training and drills rises. Purchased training affects the four Overhaul drives listed above. The host samples prices and income on load, retry, checkpoint or a new Arena match. The adapter scales each fighter’s authored drive up to its cap of 1. Overhaul then applies the host’s F9 choices and the fighter’s personality. An authored zero stays zero. [Bundled AI adapter](../../Data/Mods/og-online-scaling/Data/Scripts/scaling_ai_adapters.as)
+- **AI training** controls how quickly the cost of training and drills rises. Only training on Insane enemies boosts the four Overhaul drives listed above. The host samples prices and income on load, retry, checkpoint or a new Arena match. The adapter scales each fighter’s authored drive up to its cap of 1. Overhaul then applies the host’s F9 choices and the fighter’s personality. An authored zero stays zero. [Bundled AI adapter](../../Data/Mods/og-online-scaling/Data/Scripts/scaling_ai_adapters.as)
 - **Party stats, reinforcements, generated equipment and scaled perception** require the character methods and fields used by the native director. Overhaul supplies its own character script and handles its authored equipment and senses. [Director eligibility](../../Source/Online/campaign_difficulty.cpp)
 - **Friendly Progression** can award damage and defeat XP and assess both penalties with Overhaul enabled. The adapter observes health and knockout transitions on the machine simulating each fighter. Purchased character stats, gear delivery, bot AI tiers and stealth factors still require the corresponding character hooks. [XP adapter](../../Data/Mods/og-online-scaling/Data/Scripts/scaling_overhaul_xp.as) · [Progression delivery](../../Source/Online/campaign_difficulty.cpp)
 - **Large Battles → Team → Skill** is Overhaul's own 0–1 spawn control. It sets block skill and follow-up, attack speed, damage and knockback, movement speed, aggression, ground aggression and damage resistance. Toughness, equipment and the team's AI mode are additional independent choices. [Battle fighter setup](../../mod/overgrowth-online/Data/Scripts/aio_battle.as#L937)

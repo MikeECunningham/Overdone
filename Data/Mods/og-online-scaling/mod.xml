@@ -3,17 +3,17 @@
     <Id>og-online-scaling</Id>
     <Name>Difficulty Scaling</Name>
     <Author>Overgrowth Online</Author>
-    <Description>Give the Director a budget based on party size, active time, milestones and performance. Set independent price curves for AI training, combat stats, armor, weapons, enemy numbers and species. Survival adds those credits to its normal wave budget. Training purchases can also affect compatible AI mods. Hosts set rates under Difficulty. Session saves keep the rules and encounter state.</Description>
+    <Description>Give the Director a budget based on party size, active time, milestones and performance. Set independent price curves for archetype promotions, AI training, combat stats, armor, weapons, enemy numbers and species. Survival adds those credits to its normal wave budget. Training purchases can also affect compatible AI mods. Hosts set rates under Difficulty. Session saves keep the rules and encounter state.</Description>
     <Category>Gameplay</Category>
     <Thumbnail>Data/Images/og-online-scaling.jpg</Thumbnail>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
     <SupportedVersion>0.41.36</SupportedVersion>
     <EnabledByDefault>true</EnabledByDefault>
     <SupportsOnline>true</SupportsOnline>
     <NeedsRestart>false</NeedsRestart>
     <LevelHookFile>Data/Scripts/scaling_ai_adapters.as</LevelHookFile>
     <LevelHookFile>Data/Scripts/scaling_overhaul_xp.as</LevelHookFile>
-    <Session feature="scaling" network_version="8" save_version="1">
+    <Session feature="scaling" network_version="9" save_version="1">
         <OnlineAdapter mod="crxhvrd-overhaul" version="0.41.36"/>
         <OnlineAdapter mod="com-dynamicai" version="1.5.1"/>
         <OnlineAdapter mod="seans-smarter-deaths" version="1.2.5" host_level_hooks="true"/>
@@ -23,6 +23,12 @@
         <Rule key="wipe_gain" value="0.05"/>
         <Rule key="forced_win_gain" value="0.08"/>
         <Rule key="retry_relief" value="0.025"/>
+        <LobbySetting key="challenge_dynamic_archetype" label="Dynamic archetype" description="Start each enemy on Casual. The Director can promote them up to the selected difficulty." default="0" placement="difficulty">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="challenge_archetype" label="Archetype promotions" description="Set the price of promoting an enemy from Casual up to the selected difficulty." default="2" live="true" placement="difficulty" depends_on="challenge_dynamic_archetype">
+            <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
+        </LobbySetting>
         <LobbySetting key="challenge_party" label="Party size" description="More players add credits. Companions contribute less than humans." default="2" live="true" placement="difficulty">
             <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
         </LobbySetting>
@@ -33,7 +39,7 @@
             <Choice>Brisk</Choice>
             <Choice>Nightmare</Choice>
         </LobbySetting>
-        <LobbySetting key="challenge_round" label="Level or match completion" description="Add credits for each completed campaign level, Arena match or Survival battery." default="2" live="true" placement="difficulty" modes="campaign,arena,survival">
+        <LobbySetting key="challenge_round" label="Level or match completion" description="Add credits for each completed campaign level, Arena match, Survival battery or Wolfire Survivors boss milestone." default="2" live="true" placement="difficulty" modes="campaign,arena,survival">
             <Choice>Off</Choice>
             <Choice>Gentle</Choice>
             <Choice>Standard</Choice>
@@ -53,7 +59,7 @@
             <Choice>Brisk</Choice>
             <Choice>Nightmare</Choice>
         </LobbySetting>
-        <LobbySetting key="challenge_ai" label="AI training" description="Training and combat drills for a fighter share a price curve." default="2" live="true" placement="difficulty">
+        <LobbySetting key="challenge_ai" label="AI training" description="All enemies can train. Only Insane fighters can learn tactical drills." default="2" live="true" placement="difficulty">
             <Choice>Off</Choice><Choice>Gentle</Choice><Choice>Standard</Choice><Choice>Brisk</Choice><Choice>Nightmare</Choice>
         </LobbySetting>
         <LobbySetting key="challenge_stats" label="Combat stats" description="Health, damage and throwing upgrades share a price curve." default="2" live="true" placement="difficulty">

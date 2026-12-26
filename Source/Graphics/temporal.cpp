@@ -199,13 +199,13 @@ bool RayReconstruction() {
 
 float RenderScale() {
     const int mode = Mode();
-    if (!Enabled() || !UseVulkan()) {
+    if (!Enabled()) {
         return 1.0f;
     }
     float scale = 1.0f;
     if (IsDlss(mode) && VkNgx::DlssAvailable()) {
         scale = DlssScale(mode);
-    } else if (IsFsr(mode) && VkFfx::Available()) {
+    } else if (IsFsr(mode) && UseVulkan() && VkFfx::Available()) {
         scale = FsrScale(mode);
     }
     if (scale >= 1.0f) {
@@ -356,10 +356,10 @@ bool Resolve(const VBOContainer& quad_vert_vbo, const VBOContainer& quad_index_v
     int result_width = s.width, result_height = s.height;
     bool dlss = false;
     const int mode = Mode();
-    if (IsDlss(mode) && UseVulkan()) {
+    if (IsDlss(mode) && VkNgx::DlssAvailable()) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "DLSS");
         if (!s.output.valid()) {
-            vkgl::NextTextureWritable();  // (DLSS writes it)
+            if (UseVulkan() || UseDirect3D()) vkgl::NextTextureWritable();
             s.output = textures->makeRectangularTexture(s.out_width, s.out_height, GL_RGBA16F, GL_RGBA);
             textures->SetTextureName(s.output, "DLSS::Output");
         }
@@ -383,6 +383,7 @@ bool Resolve(const VBOContainer& quad_vert_vbo, const VBOContainer& quad_index_v
         f.motion_scale_x = motion_sign * (float)s.width;
         f.motion_scale_y = motion_sign * (float)s.height;
         f.reset = !s.history_valid || s.resolver != kResolverDLSS;
+        f.frame_ms = s.frame_ms;
         f.quality = DlssQuality(mode);
         f.preset = config["dlss_preset"].toNumber<int>();
         if (graphics->rr_guides && RayReconstructionWanted()) {
@@ -398,7 +399,6 @@ bool Resolve(const VBOContainer& quad_vert_vbo, const VBOContainer& quad_index_v
             }
             memcpy(f.world_to_view, s.view.entries, sizeof(f.world_to_view));
             memcpy(f.view_to_clip, view_to_clip.entries, sizeof(f.view_to_clip));
-            f.frame_ms = s.frame_ms;
             f.rr_preset = config["rr_preset"].toNumber<int>();
         }
         dlss = VkNgx::EvaluateDlss(f);

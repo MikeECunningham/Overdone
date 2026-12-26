@@ -1,6 +1,20 @@
 // Host controls for the Difficulty Scaling mod. Apache-2.0.
 bool LobbyScalingDifficulty() { return ModSessionFeature("scaling") && GetConfigValueBool("difficulty_scaling"); }
 
+bool LobbyDynamicArchetype() {
+    return LobbyScalingDifficulty() && LobbyGetModeSetting("challenge_dynamic_archetype") != 0;
+}
+
+void DrawLobbyArchetype() {
+    if(!LobbyScalingDifficulty()) return;
+    bool dynamic = LobbyDynamicArchetype();
+    if(ImGui_Checkbox("Dynamic archetype##challenge_dynamic_archetype", dynamic) &&
+       !LobbySetModeSetting("challenge_dynamic_archetype", dynamic ? 1 : 0))
+        notice = "That mode setting could not be changed.";
+    LobbyHint("Each enemy starts on Casual with 80% movement and attack speed. Promotions can reach the selected difficulty. Players and the world stay at normal speed.");
+    if(dynamic) ImGui_TextWrapped("Casual start. The Director can promote each enemy up to " + GetConfigValueString("difficulty_preset") + ".");
+}
+
 void DrawLobbyDifficultyMode() {
     ImGui_TextColored(kLobbyDim, "Difficulty mode");
     int mode = LobbyScalingDifficulty() ? 1 : 0;
@@ -103,8 +117,10 @@ void DrawLobbyPerformanceScaling() {
 
 void DrawLobbyScalingControls() {
     bool survival = LobbyGetMode() == "survival";
+    bool stream = survival && LobbyGetModeSetting("og-online-survival.continuous") != 0;
     if(!LobbyScalingDifficulty()) {
-        ImGui_TextWrapped(survival ? "The Director builds waves from battery and wave number alone. Choose Scaling to adjust its budget and prices." :
+        ImGui_TextWrapped(stream ? "The Director spends more as the clock runs. It can buy a faster arrival or a tougher enemy. The boss clock is set separately under Spawns." :
+                          survival ? "The Director builds waves from battery and wave number alone. Choose Scaling to adjust its budget and prices." :
                                     "Choose Scaling to let the Director buy upgrades for enemies on top of the starting preset.");
         return;
     }
@@ -113,18 +129,24 @@ void DrawLobbyScalingControls() {
         "Each extra human adds credits. Companion bots contribute less. The Director can spend those credits on any enabled purchase.");
     DrawDirectorRate("challenge_time", "Active time", "Every five minutes of active play add 0.5 credits at Standard.");
     if(survival || LobbyModeIsArena() || LobbyModeIsCampaign())
-        DrawDirectorRate("challenge_round", survival ? "Batteries cleared" : LobbyModeIsArena() ? "Matches completed" : "Levels completed",
-            "Each completion adds 0.8 credits at Standard. Fractional credits add up before rounding.");
+        DrawDirectorRate("challenge_round", stream ? "Bosses defeated" : survival ? "Batteries cleared" : LobbyModeIsArena() ? "Matches completed" : "Levels completed",
+            stream ? "Each boss milestone adds 0.8 credits at Standard. Teams reaching the same milestone count once." :
+                     "Each completion adds 0.8 credits at Standard. Fractional credits add up before rounding.");
     DrawLobbyPerformanceScaling();
     DirectorHeading("Purchase costs", "Higher rates slow price increases. Off blocks spending in that category.");
-    DrawDirectorRate("challenge_ai", "AI training", "Training and tactical drills share a rising cost per fighter. Each rank always gives the same benefit.", true);
+    if(LobbyDynamicArchetype())
+        DrawDirectorRate("challenge_archetype", "Archetype promotions",
+            "Standard totals are 2 credits for Hardcore, 5 for Expert and 9 for Insane. Off keeps everyone on Casual.", true);
+    DrawDirectorRate("challenge_ai", "AI training", "All enemies can train. Only fighters on Insane can learn tactical drills such as aerial attacks.", true);
     DrawDirectorRate("challenge_stats", "Combat stats", "Health, damage, throw speed and throw range share a rising cost per fighter.", true);
     DrawDirectorRate("challenge_armor", "Armor", "Additional armor pieces get more expensive. Existing gear stays in place.", true);
-    DrawDirectorRate("challenge_weapons", "Weapons", survival ?
+    DrawDirectorRate("challenge_weapons", "Weapons", stream ?
+        "Set the premium for stronger weapons above a dagger. More weapons become available over time." : survival ?
         "Set the premium for stronger weapons above a dagger. Wave weapons unlock at battery 4." :
         "Set the premium for stronger weapons above a dagger. Authored weapons stay in place.", true);
     if(survival || LobbyModeIsCampaign())
-        DrawDirectorRate("challenge_count", "Extra enemies", survival ?
+        DrawDirectorRate("challenge_count", stream ? "Faster arrivals" : "Extra enemies", stream ?
+            "Set the price of shortening the next delay in half-second steps. Spawns sets the base delay and maximum reduction. Bosses stay on their own clock." : survival ?
             "Each additional fighter raises the cost of the next. The first fighter is always available." :
             "Each reinforcement costs more than the last. Story enemies are always present.", true);
     if(survival)

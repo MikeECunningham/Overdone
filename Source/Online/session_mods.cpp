@@ -396,7 +396,13 @@ void MigrateSave(Json::Value& save) {
     }
     const char* id = "og-online-progression";
     auto& mods = save["session_mods"];
-    if (!mods.isObject() || !mods.isMember(id) || !mods[id].isObject()) return;
+    if (!mods.isObject()) return;
+    // Existing Survival cards always describe a wave battery. Its reader
+    // can reconstruct an older order without a recorded unit price.
+    const char* waves = "og-online-survival";
+    if (mods.isMember(waves) && mods[waves].isObject() && mods[waves]["version"] == "1")
+        mods[waves]["version"] = "2";
+    if (!mods.isMember(id) || !mods[id].isObject()) return;
     auto& runtime = mods[id]["runtime"];
     if (runtime.isObject()) {
         const auto& old = static_cast<const Json::Value&>(runtime);
@@ -414,13 +420,8 @@ void MigrateSave(Json::Value& save) {
     const auto& version = mods[id]["version"];
     if (!version.isString()) return;
     const std::string previous = version.asString();
-    // Version 10 already uses the current lobby defaults. Its race ladder
-    // is interpreted by the account reader when no unlock set is stored.
-    if (previous == "10") {
-        mods[id]["version"] = "11";
-        return;
-    }
-    if (previous.size() != 1 || previous[0] < '1' || previous[0] > '9') return;
+    const bool old_defaults = previous.size() == 1 && previous[0] >= '1' && previous[0] <= '9';
+    if (!old_defaults && previous != "10" && previous != "11") return;
     if (mode_options.isObject()) for (const auto& mode : mode_options.getMemberNames()) {
         auto& prefs = mode_options[mode];
         if (!prefs.isObject()) continue;
@@ -437,12 +438,20 @@ void MigrateSave(Json::Value& save) {
         }
         // Old lobbies stored only explicit choices. Preserve the wallet and
         // earning rules a running progression game used when its card was saved.
-        if (prefs.get("progression", 0) == 1) {
+        if (old_defaults && prefs.get("progression", 0) == 1) {
             for (const char* key : {"progression_shared", "progression_gain_damage", "progression_gain_round", "progression_gain_match"})
                 if (!prefs.isMember(key)) prefs[key] = 0;
         }
+        // The old wallet becomes coins. Free draws opt into levels and
+        // retain their old choice ownership, including any outstanding hand.
+        if (prefs.isMember("progression_free_buffs")) {
+            const auto enabled = prefs.removeMember("progression_free_buffs");
+            if (!prefs.isMember("progression_levels")) prefs["progression_levels"] = enabled;
+            if (enabled == 1 && !prefs.isMember("progression_shared_choices"))
+                prefs["progression_shared_choices"] = prefs.get("progression_shared", 1);
+        }
     }
-    mods[id]["version"] = "11";
+    mods[id]["version"] = "12";
 }
 
 void KeepLobbyEdits(Json::Value& mods) {

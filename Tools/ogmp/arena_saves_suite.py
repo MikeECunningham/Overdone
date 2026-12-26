@@ -192,7 +192,7 @@ def arena_saves(ctx):
     wait(lambda: probe(cold, '""+int(phase)') == "3", "saved round-win boundary restores without shop")
     assert probe(cold, '""+LobbyGetModeSetting("progression_gain_kill")') == "1"
     assert probe(cold, '""+LobbyGetModeSetting("progression_gain_damage")') == "0"
-    assert probe(cold, 'LobbyGetModeSetting("progression_shop") == 1 && LobbyGetModeSetting("progression_free_buffs") == 0') == "true"
+    assert probe(cold, 'LobbyGetModeSetting("progression_shop") == 1 && LobbyGetModeSetting("progression_levels") == 0') == "true"
     assert match(cold) == expected(after_win), (match(cold), expected(after_win))
     freeze(cold, fresh)
     assert not cold.bridge.call("progression", actor=owner)["view"]["shop_open"]
@@ -224,7 +224,7 @@ def arena_saves(ctx):
     # remain usable after loading the card alongside another human peer.
     old_shop = json.loads(json.dumps(final))
     old_shop["session_mods"]["og-online-progression"]["version"] = "2"
-    for key in ("progression_shop", "progression_free_buffs"):
+    for key in ("progression_shop", "progression_levels"):
         old_shop["rules"]["mode_settings"][ARENA].pop(key, None)
     card(cold, 4).write_text(json.dumps(old_shop))
     _code(cold, "SessionLoad(4);")

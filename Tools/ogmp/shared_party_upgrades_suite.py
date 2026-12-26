@@ -58,8 +58,8 @@ def shared_party_upgrades(ctx):
     _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
           'SetConfigValueFloat("game_difficulty",1.0f);LobbyAddBot();'
           'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_shared",1);'
-          'LobbySetModeSetting("progression_shop",1);LobbySetModeSetting("progression_free_buffs",1);'
-          'LobbySetModeSetting("progression_gain_round",1);')
+          'LobbySetModeSetting("progression_shop",1);LobbySetModeSetting("progression_levels",1);'
+          'LobbySetModeSetting("progression_gain_round",1);LobbySetModeSetting("progression_shared_choices",1);')
     owner = next(p["id"] for p in _rows(host) if p["host"])
     bot = next(p["id"] for p in _rows(host) if p["bot"])
     assert _probe(host, f"LobbySetBotDifficulty({bot},1)") == "true"  # Mode
@@ -69,7 +69,7 @@ def shared_party_upgrades(ctx):
     _ready(host, SANDBOX_MAP)
     hold_waves()
     wait(lambda: ai(bot, 0), "Survival mode preset starts at Casual in an Expert lobby")
-    wait(lambda: math.isclose(shop()["view"]["stats"]["shared_reward_chance"], .36), "host and companion each contribute 20%")
+    wait(lambda: shop()["view"]["stats"]["level_choices"] == 2, "starting Luck offers two choices")
     game(f'array<int> team={{{avatar(owner)},{avatar(bot)}}};'
          'for(int w=1;w<=1800;++w) ProgressionSurvivalClear(1,w,team);ProgressionBeginShop(false);')
     wait(lambda: shop()["view"].get("shop_open"), "shared shop")
@@ -119,7 +119,8 @@ def shared_party_upgrades(ctx):
     recruit = next(p["id"] for p in _rows(host) if p["bot"] and p["id"] not in (bot, new_bot))
     wait(lambda: ai(recruit, 0) and card("ai")["label"] == "Hardcore AI", "new recruit reopens lowest training tier")
     assert (card("ai")["tier_owned"], card("ai")["tier_total"]) == (2, 3)
-    wait(lambda: math.isclose(shop()["view"]["stats"]["shared_reward_chance"], 1 - .8**4), "four contributors to Luck")
+    assert shop(action="buy", key="luck")["submitted"]
+    wait(lambda: shop()["view"]["stats"]["luck_rank"] == 10, "four contributors to shared Luck")
 
     # Resume a deterministic high-Luck fixture from a real save. Only the
     # surviving away-team bot will be eligible to earn the next reward.
@@ -131,7 +132,11 @@ def shared_party_upgrades(ctx):
         if slot["id"] == recruit:
             assert slot["bot_difficulty"] == 1
             slot["team"] = 2
-    for account in record["session_mods"]["og-online-progression"]["runtime"]["players"]:
+    runtime = record["session_mods"]["og-online-progression"]["runtime"]
+    for row in runtime["players"] + runtime["teams"]:
+        row.update(earned_levels=0, level_xp_milli=0, pending_levels=0)
+        row.pop("reward_hands", None)
+    for account in runtime["players"]:
         if account["id"] in (recruit, owner):
             account["luck"] = 50
     path.write_text(json.dumps(record))
@@ -155,7 +160,7 @@ def shared_party_upgrades(ctx):
     visitor = wait(lambda: next((p["id"] for p in _rows(host) if not p["host"] and not p["bot"] and p["avatar_id"] >= 0), None),
                    "human drops in")
     assert float(_probe(host, "lobby_bot_difficulty", avatar(visitor))) == -1
-    assert math.isclose(shop()["view"]["stats"]["shared_reward_chance"], 1)
+    assert shop()["view"]["stats"]["level_choices"] == 4
     game(f'array<int> survivors={{{avatar(recruit)}}};ProgressionSurvivalClear(2,0,survivors);ProgressionSurvivalClear(2,0,survivors);')
     view = wait(lambda: shop()["view"] if shop()["view"]["reward_pending"] else None, "only the host gets the bot's reward")
     assert len(view["reward_cards"]) == 4
@@ -170,7 +175,7 @@ def shared_party_upgrades(ctx):
     assert not shop(action="reward", key=reward, generation=generation)["submitted"]
     assert not shop()["view"]["reward_pending"]
 
-    # Two certain successes still produce one hand. Preserve its original
+    # Two teams level up, but the host sees one hand at a time. Preserve its
     # team, card order and claim token through a save with a remote present.
     game(f'array<int> winners={{{avatar(owner)},{avatar(recruit)}}};ProgressionSurvivalClear(3,0,winners);')
     hand = wait(lambda: next((h for p in shop()["ledger"]["players"] for h in p.get("reward_hands", [])), None),
@@ -203,5 +208,5 @@ def shared_party_upgrades(ctx):
     assert float(_probe(host, "lobby_bot_difficulty", avatar(new_bot))) == -1, "bot seat is now controlled by a human"
     for peer in (host, guest):
         assert not script_errors(peer), script_errors(peer)[:5]
-    return {"passed": True, "metrics": {"two_member_chance": .36, "four_member_chance": 1-.8**4,
+    return {"passed": True, "metrics": {"starting_cards": 2, "luck_after_team_purchase": 10,
                                        "shared_hands": len(hands)}, "notes": []}

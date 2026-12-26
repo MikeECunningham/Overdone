@@ -127,7 +127,8 @@ def deathmatch_rounds(ctx):
     _code(host, f'LobbyBeginHost();LobbyAddLocalPlayer();LobbySetSelection("deathmatch","","{SANDBOX_MAP}",false);'
                 'LobbySetModeSetting("og-online-deathmatch.rounds",1);'
                 'LobbySetModeSetting("og-online-deathmatch.lives",1);')
-    assert _probe(host, 'LobbySetModeSetting("progression",1)')=="false"
+    assert _probe(host, 'LobbySetModeSetting("progression",1) && LobbySetModeSetting("progression_levels",1)') == "true"
+    assert _probe(host, 'LobbySetModeSetting("progression_shop",1)') == "false"
     _code(host,'LobbyStart();')
     _ready(host, SANDBOX_MAP)
     seats = sorted(_rows(host), key=lambda p: not p["host"])
@@ -153,9 +154,16 @@ def deathmatch_rounds(ctx):
              "both fighters revived for this round")
         a, b = positions()
         assert math.hypot(a[0] - b[0], a[2] - b[2]) > 7, ("hostile spawn radius", a, b)
+        if round_number == 1:
+            _code(host, f'ProgressionReportHit({victim},{attacker},15.f,false);', "level")
+            def fighter(i):
+                return host.bridge.call("progression", actor=seats[i]["id"])["view"]
+            wait(lambda: fighter(0).get("reward_pending"), "combat awards an in-play level")
+            assert fighter(0)["level"] > 1 and fighter(1)["level"] == 1
+            assert not fighter(0)["shop_enabled"] and fighter(0)["held"] == 0
         _code(host, f'invincible=false;ko_shield=0;TakeBloodDamage(10,{attacker});', victim)
         wait(lambda: scores().get("winner") == "Team 1", "round or final winner declared")
-        assert not host.bridge.status()["progression_ui"], "PvP rounds have no progression intermission"
+        assert all(not fighter(i)["shop_open"] for i in (0,1)), "PvP rounds have no shop intermission"
         snapshot = scores()
         wins = dict(snapshot["wins"])
         assert wins.get(winner_index + 1) == round_winners[:round_number].count(winner_index), snapshot

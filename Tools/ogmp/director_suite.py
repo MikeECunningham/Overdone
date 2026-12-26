@@ -68,7 +68,8 @@ def director(ctx):
             "difficulty_scaling": "false"})
         _disable(host, "scaling", "progression")
         _main_play(host)
-        _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);LobbyAddBot();StartSelectedLobbyMap();')
+        _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
+              'SetConfigValueString("difficulty_preset","Insane");LobbyAddBot();StartSelectedLobbyMap();')
         _ready(host, SANDBOX_MAP)
 
     def run(stmt):
@@ -328,7 +329,7 @@ def director_rates(ctx):
     hud = host.bridge.status()["difficulty_hud"]
     assert "Growth credits " in " ".join(hud["lines"]), hud
     assert hud["party"]["budget_rate"] == 2
-    categories = ("ai", "stats", "armor", "weapons", "count", "species")
+    categories = ("ai", "stats", "armor", "weapons", "count", "species", "archetype")
 
     def set_rate(name, value):
         assert _probe(host, f'LobbySetModeSetting("challenge_{name}",{value})', "level") == "true"
@@ -391,7 +392,9 @@ def director_rates(ctx):
 
     saved = capture(2)
     snapshot = saved["session_mods"]["og-online-scaling"]["runtime"]["enemy_difficulty"]
-    rates = [applied[key] for key in categories] + [hud["party"]["budget_rate"]]
+    # The original party bits precede the optional archetype price.
+    assert applied["archetype"] == 0
+    rates = [applied[key] for key in categories[:-1]] + [hud["party"]["budget_rate"], applied["archetype"]]
     assert snapshot["rates"] == sum(value << (3 * i) for i, value in enumerate(rates))
     choices = saved["rules"]["mode_settings"]["survival"]
     assert choices["challenge_party"] == 3

@@ -137,6 +137,7 @@
 #include <Utility/strings.h>
 
 #include <Online/online.h>
+#include <Online/difficulty_director.h>
 #include <Scripting/angelscript/lobby_bindings.h>
 #include <Online/online_utility.h>
 
@@ -6593,8 +6594,8 @@ void Engine::ScriptableUICallback(const std::string& level) {
     if (config["global_time_scale_mult"].toNumber<float>() < 0.1f) {
         config.GetRef("global_time_scale_mult") = 0.1f;
     }
-    game_timer.target_time_scale = config["global_time_scale_mult"].toNumber<float>();
-    current_global_scale_mult = config["global_time_scale_mult"].toNumber<float>();
+    current_global_scale_mult = DifficultyDirector::WorldSpeed(config["global_time_scale_mult"].toNumber<float>());
+    game_timer.target_time_scale = current_global_scale_mult;
 
     if (level == "return_to_lobby") {
         ReturnToLobby();
@@ -6916,6 +6917,7 @@ void Engine::SetGameSpeed(float val, bool hard) {
         }
         game_timer.target_time_scale /= current_global_scale_mult;
         config.GetRef("global_time_scale_mult") = val;
+        val = DifficultyDirector::WorldSpeed(val);
         current_global_scale_mult = val;
         game_timer.target_time_scale *= val;
         if (hard) {

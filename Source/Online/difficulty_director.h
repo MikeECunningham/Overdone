@@ -4,9 +4,8 @@
 #include <Online/campaign_equipment.h>
 
 namespace DifficultyDirector {
-// Keep the seven ordinary rank nibbles in the low word, including the
-// old save format's three one-off purchases. Each tactical skill now has
-// a separate three-bit rank in the high word. Both words fit script ints.
+// The low word holds seven ordinary rank nibbles and a two-bit promotion.
+// The high word holds five three-bit drill ranks. Both fit signed script ints.
 using Plan = int64_t;
 enum Option { Endurance,
               Power,
@@ -20,28 +19,53 @@ enum Option { Endurance,
               JumpKicks,
               Aerial,
               Throws,
+              Archetype,
               OptionCount };
+// The first seven options include regular AI training. Only the Insane
+// archetype permits the five tactical drills in the high word of a plan.
+constexpr int AllowedOptions(bool insane) { return (1 << (insane ? Archetype : Judgment)) - 1; }
+constexpr int AllOptions = (1 << OptionCount) - 1;
+constexpr int BaseMask = 0x3fffffff;
+constexpr int Fixed = -1, Casual = 0, Hardcore = 1, Expert = 2, Insane = 3;
+int SessionCeiling();
+int SessionOptions();
+Plan SessionPlan(Plan plan);
+float WorldSpeed(float configured);
 constexpr int DrillLimit = 5;
-constexpr int limits[] = {12, 8, 6, 9, 3, 6, 6, DrillLimit, DrillLimit, DrillLimit, DrillLimit, DrillLimit};
-constexpr int Shift(Option option) { return option < Judgment ? 4 * option : 32 + 3 * (option - Judgment); }
-inline int Rank(Plan plan, Option option) { return (plan >> Shift(option)) & (option < Judgment ? 15 : 7); }
+constexpr int limits[] = {12, 8, 6, 9, 3, 6, 6, DrillLimit, DrillLimit, DrillLimit, DrillLimit, DrillLimit, 3};
+constexpr int Shift(Option option) { return option == Archetype ? 28 : option < Judgment ? 4 * option
+                                                                                         : 32 + 3 * (option - Judgment); }
+inline int Rank(Plan plan, Option option) { return (plan >> Shift(option)) & (option == Archetype ? 3 : option < Judgment ? 15
+                                                                                                                          : 7); }
 inline uint16_t Drills(Plan plan) { return uint16_t(plan >> 32); }
 inline bool ValidDrills(int drills) {
-    if (drills < 0 || drills >= (1 << (3 * (OptionCount - Judgment)))) return false;
+    if (drills < 0 || drills >= (1 << (3 * (Archetype - Judgment)))) return false;
     for (int rank = drills; rank; rank >>= 3)
         if ((rank & 7) > DrillLimit) return false;
     return true;
 }
 inline Plan FromWords(int base, int drills) {
-    return (base & 0x0fffffff) | (Plan(ValidDrills(drills) ? drills : 0) << 32);
+    return (base & BaseMask) | (Plan(ValidDrills(drills) ? drills : 0) << 32);
+}
+// Fixed presets keep their original base number. Dynamic fighters must
+// actually buy the Insane promotion before spending a point on drills.
+inline Plan Constrain(Plan plan, int ceiling, bool insane) {
+    int rank = ceiling < Casual ? 0 : std::min(ceiling, Rank(plan, Archetype));
+    if (!insane || (ceiling != Fixed && rank != Insane)) plan &= BaseMask;
+    return (plan & ~(Plan(3) << 28)) | (Plan(rank) << 28);
+}
+inline float BaseFor(float original, int rank) {
+    return rank == Fixed ? original : std::min(1.f, .5f * rank);
 }
 // A dagger costs one point. Replacing it with a sword, then a spear,
 // costs four more points at each step.
 constexpr int RankPrice(Option option, int rank) {
+    if (option == Archetype) return 1 + rank;
     if (option == Armament) return rank == 1 ? 1 : 4;
     return option == Training || option == Protection ? 2 : 1;
 }
 inline DirectorRates::Field Category(Option option) {
+    if (option == Archetype) return DirectorRates::Archetype;
     if (option == Armament) return DirectorRates::Weapons;
     if (option == Protection) return DirectorRates::Armor;
     if (option == Training || option >= Judgment) return DirectorRates::AI;
@@ -53,13 +77,18 @@ inline int Marginal(Option option, int rank, int previous, int prices) {
     if (prices == -1) return RankPrice(option, rank);
     const int rate = DirectorRates::Get(prices, Category(option));
     if (rate == 0 || rate > 4) return -1;
+    if (option == Archetype) {
+        // Total standard prices for Hardcore, Expert and Insane.
+        constexpr int prices[] = {0, 2, 5, 9};
+        return DirectorRates::Tier(prices[rank], rate) - (rank == 1 ? 0 : DirectorRates::Tier(prices[rank - 1], rate));
+    }
     if (option == Armament)
         return DirectorRates::Tier(WeaponCost(rank), rate) - (rank == 1 ? 0 : DirectorRates::Tier(WeaponCost(rank - 1), rate));
     return RankPrice(option, rank) + DirectorRates::Premium(previous + 1, rate) - DirectorRates::Premium(previous, rate);
 }
 
 inline int Cost(Plan plan, int prices = -1) {
-    int total = 0, counts[4] = {};
+    int total = 0, counts[DirectorRates::Archetype + 1] = {};
     for (int i = 0; i < OptionCount; ++i) {
         const Option option = Option(i);
         for (int rank = 1; rank <= Rank(plan, option); ++rank) {
@@ -74,8 +103,9 @@ inline int Options(const CampaignDifficulty::Sample& s) {
     int mask = s.stats ? (1 << Endurance) | (1 << Power) | (1 << ThrowDistance) | (1 << ThrowSpeed) : 0;
     if (s.ai) {
         mask |= 1 << Training;
-        for (int i = Judgment; i < OptionCount; ++i) mask |= 1 << i;
+        for (int i = Judgment; i < Archetype; ++i) mask |= 1 << i;
     }
+    if (s.Rate(DirectorRates::Archetype)) mask |= 1 << Archetype;
     if (s.armor) mask |= 1 << Protection;
     if (s.weapons) mask |= 1 << Armament;
     return mask;
@@ -119,15 +149,17 @@ inline Recruitment Recruit(const CampaignDifficulty::Sample& sample, int origina
     return {recruits, std::max(0, funds - spent)};
 }
 
-inline Plan Buy(int credits, int options, uint32_t seed, int prices = -1) {
+inline Plan Buy(int credits, int options, uint32_t seed, int prices = -1, int ceiling = Fixed) {
     Plan plan = 0;
-    int counts[4] = {};
+    int counts[DirectorRates::Archetype + 1] = {};
     while (credits > 0) {
         int choices[OptionCount], n = 0, costs[OptionCount];
         for (int i = 0; i < OptionCount; ++i) {
             const Option option = Option(i);
             const int next = Rank(plan, option) + 1;
             if (!(options & (1 << i)) || next > limits[i]) continue;
+            if (option == Archetype && next > ceiling) continue;
+            if (option >= Judgment && option < Archetype && ceiling != Fixed && Rank(plan, Archetype) != Insane) continue;
             costs[i] = Marginal(option, next, counts[Category(option)], prices);
             if (costs[i] > 0 && costs[i] <= credits) choices[n++] = i;
         }

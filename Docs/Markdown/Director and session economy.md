@@ -34,6 +34,35 @@ relying on transient object IDs. If the complete state exceeds the session
 data limit, Survival saves the active fight and replans pending orders on
 load. A short countdown or a late join can always use ordinary creation.
 
+### Quoting a continuous spawn or a boss
+
+The optional arguments to `DirectorWaveQuote` after `party` are
+`elapsed = -1`, `boss = false`, `boss_multiplier = 4`, `base_delay_ms = 12000`,
+`reduction_percent = 75` and `growth_seconds = 18`. A nonnegative elapsed
+time in seconds selects a continuous order for one recruit. A negative value
+selects a battery wave. A boss always takes its own order. The budget and
+review hooks can inspect `elapsed`, `continuous` and `boss`.
+
+By default a continuous order gets one point plus one per 18 seconds. A boss
+receives 24 points plus four times the ordinary budget before mod adjustments.
+The spawn settings schedule bosses independently, every five minutes or on
+the last wave of every fifth battery by default. Setting the frequency to Off
+disables them.
+
+For continuous orders the budget hook can also change `base_delay_ms` and
+`reduction_percent`. After the hook, the Director can buy half-second
+reductions using the count price. At the defaults this lowers a twenty-second
+interval to as little as ten seconds. `interval_spend` tracks that expense
+and `delay_ms` records the resulting interval. The remaining `budget` prices
+exactly one fighter. Count is disabled for the roster review.
+A boss never spends on the clock. It can turn leftover points into knockout
+shields. One shield costs three points, up to eight extra shields.
+
+`DirectorSpend(quote, unit, index)` prices the reviewed recruit. Survival
+records the price with the actor and saves the team's whole order cost,
+including opponents already defeated. Round and match payouts use the
+original prices even if a setting changes in the middle of a fight.
+
 ## Preparing actors and weapons
 
 A level script or mod hook can name likely assets at load time. Give the
@@ -116,7 +145,7 @@ and Lichenthrope can run the same tick again during rollback.
   the next valid one eligible. The native proposal is the fallback.
 
 Set one or more fields in `edit["prices"]` to change costs. The keys are
-`ai`, `stats`, `armor`, `weapons`, `count` and `species`. Each value is an
+`ai`, `stats`, `armor`, `weapons`, `count`, `species` and `archetype`. Each value is an
 integer from 0 (Off) to 4 (Nightmare), with Standard (2) as the default.
 An unknown field or invalid rate discards that hook's budget reply.
 Replies merge by key in path order. A later price for the same key wins.
@@ -215,6 +244,19 @@ defined in [encounter_director.as](../../Data/Scripts/encounter_director.as).
 | `DirectorArmament` | 3 |
 | `DirectorThrowDistance`, `DirectorThrowSpeed` | 6 |
 | `DirectorJudgment`, `DirectorFeints`, `DirectorJumpKicks`, `DirectorAerial`, `DirectorThrows` | 5 |
+| `DirectorArchetype` | 3 |
+
+`DirectorAllowedOptions()` returns the session mask. Fixed presets use
+ordinary training on every difficulty and reserve tactical drills for Insane.
+With Dynamic archetype on, promotion ranks 0–3 mean Casual, Hardcore,
+Expert and Insane. Only an Insane lobby can grant rank 3 and only that
+rank can use drills. The promotion price curve applies to cumulative
+totals of 2, 5 and 9 credits at Standard.
+
+`DirectorActivePlan(plan)` applies the current ceiling to a structurally
+valid plan, including restored orders. The Director rejects a replacement
+that would need this adjustment before deployment. Use `DirectorRank`
+and `DirectorWithRank` to keep the promotion bits when editing orders.
 
 ## Modify existing enemies
 
@@ -268,7 +310,8 @@ alongside their actor records and reinstall them on deployment.
 
 Use your mod ID, a currency key and an account key. A key is 1–64 ASCII
 letters, numbers or `-_.:`. Stable lobby slots or team numbers work well.
-Progression uses the same engine wallet for XP and owns its reward rules.
+Progression uses the same engine wallet for coins. Its level meter keeps
+XP in thousandths and consumes whole thresholds as they are crossed.
 An account you create here has its own balance, even if named `xp`.
 
 ```angelscript
@@ -307,4 +350,4 @@ Read your contribution with `SessionStatModifier(mod_id, slot, stat)` and
 the result with `SessionStatRank(slot, stat)`. Available keys are
 `bone_health`, `flesh_health`, `damage`, `speed`, `fall_resistance`,
 `throw_distance`, `throw_speed`, `stealth_passive`, `stealth_active`
-and `luck`. Luck affects Progression's free offers when those are enabled.
+and `luck`. Luck affects the number and weighting of cards offered on each level-up.

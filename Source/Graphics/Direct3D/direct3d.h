@@ -75,7 +75,7 @@ int32_t dx_limit(uint32_t key);
 void dx_texture(uint32_t id, uint32_t kind);
 void dx_texture_delete(uint32_t);
 bool dx_is_texture(uint32_t);
-void dx_storage(uint32_t id, uint32_t levels, uint32_t format, uint32_t w, uint32_t h, uint32_t d, uint32_t samples);
+void dx_storage(uint32_t id, uint32_t levels, uint32_t format, uint32_t w, uint32_t h, uint32_t d, uint32_t samples, bool writable);
 void dx_view(uint32_t id, uint32_t kind, uint32_t orig, uint32_t format, uint32_t mip, uint32_t levels, uint32_t layer, uint32_t layers);
 void dx_texture_buffer(uint32_t id, uint32_t format, uint32_t buffer);
 uint32_t dx_level(uint32_t id, uint32_t mip, uint32_t key);

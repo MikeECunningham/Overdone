@@ -9,10 +9,9 @@
 namespace DifficultyDirector {
 using CampaignEquipment::Mix;
 constexpr int EscortPrice = 2;
-constexpr int AllOptions = (1 << OptionCount) - 1;
 
 inline bool Valid(Plan plan, int allowed) {
-    if (plan < 0 || plan != FromWords(int(plan & 0x0fffffff), Drills(plan))) return false;
+    if (plan < 0 || plan != FromWords(int(plan & BaseMask), Drills(plan))) return false;
     for (int i = 0; i < OptionCount; ++i) {
         int n = Rank(plan, Option(i));
         if (n > limits[i] || (n && !(allowed & (1 << i)))) return false;
@@ -63,7 +62,7 @@ struct Offer {
     int price, weight;
 };
 
-inline std::vector<Offer> Stock(int battery, int budget, int options, uint32_t state, int prices) {
+inline std::vector<Offer> Stock(int battery, int budget, int options, uint32_t state, int prices, int ceiling = Fixed) {
     std::vector<Offer> stock;
     // If extra bodies are disabled the one eligible fighter can spend
     // the whole budget. Keep the normal multi-unit price table compact.
@@ -81,12 +80,24 @@ inline std::vector<Offer> Stock(int battery, int budget, int options, uint32_t s
             Plan seen[5] = {};
             for (int i = 0; i < 5; ++i) {
                 const int points = std::min(budget - base, allowances[i]);
-                const Plan plan = Buy(points, mask, Mix(state + uint32_t(kind * 31 + item + 1 + i)), prices);
+                const Plan plan = Buy(points, mask, Mix(state + uint32_t(kind * 31 + item + 1 + i)), prices, ceiling);
                 if (std::find(seen, seen + 5, plan) == seen + 5) {
                     seen[i] = plan;
                     stock.push_back({{kind, item, plan, -1}, base + Cost(plan, prices), item < 0 ? 3 : 1});
                 }
                 if (points == budget - base) break;
+            }
+            // A full promotion must be a real alternative to several stat
+            // purchases. Random baskets rarely buy three ranks in a row,
+            // and a Gentle Insane promotion exceeds the normal sample cap.
+            if (mask & (1 << Archetype)) {
+                for (int rank = Hardcore; rank <= std::min(ceiling, Insane); ++rank) {
+                    const Plan plan = Plan(rank) << Shift(Archetype);
+                    const int cost = Cost(plan, prices);
+                    if (cost < 0 || cost > budget - base) break;
+                    if (std::find(seen, seen + 5, plan) == seen + 5)
+                        stock.push_back({{kind, item, plan, -1}, base + cost, item < 0 ? 2 : 1});
+                }
             }
         }
     }
@@ -96,12 +107,12 @@ inline std::vector<Offer> Stock(int battery, int budget, int options, uint32_t s
 // Maximize spending, then draw among equally affordable choices in stock
 // order. Table size is bounded by offer prices and the crowding curve, even
 // for the largest possible input budget.
-inline std::vector<Unit> Shop(int seed, int battery, int wave, int budget, int options, int quote = -1) {
+inline std::vector<Unit> Shop(int seed, int battery, int wave, int budget, int options, int quote = -1, int ceiling = Fixed) {
     if (budget < 1 || (quote != -1 && !DirectorRates::Valid(quote))) return {};
     const int count_rate = DirectorRates::Get(quote, DirectorRates::Count);
     uint32_t state = WaveSeed(seed, battery, wave) + 1u;
     auto next = [&] { state += 0x9e3779b9u; return Mix(state); };
-    const auto stock = Stock(battery, budget, options, state, quote);
+    const auto stock = Stock(battery, budget, options, state, quote, ceiling);
     std::vector<int> prices, extra;
     for (const auto& item : stock) prices.push_back(item.price);
     std::sort(prices.begin(), prices.end());

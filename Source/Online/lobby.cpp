@@ -2256,7 +2256,7 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
             BeginHonourCampaignSave(Engine::Instance()->save_file_);
         lobby_waiting_ = message.get("waiting", false).asBool();
         const auto& save_slot = message["save_slot"];
-        remote_lobby_save_slot_ = save_slot.isInt() && save_slot.asInt() >= 0 && save_slot.asInt() < SessionSaves::kSlots ? save_slot.asInt() : -1;
+        remote_lobby_save_slot_ = save_slot.isInt() && save_slot.asInt() >= 0 ? save_slot.asInt() : -1;
         lobby_mode_ = message.get("mode", "").asString(); lobby_campaign_ = message.get("campaign", "").asString();
         lobby_map_ = message.get("map", "").asString(); lobby_layout_ = ReadLayout(message); lobby_build_ = message.get("build", false).asBool();
         lobby_allow_all_pause_ = message.get("allow_all_pause", false).asBool();

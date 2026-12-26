@@ -20,7 +20,7 @@ def arena_stats_layout(ctx, small=False):
         seats = _rows(host)
         menu(f'LobbySetSelection("{ARENA}","{ARENA}","{ARENA_MAP}",false);LobbySetForceTeams(true);'
              + "".join(f'LobbySetPlayerTeam({seat["id"]},{1+i%2});' for i, seat in enumerate(seats))
-             + f'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_free_buffs",{int(free_choices)});LobbyStart();')
+             + f'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_levels",{int(free_choices)});LobbyStart();')
         _ready(host, ARENA_MAP)
 
     def separate(a, b):

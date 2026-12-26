@@ -1,4 +1,4 @@
-"""Check authoritative XP from ordinary character KO/life callbacks and both shop policies."""
+"""Check combat rewards from character knockouts under both shop policies."""
 import json
 import struct
 import time
@@ -32,14 +32,14 @@ def friendly_progression(ctx):
                  'if(choices.length()==2 && choices[0]=="Off" && choices[1]=="On") checks+=opts[i].key+" ";}'
                  'SetConfigValueString("test_xp_checks",checks);')
         checks = set(_probe(h, 'GetConfigValueString("test_xp_checks")').split())
-        common = {"shop", "free_buffs", "gain_damage", "gain_kill", "loss_damage", "loss_death", "local_handicaps"}
+        common = {"shop", "levels", "gain_damage", "gain_kill", "loss_damage", "loss_death", "local_handicaps"}
         mode_options = {"gain_checkpoint", "gain_round", "gain_match"}
         expected = common | ({"gain_round", "gain_match"} if arena else {"gain_checkpoint"})
         assert {key for key in common | mode_options if "progression_" + key in checks} == expected, checks
     def join_campaign(shared):
         _code(h, f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);')
         for key, value in (("progression",1),("progression_shop_heal",1),("progression_shared",shared),("progression_timer",0),
-                           ("progression_free_buffs",int(not shared))):
+                           ("progression_levels",int(not shared))):
             assert _probe(h,f'LobbySetModeSetting("{key}",{value})') == 'true'
         check_xp_options(arena=False)
         _code(h, 'LobbyStart();')
@@ -169,28 +169,28 @@ def friendly_progression(ctx):
     assert act(h,p1,'ready') and act(g,p2,'ready')
     wait(lambda: not view(h,p1).get("shop_open"),"both ready end shop")
     injure_guest()
-    wait(lambda: guest_vitals_match(lambda hp: hp < .99), "guest wound replicated before checkpoint rolls")
+    wait(lambda: guest_vitals_match(lambda hp: hp < .99), "guest wound replicated before level choices")
+    # Use a high-value hit to bank choices. The shop may co-exist with
+    # leveling, and a level pick must never debit a coin wallet.
+    pos = h.bridge.me()["pos"]
+    enemy = h.bridge.call("spawn", path="Data/Objects/IGF_Characters/IGF_GuardActor.xml",
+                          pos=[pos[0]+8,pos[1]+.25,pos[2]+8], teams="xp_test_enemy")["object_id"]
+    _code(h, "this_mo.static_char=true;", enemy)
+    _code(h, f"ProgressionReportHit({enemy},{avatar(h,p1)},4000.f,false);", "level")
+    wait(lambda: view(g,p2)["level_queue"] >= 30 and view(g,p2)["reward_pending"], "several level choices queued")
     before_free = wallet(g,p2)
-    # Exercise real weighted draws. Drain the guest's preceding hands to reach the
-    # first one containing the consumable, including any from authored checkpoints.
-    def claim_free_restore():
-        for batch in range(16):
-            _code(h, f"for(int i=1;i<=16;++i) ProgressionCheckpoint({batch * 16}+i,9000);", "level")
-            expected = data(h,p2)["ledger"]["reward_generation"]
-            wait(lambda: data(g,p2)["ledger"]["reward_generation"] == expected, "guest receives checkpoint draws")
-            hand = view(g,p2)
-            while hand["reward_pending"]:
-                keys = [c["id"] for c in hand["reward_cards"]]
-                choice = "restore_health" if "restore_health" in keys else keys[0]
-                token = hand["reward_generation"]
-                assert data(g,p2,action="reward",key=choice,generation=token)["submitted"]
-                wait(lambda: view(g,p2)["reward_generation"] != token, "exactly one guest hand consumed")
-                if choice == "restore_health":
-                    return
-                hand = view(g,p2)
-        raise AssertionError("no restore in 256 injured guest checkpoint rolls")
-    claim_free_restore()
-    wait(lambda: guest_vitals_match(lambda hp: hp >= .999), "a free restore heals the remote owner and proxy")
+    for _ in range(30):
+        hand = view(g,p2)
+        keys = [c["id"] for c in hand["reward_cards"]]
+        choice = "restore_health" if "restore_health" in keys else keys[0]
+        token = hand["reward_generation"]
+        assert data(g,p2,action="reward",key=choice,generation=token)["submitted"]
+        wait(lambda: view(g,p2)["reward_generation"] != token, "exactly one guest choice consumed")
+        if choice == "restore_health":
+            break
+    else:
+        raise AssertionError("no restore in 30 level choices")
+    wait(lambda: guest_vitals_match(lambda hp: hp >= .999), "a level reward heals the remote owner and proxy")
     assert wallet(h,p2) == wallet(g,p2) == before_free
     end()
     join_campaign(1)
@@ -202,7 +202,7 @@ def friendly_progression(ctx):
     before = wallet(h,p1)
     assert not act(g,p2,'buy','damage')
     assert act(h,p1,'buy','damage')
-    wait(lambda: wallet(g,p2)[0]==before[0]-32, "host pays 16 XP for each of two shared stat recipients")
+    wait(lambda: wallet(g,p2)[0]==before[0]-32, "host pays 16 coins for each of two shared stat recipients")
     assert sum(p["damage"] for p in data(h,p1)["ledger"]["players"]) == 2
     other_actor = avatar(g,p2)
     _code(g, "permanent_health=.5f;temp_health=.5f;blood_health=1;block_health=1;", other_actor)
@@ -218,17 +218,17 @@ def friendly_progression(ctx):
     end()
     _code(h,f'LobbySetSelection("{ARENA}","{ARENA}","{ARENA_MAP}",false);')
     for key,value in (("progression",1),("progression_gain_damage",1),("progression_loss_damage",1),
-                      ("progression_gain_kill",0),("progression_timer",1)):
+                      ("progression_gain_kill",0),("progression_shared",0),("progression_timer",1)):
         assert _probe(h,f'LobbySetModeSetting("{key}",{value})')=='true'
     check_xp_options(arena=True)
     assert _probe(h, 'LobbyGetModeSetting("progression_shop")') == "1"
-    assert _probe(h, 'LobbyGetModeSetting("progression_free_buffs")') == "0"
-    assert _probe(h, 'LobbySetModeSetting("progression_shop",0) && LobbySetModeSetting("progression_free_buffs",1)') == "true"
-    wait(lambda: _probe(g, 'LobbyGetModeSetting("progression_shop") == 0 && LobbyGetModeSetting("progression_free_buffs") == 1') == "true",
-         "guest sees free upgrades enabled independently of the paid shop")
+    assert _probe(h, 'LobbyGetModeSetting("progression_levels")') == "0"
+    assert _probe(h, 'LobbySetModeSetting("progression_shop",0) && LobbySetModeSetting("progression_levels",1)') == "true"
+    wait(lambda: _probe(g, 'LobbyGetModeSetting("progression_shop") == 0 && LobbyGetModeSetting("progression_levels") == 1') == "true",
+         "guest sees levels enabled independently of the coin shop")
     assert _probe(g, 'LobbySetModeSetting("progression_shop",1)') == "false"
-    assert _probe(h, 'LobbySetModeSetting("progression_shop",1) && LobbySetModeSetting("progression_free_buffs",0)') == "true"
-    wait(lambda: _probe(g,'LobbyGetModeSetting("progression_gain_damage")') == "1", "host XP settings reach guest")
+    assert _probe(h, 'LobbySetModeSetting("progression_shop",1) && LobbySetModeSetting("progression_levels",0)') == "true"
+    wait(lambda: _probe(g,'LobbyGetModeSetting("progression_gain_damage")') == "1", "host reward settings reach guest")
     assert _probe(g,'LobbySetModeSetting("progression_loss_death",1)') == "false"
     _code(h,'LobbyStart();')
     for inst in (h,g): _ready(inst)
@@ -241,7 +241,7 @@ def friendly_progression(ctx):
     time.sleep(.3)
     assert wallet(h,p1)==(held,before)
     _code(g,'ko_shield=0;TakeDamage(0.2f);',avatar(g,p2))
-    wait(lambda: wallet(h,p1)[1]>before,"actual remote victim's post-shield damage awards pooled Arena XP")
+    wait(lambda: wallet(h,p1)[1]>before,"actual remote victim's post-shield damage awards pooled Arena coins")
     earned=wallet(h,p1)[1]-before
     before_bleed=wallet(h,p1)[1]
     _code(g,f'attacked_by_id={avatar(g,p1)};TakeDelayedBloodDamage(.2f);attacked_by_id=this_mo.GetID();'
@@ -293,10 +293,10 @@ def progression_handicaps(ctx):
             for _ in range(16):
                 state = guest.bridge.status()
                 slot = zlib.crc32(struct.pack("<i", seat), state["ui_nav_window_id"])
-                if state["ui_nav_id"] == zlib.crc32(b"XP handicap", slot):
+                if state["ui_nav_id"] == zlib.crc32(b"Defeat handicap", slot):
                     return
                 press(direction)
-        raise AssertionError(f"Could not focus the guest's slot {seat} XP handicap checkbox")
+        raise AssertionError(f"Could not focus the guest's slot {seat} Defeat handicap checkbox")
 
     def wallet(peer, seat):
         v = peer.bridge.call("progression", actor=seat)["view"]
@@ -357,7 +357,7 @@ def progression_handicaps(ctx):
     assert _probe(host, 'LobbyGetModeSetting("progression_loss_death")') == "0"
     launch()
     character(second, "attacked_by_id=-1;CutThroat();SetKnockedOut(_dead);")
-    wait(lambda: wallet(guest, second)[0] > 0, "defeat credits committed XP with death loss disabled")
+    wait(lambda: wallet(guest, second)[0] > 0, "defeat credits banked coins with death loss disabled")
     grant, pooled = wallet(guest, second)
     assert pooled == 0 and wallet(host, first) == wallet(host, host_id) == (0, 0)
     character(second, "SetKnockedOut(_dead);")

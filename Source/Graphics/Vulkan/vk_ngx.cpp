@@ -14,11 +14,18 @@
 
 #ifdef OG_DLSS
 
+#include <Graphics/Direct3D/ngx_bridge.h>
 #include <Graphics/graphics.h>
 #include <Internal/config.h>
 #include <Internal/filesystem.h>
 #include <Internal/modid.h>
 #include <Compat/fileio.h>
+#include <Graphics/render_backend.h>
+#include <SDL.h>
+#ifndef _WIN32
+#include <codecvt>
+#include <locale>
+#endif
 
 #ifdef _MSC_VER
 #pragma warning(push, 0)
@@ -69,6 +76,12 @@ void NGXLog(const char* message, NVSDK_NGX_Logging_Level level, NVSDK_NGX_Featur
 }
 
 const NVSDK_NGX_FeatureCommonInfo* CommonInfo() {
+#ifdef OG_NGX_LIBRARY_DIR
+    // NGX retains this list. Always use the absolute, local SDK path.
+    static const wchar_t* const paths[] = {L"" OG_NGX_LIBRARY_DIR};
+    common_info.PathListInfo.Path = paths;
+    common_info.PathListInfo.Length = 1;
+#endif
     static const bool log = config["dlss_log"].toNumber<bool>();  // (diagnostics: NGX's log in ours)
     if (log) {
         common_info.LoggingInfo.LoggingCallback = &NGXLog;
@@ -133,7 +146,17 @@ bool Start() {
         LOGI << "DLSS: not an NVIDIA GPU" << std::endl;
         return false;
     }
+#ifdef _WIN32
     s.data_path = UTF16fromUTF8(GetWritePath(CoreGameModID));
+#else
+    // NGX accepts wchar_t strings on Linux too, where they are UTF-32.
+    try {
+        s.data_path = std::wstring_convert<std::codecvt_utf8<wchar_t> >().from_bytes(GetWritePath(CoreGameModID));
+    } catch (const std::range_error&) {
+        LOGW << "DLSS: invalid data directory encoding" << std::endl;
+        return false;
+    }
+#endif
     NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, kEngineVersion, s.data_path.c_str(),
                                                               VkBackend::Instance(), VkBackend::PhysicalDevice(), VkBackend::Device(),
                                                               vkGetInstanceProcAddr, vkGetDeviceProcAddr, CommonInfo(), NVSDK_NGX_Version_API);
@@ -160,7 +183,7 @@ bool Start() {
         NVSDK_NGX_Parameter_GetI(s.params, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver);
         NVSDK_NGX_Parameter_GetI(s.params, NVSDK_NGX_Parameter_SuperSampling_FeatureInitResult, &init_result);
         LOGW << "DLSS: not available here (init result 0x" << std::hex << (unsigned)init_result << std::dec
-             << (needs_driver ? ", needs a newer driver" : "") << "; is nvngx_dlss.dll beside the game?)" << std::endl;
+             << (needs_driver ? ", needs a newer driver" : "") << "; check the DLSS runtime directory)" << std::endl;
         Shutdown();
         s.tried = true;
         return false;
@@ -170,7 +193,7 @@ bool Start() {
     int rr = 0;
     NVSDK_NGX_Parameter_GetI(s.params, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &rr);
     s.rr_available = rr != 0;
-    LOGI << "DLSS Ray Reconstruction: " << (s.rr_available ? "available" : "not available (is nvngx_dlssd.dll beside the game?)") << std::endl;
+    LOGI << "DLSS Ray Reconstruction: " << (s.rr_available ? "available" : "unavailable (check the Ray Reconstruction runtime)") << std::endl;
     return true;
 }
 
@@ -349,7 +372,22 @@ bool Requested() {
     return mode >= 2 && mode <= 6;  // (Temporal::kDLAA .. kDLSSUltraPerformance)
 }
 
+namespace {
+const void* LoadGL(const char* symbol) { return SDL_GL_GetProcAddress(symbol); }
+}  // namespace
+
+void ShutdownInterop() {
+    og_ngx_shutdown();
+}
+
+bool Included() { return true; }
+
 bool DlssAvailable() {
+    if (!UseVulkan()) {
+        if (UseDirect3D() ? VkBackend::VendorID() != 0x10de : !SDL_GL_GetCurrentContext()) return false;
+        return og_ngx_available(UseDirect3D(), GetWritePath(CoreGameModID).c_str(),
+                                config["dlss_log"].toNumber<bool>(), LoadGL);
+    }
     if (!s.tried && VkBackend::Ready()) {
         Start();
     }
@@ -362,6 +400,18 @@ bool RrAvailable() {
 
 bool EvaluateDlss(const DlssFrame& f) {
     const bool rr = f.ray_reconstruction;
+    if (!UseVulkan()) {
+        const InteropFrame pass = {{f.color, f.depth, f.motion, f.output},
+                                   {f.render_width, f.render_height},
+                                   {f.output_width, f.output_height},
+                                   {f.jitter_x, f.jitter_y},
+                                   {f.motion_scale_x, f.motion_scale_y},
+                                   f.quality,
+                                   static_cast<uint32_t>(std::max(0, f.preset)),
+                                   f.reset ? 1u : 0u,
+                                   f.frame_ms};
+        return !rr && og_ngx_draw(&pass);
+    }
     if (!DlssAvailable() || (rr && !s.rr_available)) {
         return false;
     }
@@ -481,6 +531,8 @@ void AppendDeviceExtensions(VkInstance instance, VkPhysicalDevice physical, cons
     (void)extensions;
 }
 
+bool Included() { return false; }
+
 bool DlssAvailable() {
     static bool logged = false;
     if (!logged) {
@@ -489,6 +541,8 @@ bool DlssAvailable() {
     }
     return false;
 }
+
+void ShutdownInterop() {}
 
 bool RrAvailable() {
     return false;

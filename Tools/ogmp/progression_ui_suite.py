@@ -1,16 +1,17 @@
-"""Two couch seats browse separately, bank XP, buy upgrades and equip in the shared shop."""
+"""Two couch seats browse separately, bank coins, buy upgrades and equip in the shared shop."""
 import json
 import time
 from pathlib import Path
 
 from .campaign_scaling_suite import CAMPAIGN, RENDER_KEYS
+from .mode_settings_suite import _resume
 from .newcampaign_local_suite import FIRST, _join_pad, _probe, _ready, _skip
 from .scenarios import script_errors
 
 
-def progression_free_buff_ui(ctx):
+def progression_level_ui(ctx):
     """Checkpoint hands accept keyboard and D-pad input independently of the paid shop."""
-    host = ctx.instance("progression_free_buff_ui", width=1024, height=720,
+    host = ctx.instance("progression_level_ui", width=1024, height=720,
                         keys={**RENDER_KEYS, "mp_port": "28614", "player_invincible": "true", "tutorials": "false"})
     bridge = host.bridge
 
@@ -61,7 +62,7 @@ def progression_free_buff_ui(ctx):
     _join_pad(host, 0, 2)
     script(f'SetControllerPlayer(0);LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
            'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_shop",1);'
-           'LobbySetModeSetting("progression_free_buffs",1);LobbySetModeSetting("progression_shared",0);'
+           'LobbySetModeSetting("progression_levels",1);LobbySetModeSetting("progression_gain_checkpoint",1);LobbySetModeSetting("progression_shared_xp",0);LobbySetModeSetting("progression_shared",0);'
            'LobbySetModeSetting("progression_shop_heal",1);LobbySetModeSetting("progression_timer",0);LobbyStart();', "menu")
     _ready(host, FIRST)
     _skip(host)
@@ -76,12 +77,10 @@ def progression_free_buff_ui(ctx):
     for player in roster:
         player["luck"] = 50
     path.write_text(json.dumps(saved))
-    script("SessionLoad(2);")
-    wait(lambda: bridge.status()["online"]["lobby_waiting"] and not bridge.status()["level_loaded"], "roster restored")
-    script("SetControllerPlayer(0);LobbyStart();", "menu")
+    _resume(host, 2, context=None)
     _ready(host, FIRST)
     _skip(host)
-    script("ProgressionCheckpoint(31);")
+    script("ProgressionCheckpoint(29);ProgressionCheckpoint(30);ProgressionCheckpoint(31);")
     wait(lambda: len(panels()) == 2 and all(p.get("page") == "reward" for p in panels()), "both checkpoint hands")
     rows = panels()
     assert all(not p["shop"] and len(p["visible_cards"]) == len(set(p["visible_cards"])) == 4 for p in rows), rows
@@ -107,7 +106,7 @@ def progression_free_buff_ui(ctx):
     check_choice(p2, rows[1]["visible_cards"][1], second)
     script("ProgressionCheckpoint(31);")
     assert not data(p1)["view"]["reward_pending"] and not data(p2)["view"]["reward_pending"]
-    script("ProgressionCheckpoint(32);")
+    script("ProgressionCheckpoint(32);ProgressionCheckpoint(33);ProgressionCheckpoint(34);")
     wait(lambda: all(p.get("page") == "reward" for p in panels()), "next checkpoint offers new hands")
     before_keypad = data(p1)
     second_card = panels()[0]["visible_cards"][1]
@@ -121,7 +120,7 @@ def progression_free_buff_ui(ctx):
         assert bridge.call("progression", actor=actor, action="ready")["submitted"]
     wait(lambda: panels()[1].get("page") == "reward", "unclaimed hand resumes when paid shop closes")
     assert data(p2)["view"]["reward_generation"] == remaining
-    assert not data(p1)["view"]["reward_pending"], "end shop unexpectedly awarded another free hand"
+    assert not data(p1)["view"]["reward_pending"], "closing the shop unexpectedly offered another level choice"
     assert not script_errors(host), script_errors(host)
     return {"passed": True, "metrics": {"keyboard_slots": [4,2], "controller_slot": 2}, "notes": []}
 
@@ -174,7 +173,7 @@ def progression_ui(ctx):
                'LobbySetModeSetting("progression_shop_heal",1);LobbySetModeSetting("progression_timer",0);LobbyStart();', "menu")
         _ready(host, FIRST)
         _skip(host)
-        wait(lambda: len(rows()) == 2, "both seat XP readouts")
+        wait(lambda: len(rows()) == 2, "both seat coin readouts")
         pad(4)
         wait(lambda: bridge.status()["open_menu_players"] == [1], "P2 pause menu")
         script('OpenPersonalSettings();', "player_menu", local_player=1)
@@ -192,7 +191,7 @@ def progression_ui(ctx):
         wait(lambda: rows()[0]["display_pooled"] >= 1, "campaign kills fill purple pool")
         script("ProgressionBeginShop(false);")
         wait(lambda: all(r.get("shop") and r.get("focus") for r in rows()), "both independent shops open")
-        wait(lambda: rows()[0]["display_held"] > 0 and rows()[0]["display_pooled"] < .01, "commit animation transfers XP")
+        wait(lambda: rows()[0]["display_held"] > 0 and rows()[0]["display_pooled"] < .01, "commit animation transfers coins")
         baseline = rows()
         assert all(not row["columns"] and "heal_all" in row["visible_cards"] for row in baseline), baseline
         before = baseline[1]["display_held"]

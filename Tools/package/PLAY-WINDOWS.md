@@ -5,8 +5,8 @@
 3. Run **Overdone.exe**. The game looks up Steam and its libraries at startup.
 
 To change renderers, go to **Settings → Screen → Renderer** and restart.
-Choose **Vulkan** for ray tracing and upscaling. If the window stays
-blank, close it and launch again.
+Choose **Vulkan** for ray tracing. If the window stays blank,
+close it and launch again.
 
 If you can't reach the menu, open `Wolfire\OvergrowthOnline\Data\config.txt`
 under Documents and set `renderer: d3d11` or `renderer: gl`. The Direct3D

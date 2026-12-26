@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current release is **0.45.1**. See [VERSION](VERSION)
+The current release is **0.46.0**. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -86,6 +86,11 @@ In 0.45.1, Vulkan ray tracing skips scenery outside its draw range.
 This improves frame rates on densely wooded maps. Objects behind the
 camera can still cast shadows and appear in reflections. The network
 protocol remains **22**.
+
+In 0.46.0, Wolfire Survivors brings continuous spawns to Survival. Levels
+and shop purchases can run together. Dynamic archetype lets the Director
+promote enemies from Casual up to the selected difficulty. Manual saves
+now appear in a scrollable grid. Update the whole party to protocol **23**.
 
 ## Versioning
 

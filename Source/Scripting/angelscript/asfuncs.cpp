@@ -53,6 +53,7 @@
 #include <Graphics/textures.h>
 #include <Graphics/render_backend.h>
 #include <Graphics/Vulkan/vk_ngx.h>
+#include <Graphics/Vulkan/vk_ffx.h>
 #include <Graphics/Vulkan/vk_rt.h>
 #include <Graphics/sky.h>
 #include <Graphics/particles.h>
@@ -6174,6 +6175,9 @@ bool AS_Online_CampaignIsMainCharacter(int avatar) { return Online::Instance()->
 std::string AS_Online_CampaignWaitingText() { return Online::Instance()->CampaignWaitingText(); }
 void AS_Online_ChallengeEncounterBegin(const std::string& key) { Online::Instance()->ChallengeEncounterBegin(key); }
 void AS_CaptureEnemyDifficulty(bool new_match) { Online::Instance()->CaptureEnemyDifficulty(new_match); }
+int64_t AS_BuyEnemyUpgrades(int credits, int options, uint32_t seed, int prices) {
+    return DifficultyDirector::Buy(credits, options & DifficultyDirector::SessionOptions(), seed, prices, DifficultyDirector::SessionCeiling());
+}
 int AS_SurvivalDirectorOptions(int team, int& credits) { return Online::Instance()->SurvivalDirectorOptions(team, credits); }
 float AS_EnemyTacticsBoost(int id) { return Online::Instance()->EnemyTacticsBoost(id); }
 void AS_FreezeSurvivalEnemy(int id, bool allow_weapons) { Online::Instance()->FreezeSurvivalEnemy(id, allow_weapons); }
@@ -6193,8 +6197,8 @@ static void AS_ProgressionArenaRoundComplete(const CScriptArray& winners, const 
     const auto participants = ProgressionAvatars(roster);
     FriendlyProgression::ArenaWin(ProgressionAvatars(winners), false, &participants);
 }
-static void AS_ProgressionSurvivalClear(int battery, int wave, const CScriptArray& winners) {
-    FriendlyProgression::SurvivalClear(battery, wave, ProgressionAvatars(winners));
+static void AS_ProgressionSurvivalClear(int battery, int wave, const CScriptArray& winners, int spent) {
+    FriendlyProgression::SurvivalClear(battery, wave, ProgressionAvatars(winners), spent);
 }
 void AS_ProgressionArenaLoadouts() {
     SessionSaves::ArenaArmed();
@@ -6486,7 +6490,9 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("bool ProgressionBeginShop(bool final_level = false)", asFUNCTION(FriendlyProgression::BeginShop), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionArenaWin(const array<int> &in winners, bool match)", asFUNCTION(AS_ProgressionArenaWin), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionArenaRoundComplete(const array<int> &in winners, const array<int> &in roster)", asFUNCTION(AS_ProgressionArenaRoundComplete), asCALL_CDECL);
-    context->RegisterGlobalFunction("void ProgressionSurvivalClear(int battery, int wave, const array<int> &in winners)", asFUNCTION(AS_ProgressionSurvivalClear), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionBossChest(int team, int milestone)", asFUNCTION(FriendlyProgression::SurvivalBossChest), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ProgressionRecycleWeapon(int item, int team, int holder)", asFUNCTION(FriendlyProgression::RecycleSurvivalWeapon), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ProgressionSurvivalClear(int battery, int wave, const array<int> &in winners, int spent = 0)", asFUNCTION(AS_ProgressionSurvivalClear), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionReportRecovery(int victim)", asFUNCTION(FriendlyProgression::ReportRecovery), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionCheckpoint(int checkpoint = 0, int source = -1)", asFUNCTION(FriendlyProgression::Checkpoint), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionResetAttempt()", asFUNCTION(FriendlyProgression::ResetAttempt), asCALL_CDECL);
@@ -6533,7 +6539,7 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("string SessionArenaRestore()", asFUNCTION(SessionSaves::ArenaRestore), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_CaptureEnemyDifficulty(bool new_match = false)", asFUNCTION(AS_CaptureEnemyDifficulty), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_SurvivalDirectorOptions(int team, int &out credits)", asFUNCTION(AS_SurvivalDirectorOptions), asCALL_CDECL);
-    context->RegisterGlobalFunction("int64 Online_BuyEnemyUpgrades(int credits, int options, uint seed, int prices = -1)", asFUNCTION(DifficultyDirector::Buy), asCALL_CDECL);
+    context->RegisterGlobalFunction("int64 Online_BuyEnemyUpgrades(int credits, int options, uint seed, int prices = -1)", asFUNCTION(AS_BuyEnemyUpgrades), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int64 plan, int prices = -1)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);
     context->RegisterGlobalFunction("float Online_EnemyTacticsBoost(int actor)", asFUNCTION(AS_EnemyTacticsBoost), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_FreezeSurvivalEnemy(int avatar, bool allow_weapons = true)", asFUNCTION(AS_FreezeSurvivalEnemy), asCALL_CDECL);
@@ -7168,6 +7174,15 @@ bool AS_SupportsDirect3D() {
 #endif
 }
 
+// Probe only the requested effect. 0 absent, 1 unavailable, 2 ready.
+int AS_UpscalerSupport(int effect) {
+    if (effect == 1) {
+        if (!VkNgx::Included()) return 0;
+        return VkNgx::DlssAvailable() ? 2 : 1;
+    }
+    return effect == 2 && UseVulkan() && VkFfx::Available() ? 2 : 1;
+}
+
 int AS_RayTracingSupport() {
     int support = 0;
     if (UseVulkan()) {
@@ -7321,6 +7336,9 @@ void AttachConfig(ASContext* context) {
                                     asCALL_CDECL);
     context->RegisterGlobalFunction("bool SupportsDirect3D()",
                                     asFUNCTION(AS_SupportsDirect3D),
+                                    asCALL_CDECL);
+    context->RegisterGlobalFunction("int UpscalerSupport(int effect)",
+                                    asFUNCTION(AS_UpscalerSupport),
                                     asCALL_CDECL);
     context->RegisterGlobalFunction("int RayTracingSupport()",
                                     asFUNCTION(AS_RayTracingSupport),

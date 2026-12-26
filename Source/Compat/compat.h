@@ -33,7 +33,7 @@ void ShortenWindowsPath(std::string& str);
 void caseCorrect(char* path);
 std::string caseCorrect(const std::string& path);
 std::vector<std::string>& getSubdirectories(const char* basepath, std::vector<std::string>& mods);
-std::vector<std::string>& getDeepManifest(const char* basepath, const char* prefix, std::vector<std::string>& files);
+std::vector<std::string>& getDeepManifest(const char* basepath, const char* prefix, std::vector<std::string>& files, bool recursive = true);
 bool fileExist(const char* path);
 bool fileReadable(const char* path);
 

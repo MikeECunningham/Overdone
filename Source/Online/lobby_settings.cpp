@@ -7,12 +7,13 @@
 #include <random>
 
 namespace {
-// Keep legacy PvP saves readable, but never use their old co-op settings.
+// Levels work in every play mode. Scaling and shop intermissions need co-op rules.
 bool BlockCoopSetting(const Online& net, const std::string& key) {
     if (net.IsCampaignPlayMode() || net.IsSurvivalMode() || net.LobbyMode() == "com-wolfire-arena") return false;
     if (key.find('.') != std::string::npos)
         return key.find("og-online-scaling.") == 0 || key.find("og-online-progression.") == 0;
-    return key == "progression" || key.find("progression_") == 0 || key.find("challenge_") == 0;
+    return key == "progression_shop" || key == "progression_shared" || key == "progression_timer" ||
+           key.find("progression_shop_") == 0 || key.find("challenge_") == 0;
 }
 const ModInstance::LobbySetting* FindModeSetting(const std::string& stored_key, int* team_id = nullptr) {
     if (stored_key.compare(0,4,"pvp.") == 0) return PvPRules::Find(stored_key);

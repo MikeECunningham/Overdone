@@ -38,8 +38,8 @@ extern const char* phoenix_build_timestamp;
 
 namespace {
 // This number describes the wire format, independently of release/build tags.
-// Protocol 22 adds Director pricing, mod wallets and stat modifiers.
-constexpr int kOnlineProtocol = 22;
+// Protocol 23 sends individual enemy archetypes and level reward choices.
+constexpr int kOnlineProtocol = 23;
 
 std::vector<std::string> Split(const std::string& text, char separator) {
     std::vector<std::string> result;

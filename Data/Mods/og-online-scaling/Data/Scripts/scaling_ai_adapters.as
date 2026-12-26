@@ -32,7 +32,7 @@ void OnDirector(const JSONValue &in request, JSONValue &out edit) {
     int bonus = (party_rate * allies * grant + 1) / 2;
     edit["bonus"] = JSONValue(credits + bonus);
     edit["options"] = JSONValue(options);
-    array<string> categories = {"ai", "stats", "armor", "weapons", "count", "species"};
+    array<string> categories = {"ai", "stats", "armor", "weapons", "count", "species", "archetype"};
     for (uint i = 0; i < categories.length(); ++i)
         edit["prices"][categories[i]] = JSONValue(LobbyGetModeSetting("challenge_" + categories[i]));
 }
@@ -57,6 +57,15 @@ bool AdaptLevelHookFloat(int id, const string &in key, float &out value) {
 
 const array<string> drives = {"p_aio_jump_kicks", "p_aio_air_combat", "p_aio_feints", "p_aio_throwing"};
 const array<string> sliders = {"AI - Jump Kicks", "AI - Air Combat", "AI - Feints", "AI - Weapon Throwing"};
+
+// The optional mod controls its own base behavior on every preset. Only
+// amplify its tactical drives when this fighter qualifies for Insane. An
+// older replacement controller cannot attest to a per-fighter promotion.
+bool CanTrainOverhaul(MovementObject@ actor) {
+    if (!GetConfigValueBool("insane_ai")) return false;
+    if (LobbyGetModeSetting("challenge_dynamic_archetype") != 1) return true;
+    return actor.HasVar("campaign_archetype") && actor.GetIntVar("campaign_archetype") == 3;
+}
 
 void ApplyOverhaul(MovementObject@ actor, float boost) {
     ScriptParams@ source = ReadObjectFromID(actor.GetID()).GetScriptParams();
@@ -102,11 +111,12 @@ void ScanFighters() {
         string key = "" + id;
         Fighter@ state;
         fighters.get(key, @state);
-        if (boost <= 0.0f) {
-            if (state !is null && state.overhaul_applied) ApplyOverhaul(actor, 0.0f);
-            continue;
+        bool has_drives = boost > 0.0f && overhaul && actor.HasVar(drives[0]) && CanTrainOverhaul(actor);
+        if (!has_drives && state !is null && state.overhaul_applied) {
+            ApplyOverhaul(actor, 0.0f);
+            state.overhaul_applied = false;
         }
-        bool has_drives = overhaul && actor.HasVar(drives[0]);
+        if (boost <= 0.0f) continue;
         bool has_waits = dynamic_aggression && actor.HasVar("max_defense_wait") &&
                          actor.HasVar("group_fighting_wait") && actor.HasVar("defense_wait") && actor.HasVar("group_wait");
         if (!has_drives && !has_waits) continue;

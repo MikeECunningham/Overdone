@@ -8,37 +8,10 @@ import tempfile
 import time
 from pathlib import Path
 
-from .bridge import BridgeError
 from .campaign_scaling_suite import RENDER_KEYS
-from .mode_settings_suite import ARENA_MAP, SANDBOX_MAP, _code, _probe
+from .mode_settings_suite import ARENA_MAP, SANDBOX_MAP, _code, _probe, _resume
 from .newcampaign_local_suite import _ready, _rows
 from .scenarios import script_errors
-
-
-def _resume(host, slot, *guests):
-    # An unchanged party can go straight back into the match on Lichenthrope.
-    # Mark the old level after capture so a slow teardown cannot pass as a load.
-    _code(host, 'level.GetScriptParams().SetInt("pre_load_marker",1);'
-          f'SessionLoad({slot});', "level", "level_specific")
-
-    def loading():
-        status = host.bridge.status()
-        if status["online"]["lobby_waiting"] and not status["level_loaded"]:
-            if any(not p.bridge.status()["online"]["lobby_waiting"] or p.bridge.status()["level_loaded"]
-                   for p in guests):
-                return False
-            try:
-                _code(host, "LobbyStart();")
-            except BridgeError as err:
-                # The automatic route can cross this state during teardown.
-                if "no scriptable menu" in str(err):
-                    return False
-                raise
-            return True
-        return (status["level_loaded"] and not status["online"]["lobby_waiting"] and
-                _probe(host, 'level.GetScriptParams().HasParam("pre_load_marker")', "level") == "false")
-
-    host.bridge.wait(loading, 75, step=.15, what="saved party resumes or reopens its lobby")
 
 
 def survival_waves(ctx):

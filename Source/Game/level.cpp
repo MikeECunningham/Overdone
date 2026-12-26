@@ -901,13 +901,13 @@ void ASDirectorHooks(Level* level, const Json::Value& request, Json::Value& repl
 
 bool ASDirectorScaling() { return Online::Instance()->DifficultyScalingEnabled(); }
 void ASDirectorShop(int seed, int battery, int wave, int budget, int options, int prices, CScriptArray& rows) {
-    auto result = DifficultyDirector::Shop(seed, battery, wave, budget, options, prices);
+    auto result = DifficultyDirector::Shop(seed, battery, wave, budget, options & DifficultyDirector::SessionOptions(), prices, DifficultyDirector::SessionCeiling());
     rows.Resize(asUINT(result.size() * 5));
     auto* values = static_cast<int*>(rows.GetBuffer());
     for (const auto& unit : result) {
         *values++ = unit.kind;
         *values++ = unit.weapon;
-        *values++ = int(unit.upgrades & 0x0fffffff);
+        *values++ = int(unit.upgrades & DifficultyDirector::BaseMask);
         *values++ = unit.squad;
         *values++ = DifficultyDirector::Drills(unit.upgrades);
     }
@@ -922,6 +922,8 @@ void AttachDirector(ASContext* ctx) {
     ctx->RegisterGlobalFunction("int DirectorUnitPrice(int kind, int weapon = -1, int prices = -1)", asFUNCTION(DifficultyDirector::UnitPrice), asCALL_CDECL);
     ctx->RegisterGlobalFunction("int DirectorRank(int64 plan, int option)", asFUNCTION(DifficultyDirector::GetRank), asCALL_CDECL);
     ctx->RegisterGlobalFunction("int64 DirectorWithRank(int64 plan, int option, int rank)", asFUNCTION(DifficultyDirector::WithRank), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("int DirectorAllowedOptions()", asFUNCTION(DifficultyDirector::SessionOptions), asCALL_CDECL);
+    ctx->RegisterGlobalFunction("int64 DirectorActivePlan(int64 plan)", asFUNCTION(DifficultyDirector::SessionPlan), asCALL_CDECL);
     ctx->RegisterGlobalFunction("bool DirectorValid(int64 plan, int options)", asFUNCTION(DifficultyDirector::Valid), asCALL_CDECL);
     ctx->RegisterGlobalFunction("void DirectorShop(int seed, int battery, int wave, int budget, int options, int prices, array<int> &out rows)", asFUNCTION(ASDirectorShop), asCALL_CDECL);
 }

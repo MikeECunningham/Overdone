@@ -40,6 +40,19 @@ Campaign counts a wipe when all humans on the reference side go down.
 Survival counts a wave win when all surviving teams finish that wave and
 a wipe when the last team falls. Arena reports its own results.
 
+## Dynamic archetype
+
+Under **Difficulty → Scaling**, enable **Dynamic archetype** to make the
+selected difficulty a ceiling. Each enemy begins on Casual, moving and
+attacking at 80% of its usual speed. Players, companions and the game clock
+keep their normal speed. The first promotion restores normal speed.
+
+**Archetype promotions** sets the price curve. At Standard the cumulative
+prices for Hardcore, Expert and Insane are 2, 5 and 9 credits per fighter.
+Off keeps enemies on Casual. The Director can only buy Insane tactics
+when the host selects Insane and the fighter has reached that rank. With
+Dynamic archetype off, the preset applies immediately as usual.
+
 ## Purchase costs
 
 Each rate changes how fast the price rises. **Gentle** makes repeat
@@ -49,7 +62,8 @@ A purchased rank gives the same benefit at every rate.
 
 | Purchase | What gets more expensive |
 | --- | --- |
-| AI training | Additional training and tactical drills for the same fighter |
+| Archetype promotions | Advancing from Casual toward the selected difficulty |
+| AI training | Further training on one fighter, including tactical drills on Insane |
 | Combat stats | Further health, damage, throwing speed and throwing range ranks on that fighter |
 | Armor | Additional pieces on that fighter |
 | Weapons | Higher tiers above a dagger |
@@ -86,85 +100,127 @@ The readout lists actual equipment separately.
 
 ## Player progression
 
-The bundled **Friendly Progression** mod supplies the XP rules, shop and loadouts. It starts enabled in **Mods**. Each supported mode remembers its own **Progression** toggle.
+Turn on **Progression** in the lobby, then choose **Levels**, **Coin shop** or both.
+The two use separate balances. The same hit can earn XP and coins, and buying
+equipment leaves every level and queued choice intact. Levels also work in
+Sandbox and PvP, where there are no shop intermissions.
 
-Enable **Progression** under **Options** for Campaign, Arena or Survival. It works
-with either Traditional or Scaling difficulty. XP rewards use enemy species,
-spawn equipment and the selected difficulty. Scaling also considers the enemy's
-durability, outgoing damage and current run pressure.
+### Wolfire Survivors
 
-**XP shop** and **Free upgrade choice** are independent. The shop starts on
-and lets players spend committed XP between campaign levels, Arena matches or Survival batteries.
-With **Free upgrade choice** enabled, each new campaign checkpoint, Arena round
-end or Survival battery clear can offer a free upgrade. A successful roll
-offers one card at first. Luck ranks **3**, **9** and **18** increase the
-selection to two, three and four cards respectively, subject to availability.
-The draw keeps its size if you save or buy more Luck. Pick one with **1–4**
-or the matching numpad keys. On a controller, D-pad up, right, down and left
-choose cards 1, 2, 3 and 4 respectively. The other players can keep playing. Offers wait
-for their owner and saves retain outstanding choices with their slots.
+Choose **Survival → Wolfire Survivors** for continuous arrivals with Levels
+and a shared XP pool. The preset uses the same options as classic Survival.
+Switch **Spawn pattern** to **Batteries** to bring back waves, breaks and the
+chance to shop. Switching to **Continuous** leaves the coin shop setting
+intact. There is no break in which to open it.
 
-The shop and stats column show **Luck** only while **Free upgrade choice** is enabled.
-Existing Luck ranks carry over when the host turns the option back on.
-Luck starts at a 20% chance per roll. The first rank raises it to 24%. Each
-new rank adds a smaller bonus until rank 20, which adds one percentage point
-and brings the chance to 70%. Later ranks add one point each, reaching 100%
-at rank 50. Luck also increases the chance of drawing expensive upgrades.
-For each card, the game groups eligible upgrades by their current shop price and
-rolls a price first. Each successively higher price has a fraction
-`2^(-1 - 2 × price_gap / budget)` of the preceding price's weight. The Luck
-budget starts at 100 XP and reaches the first recruit’s price at rank 20.
-At starting Luck, a 50 XP gap gives the higher price one quarter of the lower
-price's weight. The game picks uniformly among upgrades at the winning price
-and removes the chosen card before drawing again.
-A player can improve both odds by buying Luck in the shop or taking
-it as a free upgrade. In independent mode each fighter rolls separately. In
-shared mode all participating humans and companion bots contribute their own
-Luck. If any roll succeeds, the host picks once for the team of one randomly
-selected successful fighter. That fighter's Luck sets the number of cards and
-the odds of drawing expensive upgrades. Two fighters at 20% give a 36% chance of a choice, and
-three give 48.8%. The HUD shows the combined chance for the connected roster.
+The first fighter arrives at deployment. The Director then has **20 seconds**
+between orders by default. It can spend points to cut the delay in half-second
+steps, down to ten seconds, or spend those points on the next fighter.
+**Spawns** sets the starting delay, the maximum reduction and the budget
+growth rate. In battery play, you can instead change the wave count, base
+interval and extra time per fighter. Both patterns have settings for spawn
+distance, boss frequency and strength, and how long enemy weapons last.
 
-These modes have independent checkboxes for damage dealt, kills, damage taken
-and defeat. Damage and kill rewards start enabled. The game multiplies
-earned XP by 1.25, leaving penalties, transfers and shop sales unchanged.
-For a 16 XP bounty, dealing a full health bar of damage earns 20 XP.
-Finishing that enemy earns another 20 XP if both rewards are enabled. The damage
-penalty costs 40% of a bounty per full health bar lost and draws from pooled
-XP down to zero. Defeat costs one bounty. It uses pooled XP first and takes
-any remainder from committed XP. For a 16 XP penalty with 10 XP pooled,
-the committed balance loses 6 XP.
+Every five minutes by default, a boss gets its own arrival. The Director cannot
+buy an earlier boss. Regular arrivals wait while a boss is alive. Previously
+spawned enemies stay in the fight. The first team to clear each boss milestone
+triggers an autosave and advances Scaling’s completion and performance settings.
+Other teams get their own rewards without increasing the difficulty again.
 
-With progression enabled, the host can select **XP handicap** on each human
-slot in the Players panel. A defeat awards that slot 1.25 times its defeat bounty in
-committed XP, including when **Lose XP on defeat** is enabled. Shared
-upgrades credit the team's wallet. The slot keeps its handicap when saved or
-reassigned. **Local leaders may set XP handicaps** lets each computer's
-designated leader edit its own players. This permission starts off.
+By default, enemy weapons in continuous play last 30 seconds outside enemy possession. In battery play the default is no time limit. Picking it up,
+throwing it or putting it on a belt keeps the same clock. Another enemy taking
+it resets the clock. At expiry it disappears and pays a quarter of its shop
+price in XP to its wielder or, for loose weapons, to the team it spawned against.
+A team without shared XP splits that loose weapon award. Equipment
+from the map and player purchases are exempt.
 
-**Campaign.** Purple XP is pending until a checkpoint or chapter victory banks
-it as green XP. A new checkpoint can also award a 31.25 XP bonus. A retry clears
-the pool left after defeat penalties. In independent mode, living teammates
-share credit for hostile kills. A downed spectator keeps their remaining XP
-while teammates continue. The paid shop opens between chapters when enabled. At campaign end the
-host can choose to loop, carrying upgrades, balances and difficulty into the first
-chapter. The host can resume a saved run through Continue or Load game.
+If there is no shop, the level-up cards only offer weapons that have room
+for an assignment. If you are carrying a borrowed weapon there, drop it or
+wait for it to expire to receive the assigned one.
 
-**Arena.** Combat XP goes straight into the green balance by default. When
-**Lose pooled XP on damage** or **Lose XP on defeat** is enabled, combat XP goes into the purple pool and
-the balance left at the end of each round banks automatically. The host can enable a
-31.25 XP round-win bonus and a 125 XP match-win bonus independently. Winning the
-deciding round with both enabled earns 156.25 XP. The paid shop opens once
-the match-win camera finishes. Players can carry pending free choices into the next round or match.
+### Levels and Luck
 
-**Survival.** A team banks its pooled XP when it clears its own enemies from a
-wave. With the respective rewards on, each wave pays 31.25 XP and a completed
-battery pays surviving teams another 125 XP. Free upgrades roll after the finishing
-camera at the start of the battery break. A full wipe opens the team scoreboard.
-The host can left-click to retry or right-click to return the party to the lobby.
-In Survival, a finite upgrade timer adds its seconds to the next battery
-countdown. Zero keeps the ordinary break. Players can shop until the first wave
-deploys, or mark themselves ready earlier. Infinite waits for players to finish.
+In continuous Survival the first three targets are **20, 40 and 60 XP**,
+then 20 more per level. With kill rewards on, the first credited defeat
+covers the entire opening target, even for a shared pool with individual
+choices. XP earned from damage carries into the next bar. Other modes
+start at **75 XP** and add 25 per level. Excess XP carries forward, even
+across several levels. Each level gives a small
+increase to basic stats, 0.25% of their base per level before purchased ranks.
+An XP penalty can empty the current bar. It cannot remove an earned level or a
+pending choice.
+
+Pick a card with **1–4** or the indicated D-pad direction. The cards sit at
+the bottom of your screen while play continues. Only the current choice has
+been rolled. If you wait until you have five choices, taking Luck on the first
+improves all four remaining draws. Luck starts at **6** for two cards. Reach
+**20** for three and **40** for four. Luck also narrows the odds gap between
+cheap and expensive upgrades. A card costs no coins regardless of its shop price.
+
+First targets for a team of three
+
+| XP pool | Who chooses | Continuous | Other modes |
+| --- | --- | --- | --- |
+| Individual | Each player chooses on earning their own level | 20 XP each | 75 XP each |
+| Shared | Each teammate gets a choice on the same level | 60 XP together | 225 XP together |
+| Shared with **Shared level choices** | The host picks for the next teammate in rotation | 20 XP together | 75 XP together |
+
+Companions count as teammates. When you choose individually, you also
+pick for your bots. Check the recipient above the cards. Your own hand takes
+priority on a tie. The next hand waits so it can use any change to Luck.
+A team with no human left can still give its bots automatic stat upgrades.
+Spectators count once they join the game. With shared choices the host picks
+in rotation and teammates contribute their Luck ranks to the same draw.
+
+### Boss chests
+
+With **Boss chests** on in Progression, the boss in either pattern also gives
+instant upgrades. A short receipt appears beside the action. You can leave a
+level choice open while collecting a chest. At starting Luck, the odds are
+91.5% for one upgrade, 7.5% for three and 1% for five. Luck improves the
+odds of both a larger chest and more expensive rewards. Each award uses
+the upgrades the recipient can still receive.
+
+Individual choices give every participant a chest, including companions.
+Shared choices give the team one chest and pass its contents around the
+roster. Chest rotation is separate from level choices. Boss chests can run
+even when Levels or kill XP are off.
+
+### Earning and keeping rewards
+
+Enable damage, kills, checkpoints and wins independently where available.
+A Director recruit pays for the actual points spent on its body, equipment,
+training, promotions and squad. Each point pays 10 XP for a full health bar
+of damage, plus 20 XP for a kill in continuous Survival or 10 XP for a kill
+elsewhere. Bosses double those amounts. The extra kill XP in continuous
+Survival leaves coin payouts unchanged. Win rewards
+start at 31.25 for a round and 125 for a match, with another 10% of the base
+per point spent. Wave rewards use that team's wave cost. Battery rewards use
+the sum of all its waves. Arena counts the upgrades bought for the fight.
+
+The **Defeat handicap** gives a human slot a defeat reward in place of its
+penalty. The host chooses these slots and can let local leaders edit their own
+players. A handicap reward banks its coins immediately. Defeat penalties spend
+unbanked coins first and then banked coins. Taking damage can only cost
+unbanked coins. Both losses respect the XP floor.
+
+**Campaign.** Checkpoints bank pending coins and can pay 31.25 extra. A retry
+restores the checkpoint, including the level bar and upgrade choices. Living
+allies share kill credit. The shop opens between chapters. At the end of a
+campaign the host can loop with the party's upgrades, balances and difficulty.
+
+**Arena.** Earned levels survive a defeat. If either loss setting is enabled,
+combat coins bank at round end. Otherwise they go straight into the wallet.
+The deciding round can pay both a round bonus and a match bonus. The shop
+opens after the match camera.
+
+**Survival.** Teams bank combat coins as they finish each wave. By default,
+every fifth battery ends with one boss per team. The shop follows the ten-second victory
+camera. A finite shop timer extends the next deployment countdown. Zero leaves
+the ordinary break and Infinite waits for readiness. An outstanding level
+choice waits behind the shop and never holds up the next battery. A full
+wipe opens the scoreboard. The host can left-click to retry or right-click
+to return the party to the lobby.
 
 The Survival director pays for each fighter, weapon, upgrade and squad escort
 from one budget. Each additional fighter costs more. After battery 11, the
@@ -177,6 +233,8 @@ up to two more through Endurance.
 Raiders search around a living player, narrowing their patrol over 75 seconds.
 After 45 seconds without engagement, the team's markers also reveal remaining
 enemies to its surviving companions, even if all human players are down.
+
+### Profiles and unlocks
 
 **Cosmetic progression** and **Non-cosmetic progression** are independent
 checkboxes in Settings → Mod settings → Friendly Progression. When either is enabled,
@@ -192,7 +250,7 @@ profile's remaining prizes.
 Profiles start with zero gameplay upgrades. On each fresh map the host combines
 the upgrades of participating humans across teams. Anyone in that lobby can use
 the combined pool for the map, including bots and late joiners. Unlocks first
-affect the shop and free upgrade choices at the next map start. Saved maps retain
+affect the shop and level choices at the next map start. Saved maps retain
 their original pool. Guests keep their progress and unlocks for the current
 session.
 
@@ -209,6 +267,8 @@ Cosmetic rolls use per-item weights of 32 for common, 16 for uncommon, 8 for
 rare, 3 for epic and 1 for legendary. Turning cosmetic progression off restores
 the profile's original outfits and weapon selections. Turning it on again
 restores the saved cosmetic collection.
+
+### Coin shop and equipment
 
 **Independent upgrades** give each player a wallet and an individual shop on
 their screen. Use the target selector for self or friendly bots. **Shared
@@ -235,14 +295,14 @@ The host can select **Force finish** beside Ready to close the shop for every se
 
 Fighters recover at each new level, match or battery by default. Equipment lists the shopper first and gives each teammate a separate section. In individual mode the dropdown selects whose upgrades to buy. In shared mode the host buys upgrades directly and can assign any team weapon to a teammate by selecting it in their section. Each purchased copy equips one fighter at a time.
 
-With **Shop healing** enabled, the button beside a teammate spends the shopper’s XP, or that team’s shared XP. **Heal All** spends available XP on the lowest health first and raises equally injured teammates together. **H** or **L2** heals the shopper in individual mode and activates Heal All in shared mode. A downed Survival teammate counts as fully injured and revives with the health paid for. With shop healing unavailable, downed members of surviving teams revive after shopping ends.
+With **Shop healing** enabled, the button beside a teammate spends the shopper’s coins, or that team’s shared coins. **Heal All** spends available coins on the lowest health first and raises equally injured teammates together. **H** or **L2** heals the shopper in individual mode and activates Heal All in shared mode. A downed Survival teammate counts as fully injured and revives with the health paid for. With shop healing unavailable, downed members of surviving teams revive after shopping ends.
 
 Companions and enemy AI hold position while the party shops. Shop shortcuts require a fresh press to perform a gameplay action after the shop closes.
 **Space** or **R2** toggles Ready. Chat suppresses both keyboard shortcuts.
 **E** or the controller’s confirm button activates the focused control. Stats, armor,
 one-handed weapons, two-handed weapons and character upgrades each start their
 own row. Each weapon section runs from cheapest to most expensive. Card
-colors change at 800, 1,000, 1,900 and 3,000 XP.
+colors change at 800, 1,000, 1,900 and 3,000 coins.
 Race unlocks and recruitment are in the Characters section.
 
 Each stat card shows the gain for its next rank. The gain decreases linearly
@@ -251,14 +311,14 @@ rank 20, while purchase prices continue to rise. Throw distance starts at +3.5% 
 tapers to +1% per rank. It extends both target acquisition and ballistic reach.
 Throw speed starts at +2.5% and tapers to +0.75% per rank. Both use the regular stat prices.
 
-| Purchase | XP | Effect |
+| Purchase | Coins | Effect |
 | --- | ---: | --- |
 | Bone health, flesh health, damage, speed | 16, 23, 34 for the first three ranks of each stat | Either health stat starts at +16%, damage at +12%, and speed at +6%. From rank 20 the respective gains are +4%, +3% and +1.5%. |
 | Fall resistance | Same prices as the other stats | The first rank reduces damage from a high-speed landing by about 10.7%. It also protects ragdolls during long descents. The character's authored fall multiplier still applies, and level death volumes enforce their map boundaries. |
 | Passive stealth | Same as other stats | Standing sight and hearing ranges shrink by 3.5% of base at rank 1 and by 0.125% per rank from rank 20 onward. |
 | Active stealth | Same as other stats | Crouched sight and hearing ranges shrink by 7% of base at rank 1 and by 0.25% per rank from rank 20 onward. |
-| Luck | Same prices as the other stats | Increases the chance of a free choice and improves the odds of drawing higher-priced upgrades |
-| Restore health | Up to 20 + 5 per completed campaign level, Arena round or Survival wave | The card shows current price / maximum XP. The most depleted of permanent, temporary, blood and block health determines the price, rounded to the nearest XP. Any injury costs at least 1 XP. A healthy fighter shows 0 XP. If your balance is smaller than the quote, you can spend it all to repair that fraction of each health pool and reduce ongoing bleeding. A free choice heals in full. |
+| Luck | Same prices as the other stats | Improves the odds of higher-priced cards. Adds a third choice at 20 and a fourth at 40. |
+| Restore health | Up to 20 + 5 per completed campaign level, Arena round or Survival wave | The card shows current price / maximum coins. The most depleted of permanent, temporary, blood and block health determines the price, rounded to the nearest coin. Any injury costs at least one coin. A healthy fighter shows 0 coins. If your balance is smaller than the quote, you can spend it all to repair that fraction of each health pool and reduce ongoing bleeding. Choosing Restore health on a level-up heals in full. |
 | Race unlock | 600 / 1,200 / 2,400 / 9,600 / 38,400 | Mouse, Rabbit, Cat, Dog and Wolf respectively. Companions start as rabbits. |
 | Wood | 80–125 | First shoulder, forearm or thigh guard |
 | Chitin | 160–600 | Second limb guard or first chest, back or head piece |
@@ -271,7 +331,7 @@ Throw speed starts at +2.5% and tapers to +0.75% per rank. Both use the regular 
 | Swords, rapiers and broadswords | 2,300 | Assign to a compatible hand or belt socket |
 | Spears and glaives, including Cinderbreathe variants | 3,000 | Assign to a compatible hand |
 | Recruit | 2,400 for the team's first | Starts at Casual AI. Subsequent recruits cost 2.25× the preceding price |
-| Train a bot | 1,800, 3,400, 10,000, then 15,000 | Hardcore, Expert, Insane, then Scaling. Insane adds Overhaul tactics. Scaling also earns XP and buys its lowest stat ranks at each shop |
+| Train a bot | 1,800, 3,400, 10,000, then 15,000 | Hardcore, Expert, Insane, then Scaling. Insane adds Overhaul tactics. Scaling also earns coins and buys its lowest stat ranks at each shop |
 
 Buy Mouse, Rabbit, Cat or Dog in any order. Wolf becomes available once
 the same fighter owns all four other races. Their starting race counts.
@@ -298,9 +358,9 @@ break, available purchased weapons return to their assigned fighters. A
 surviving carrier keeps a captured weapon. Unpurchased drops stay on the floor,
 and a Survival save records where the party left its loot.
 
-Both HUD readouts start disabled. Turn them on in Settings → Game. The stats column shows each player’s armor. The green bar shows banked XP as a share of the projected final balance, which includes the estimated reward from remaining enemies. The purple bar shows pending XP against the estimated reward for the current encounter. Both bars display the actual balance for the player or shared team.
+Both HUD readouts start disabled. Turn them on in Settings → Game. The stats column shows each player’s armor. The green bar shows banked coins as a share of the projected final balance, which includes the estimated reward from remaining enemies. The purple bar shows pending coins against the estimated reward for the current encounter. Both bars display the actual balance for the player or shared team.
 
-All eight stat cards keep their neutral Common appearance at every rank.
+All stat cards keep their neutral Common appearance at every rank.
 Active stealth reduces detection range while crouched and passive stealth
 applies otherwise. Bone health reduces blunt damage and extends resistance to a choke. Flesh health reduces blood loss from hits and bleeding. Damage improves the fighter’s attack multiplier, including choke strength.
 
@@ -315,7 +375,7 @@ drops and pickups and stay out of resale. Other carried weapons sell for 25%
 of the category price. The host can use **Sell floor trash** in Equipment or
 press **F** or **Square** (**X** on Xbox) from either shop tab to sell loose
 weapons across the map for 10% of their combined price. Fractional weapon
-prices round up to whole XP. The same rounding applies to a carried weapon
+prices round up to whole coins. The same rounding applies to a carried weapon
 sale or the combined floor sale before splitting it. Individual mode divides the proceeds among connected human players across all teams,
 including local split-screen players. Shared mode credits the host team’s pool.
 Existing saves merge variant purchases and pending reward cards into the same
@@ -348,7 +408,7 @@ item XML and thumbnail paths.
 
 Choose `main` or `off` for the shop grouping and automatic placement preference. Price families are `dagger`,
 `stick`, `tool`, `machete`, `staff`, `spear`, `sword`, `hammer` and
-`broadsword`. Use `shop="false"` to exclude a category from new purchases, upgrade unlock rolls and free offers. Category rarity colors the shop unlock. Skin rarity ranges
+`broadsword`. Use `shop="false"` to exclude a category from new purchases, upgrade unlock rolls and level choices. Category rarity colors the shop unlock. Skin rarity ranges
 from 0 (common) to 4 (legendary) and determines the cosmetic roll weight.
 Each physical item path can belong to one category. Skin files share the
 representative's gameplay declarations, including mass, grip, reach, line

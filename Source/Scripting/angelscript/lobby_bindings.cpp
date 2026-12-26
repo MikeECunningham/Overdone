@@ -74,7 +74,7 @@ CScriptArray* LobbyOptionsFor(const std::string& placement) {
             if (online->SinglePlayerSetup() && (option.key == "progression_local_handicaps" ||
                 (option.key == "progression_timer" && !online->IsSurvivalMode()))) continue;
             if (option.trait || (online->IsCompetitive() &&
-                (mod->session.feature=="progression" || mod->session.feature=="scaling" || option.key=="og-online-deathmatch.ffa"))) continue;
+                                 (mod->session.feature == "scaling" || option.key == "og-online-deathmatch.ffa"))) continue;
             if (option.placement != placement || !online->ModeSettingAvailable(option.modes)) continue;
             const auto* parent = &option;
             size_t depth = 0;
@@ -158,6 +158,7 @@ bool BeginHost(bool local_only) {
     return true;
 }
 bool ManageSaves() { return !Online::Instance()->IsActive() || (Online::Instance()->IsHosting() && IsHost()); }
+int SaveNewCard() { return ManageSaves() ? SessionSaves::SaveNew() : -1; }
 bool SaveCard(int slot) { return ManageSaves() && SessionSaves::Save(slot); }
 bool DeleteCard(int slot, const std::string& image) { return ManageSaves() && SessionSaves::Delete(slot, image); }
 bool LoadCard(int slot) { return ManageSaves() && SessionSaves::Load(slot); }
@@ -726,6 +727,8 @@ void AttachLobby(ASContext* context) {
     LOBBY_FN("bool SessionWalletDiscard(const string &in, const string &in, const string &in)", SessionMods::WalletDiscard);
     LOBBY_FN("bool SessionCanManageSaves()", ManageSaves);
     LOBBY_FN("bool SessionCanSave()", SessionSaves::CanWrite);
+    LOBBY_FN("string SessionSaveList()", SessionSaves::List);
+    LOBBY_FN("int SessionSaveNew()", SaveNewCard);
     LOBBY_FN("bool SessionSaveExists(int)", SessionSaves::Exists);
     LOBBY_FN("string SessionSaveCard(int,const string &in)", SessionSaves::Card);
     LOBBY_FN("bool SessionDelete(int,const string &in)", DeleteCard);

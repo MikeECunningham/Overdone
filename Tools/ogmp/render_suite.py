@@ -229,6 +229,49 @@ def render_check(ctx, scenes=None, battle=True, parallel=2):
     return {"passed": not fails, "metrics": m, "notes": fails}
 
 
+def gl_autosave(ctx, dlss=False):
+    """Exercise the window back buffer on the first frame of a local match.
+
+    A redirected Windows framebuffer can return a usable thumbnail *and*
+    issue GL_INVALID_OPERATION. Check the driver as well as the pixels.
+    """
+    from pathlib import Path
+    from PIL import Image
+    from .campaign_scaling_suite import RENDER_KEYS
+    from .mode_settings_suite import SANDBOX_MAP, _code, _main_play, _probe
+    from .party_suite import _deployed
+    from .scenarios import script_errors
+
+    game = ctx.instance("gl_autosave", width=1280, height=720, keys={
+        **RENDER_KEYS, "gl_debug": "1", "renderer": "gl", "hdr": "true",
+        "upscaler": "1" if dlss else "0", "upscaler_quality": "1",
+        "player_invincible": "true", "mp_port": "29812",
+    })
+    _main_play(game)
+    bridge = game.bridge
+    assert bridge.status()["renderer"] == "gl", "OpenGL test launched a different renderer"
+    if dlss:
+        assert _probe(game, "UpscalerSupport(1)") == "2", "Requires the local DLSS build and GL interop"
+    _code(game, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
+    assert _probe(game, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    _code(game, "StartSelectedLobbyMap();")
+    _deployed(game)
+    data = Path(game.writedir, "Data")
+    manifest = data / "SessionSaves/slot0.json"
+    bridge.wait(manifest.is_file, 45, what="initial local autosave")
+    key = json.loads(manifest.read_text())["image_id"]
+    with Image.open(data / "Textures/SessionSaves" / f"slot0-{key}.jpg") as image:
+        assert image.size == (256, 144)
+        assert max(hi - lo for lo, hi in image.getextrema()) > 20, "empty save thumbnail"
+    if dlss:
+        # Failed evaluation drops the active feature after the first draw.
+        assert _probe(game, "UpscalerSupport(1)", "level", "level_specific") == "2"
+    problems = bridge.call("gl_problems")
+    assert problems["alive"] and not problems["count"], problems
+    assert not script_errors(game), script_errors(game)
+    return {"passed": True, "metrics": {"dlss": dlss, "gl_errors": problems["count"]}, "notes": []}
+
+
 def gl_errors(ctx):
     m, fails = {}, []
     scenes = [(s, lvl, []) for s, lvl in RENDER_SCENES] + [("large_battle", "Data/Levels/" + BATTLE_MAP, [OVERHAUL])]

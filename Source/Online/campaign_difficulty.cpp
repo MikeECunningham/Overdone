@@ -43,6 +43,31 @@
 #include <sstream>
 #include <iomanip>
 
+int DifficultyDirector::SessionCeiling() {
+    auto* online = Online::Instance();
+    if (!online->DifficultyScalingEnabled() || !online->ModeSetting("challenge_dynamic_archetype")) return Fixed;
+    if (config["insane_ai"].toBool()) return Insane;
+    const float preset = config["game_difficulty"].toNumber<float>();
+    return preset >= 1.f ? Expert : preset >= .5f ? Hardcore
+                                                  : Casual;
+}
+
+float DifficultyDirector::WorldSpeed(float configured) {
+    // Casual's default slow motion becomes a per-opponent handicap. Preserve
+    // custom world speeds and the saved preset when leaving the session.
+    return configured == .8f && SessionCeiling() == Casual ? 1.f : configured;
+}
+
+DifficultyDirector::Plan DifficultyDirector::SessionPlan(Plan plan) {
+    return Constrain(plan, SessionCeiling(), config["insane_ai"].toBool());
+}
+
+int DifficultyDirector::SessionOptions() {
+    // Expert and Insane have the same numeric difficulty. Do not infer the
+    // archetype from an enemy's difficulty after scaling or training.
+    return AllowedOptions(config["insane_ai"].toBool()) | (SessionCeiling() > Casual ? 1 << Archetype : 0);
+}
+
 void ArmorProtection::ApplyMaterial(Object& mesh, int tier) {
     ScriptParam material;
     material.SetInt(tier);
@@ -313,6 +338,7 @@ struct CampaignDifficultyState {
     struct AppliedScale {
         std::array<float, 5> factors;
         uint8_t throw_ranks;
+        uint8_t archetype;  // zero inherits the preset, 1..4 are dynamic ranks
         uint16_t drills;
     };
     std::map<ObjectID, AppliedScale> applied;
@@ -352,9 +378,11 @@ DifficultyDirector::Plan DirectorOrder(MovementObject* actor) {
     if (!actor) return -1;
     auto* params = actor->GetScriptParams();
     if (!params->HasParam("Director Loadout")) return -1;
-    const auto plan = DifficultyDirector::FromWords(params->ASGetInt("Director Loadout"),
-                                                    params->HasParam("Director Drills") ? params->ASGetInt("Director Drills") : 0);
-    return DifficultyDirector::Valid(plan, DifficultyDirector::AllOptions) ? plan : -1;
+    int drills = 0;
+    if (params->HasParam("Director Drills"))
+        drills = params->ASGetInt("Director Drills");
+    const auto plan = DifficultyDirector::FromWords(params->ASGetInt("Director Loadout"), drills);
+    return DifficultyDirector::Valid(plan, DifficultyDirector::AllOptions) ? DifficultyDirector::SessionPlan(plan) : -1;
 }
 bool ApplyDirectorOrder(MovementObject* actor, CampaignDifficulty::Sample& unit) {
     const auto plan = DirectorOrder(actor);
@@ -374,9 +402,9 @@ DifficultyDirector::Plan Loadout(Online* online, MovementObject* actor, const Ca
         auto share = shares.find(actor->GetID());
         if (share != shares.end()) credits = share->second;
     }
-    int options = DifficultyDirector::Options(unit);
+    int options = DifficultyDirector::Options(unit) & DifficultyDirector::SessionOptions();
     if (Strength(actor) == CampaignDifficulty::Wolf) options &= ~(1 << DifficultyDirector::Armament);
-    return DifficultyDirector::Buy(credits, options, LoadoutSeed(online, actor), unit.rates);
+    return DifficultyDirector::Buy(credits, options, LoadoutSeed(online, actor), unit.rates, DifficultyDirector::SessionCeiling());
 }
 struct ArmorTemplate {
     int region;
@@ -804,8 +832,9 @@ void PublishArmor(Online* online, MovementObject* actor, int mask) {
     auto it = scales.find(actor->GetID());
     const uint16_t drills = it == scales.end() ? 0 : it->second.drills;
     const uint8_t throws = it == scales.end() ? 0 : it->second.throw_ranks;
-    online->ReceiveCampaignScale(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws, drills);
-    online->Send<OnlineMessages::CampaignScale>(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws, drills);
+    const uint8_t archetype = it == scales.end() ? 0 : it->second.archetype;
+    online->ReceiveCampaignScale(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws, drills, archetype);
+    online->Send<OnlineMessages::CampaignScale>(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws, drills, archetype);
 }
 ObjectID AddArmorPiece(Online* online, SceneGraph* graph, MovementObject* actor, const ArmorTemplate& piece, int material = 0) {
     auto* rigged = actor->rigged_object();
@@ -1339,7 +1368,7 @@ int Online::SurvivalDirectorOptions(int team, int& credits) const {
     unit.SetRates(DirectorRates::FromLobby(*this));
     unit.pressure = ModeChallengePressure();
     credits = DifficultyDirector::Credits(unit);
-    return DifficultyDirector::Options(unit);
+    return DifficultyDirector::Options(unit) & DifficultyDirector::SessionOptions();
 }
 
 float Online::EnemyTacticsBoost(ObjectID id) {
@@ -1435,21 +1464,30 @@ CampaignDifficulty::Sample Online::EnemyDifficultyFor(ObjectID id) const {
 static float ThrowRangeScale(uint8_t ranks) { return 1.f + .03f * (ranks & 15); }
 static float ThrowSpeedScale(uint8_t ranks) { return 1.f + .02f * (ranks >> 4); }
 
-void Online::ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions, float base, uint8_t throw_ranks, uint16_t drills) {
+void Online::ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions, float base, uint8_t throw_ranks, uint16_t drills, uint8_t archetype) {
     if (!std::isfinite(vitality) || !std::isfinite(damage) || !std::isfinite(armor) || !std::isfinite(ai) ||
         vitality < 0.75f || vitality > 6 || damage < 0.9625f || damage > 2 || armor < 0.975f || armor > 2 || ai < 0 || ai > 0.06f ||
         !std::isfinite(base) || (base != -1 && (base < 0 || base > 1)) ||
         armor_regions < -1 || armor_regions > CampaignEquipment::kAllRegions ||
-        !DifficultyDirector::ValidDrills(drills) || (throw_ranks & 15) > DifficultyDirector::limits[DifficultyDirector::ThrowDistance] ||
+        archetype > 4 || !DifficultyDirector::ValidDrills(drills) || (throw_ranks & 15) > DifficultyDirector::limits[DifficultyDirector::ThrowDistance] ||
         (throw_ranks >> 4) > DifficultyDirector::limits[DifficultyDirector::ThrowSpeed]) return;
     MovementObject* actor = Actor(Engine::Instance()->GetSceneGraph(), GetObjectID(character));
     if (!actor || !actor->HasFunction("void SetCampaignScaling(float, float, float, float)")) return;
-    if (IsPlayerCharacter(actor->GetID()) && !LobbyBot(this, actor->GetID()) && (vitality != 1 || damage != 1 || armor != 1 || ai != 0 || armor_regions > 0 || base >= 0 || throw_ranks || drills)) return;
+    if (IsPlayerCharacter(actor->GetID()) && !LobbyBot(this, actor->GetID()) && (vitality != 1 || damage != 1 || armor != 1 || ai != 0 || armor_regions > 0 || base >= 0 || throw_ranks || drills || archetype)) return;
     ASArglist args;
+    const int rank = std::min(int(archetype) - 1, DifficultyDirector::SessionCeiling());
+    base = DifficultyDirector::BaseFor(base, rank);
+    if (!config["insane_ai"].toBool() || (rank >= 0 && rank != DifficultyDirector::Insane)) drills = 0;
+    if (actor->ASHasVar("campaign_archetype")) actor->ASSetIntVar("campaign_archetype", rank);
+    // Remote puppets don't run the host's AI polling loop. Refresh their
+    // attack hooks too, so a promotion or demotion takes effect immediately.
+    const bool refresh = rank != DifficultyDirector::Fixed && actor->HasFunction("void AIORefreshSettings()");
+    if (!refresh && actor->ASHasVar("aio_settings_next")) actor->ASSetFloatVar("aio_settings_next", 0.f);
     if (actor->ASHasVar("aio_drills")) actor->ASSetIntVar("aio_drills", drills);
     if (actor->ASHasVar("campaign_base_difficulty")) actor->ASSetFloatVar("campaign_base_difficulty", base);
     args.Add(vitality); args.Add(damage); args.Add(armor); args.Add(ai);
     actor->as_context->CallScriptFunction("void SetCampaignScaling(float, float, float, float)", &args);
+    if (refresh) actor->as_context->CallScriptFunction("void AIORefreshSettings()");
     if (actor->ASHasVar("scaling_throw_distance")) actor->ASSetFloatVar("scaling_throw_distance", ThrowRangeScale(throw_ranks));
     if (actor->ASHasVar("scaling_throw_speed")) actor->ASSetFloatVar("scaling_throw_speed", ThrowSpeedScale(throw_ranks));
     if (armor_regions >= 0 && actor->ASHasVar("campaign_armor_regions")) actor->ASSetIntVar("campaign_armor_regions", armor_regions);
@@ -1559,9 +1597,9 @@ Json::Value Online::ProgressionEncounterScope(ObjectID viewer) const {
                 if (!source || Strength(candidate) < Strength(source)) source = candidate;
         if (!source) continue;
         const uint32_t seed = CampaignEquipment::ExtraSeed(GetOriginalID(current->originals.front()), GetOriginalID(current->hotspot), current->goal, slot);
-        int options = DifficultyDirector::Options(sample);
+        int options = DifficultyDirector::Options(sample) & DifficultyDirector::SessionOptions();
         if (Strength(source) == CampaignDifficulty::Wolf) options &= ~(1 << DifficultyDirector::Armament);
-        const auto purchases = DifficultyDirector::Buy(allocation.Share(allocation.originals + slot), options, seed, sample.rates);
+        const auto purchases = DifficultyDirector::Buy(allocation.Share(allocation.originals + slot), options, seed, sample.rates, DifficultyDirector::SessionCeiling());
         const auto factors = DifficultyDirector::Factors(purchases);
         const auto plan = DifficultyDirector::Equipment(purchases, seed, 0);
         const double intensity = .32 * DifficultyDirector::Rank(purchases, DifficultyDirector::Protection);
@@ -1711,6 +1749,7 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
             return true;
         }), encounter.extras.end());
     }
+    const int ceiling = DifficultyDirector::SessionCeiling();
     auto apply = [&](MovementObject* actor, bool hostile) {
         auto unit = hostile && (IsSurvivalMode() || IsCompetitive()) ? EnemyDifficultyFor(actor->GetID()) : sample;
         if (hostile) ApplyDirectorOrder(actor, unit);
@@ -1720,11 +1759,16 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         const uint8_t throws = DifficultyDirector::Rank(plan, DifficultyDirector::ThrowDistance) |
                                (DifficultyDirector::Rank(plan, DifficultyDirector::ThrowSpeed) << 4);
         const auto factors = scale_fighter ? DifficultyDirector::Factors(plan) : CampaignDifficulty::Factors();
-        const float base = scale_fighter && actor->ASHasVar("campaign_base_difficulty") ? unit.base : -1.f;
+        const int rank = scale_fighter && ceiling >= 0 && actor->ASHasVar("campaign_archetype")
+                             ? std::min(ceiling, DifficultyDirector::Rank(plan, DifficultyDirector::Archetype))
+                             : DifficultyDirector::Fixed;
+        const uint8_t archetype = uint8_t(rank + 1);
+        const float base = scale_fighter && actor->ASHasVar("campaign_base_difficulty") ? DifficultyDirector::BaseFor(unit.base, rank) : -1.f;
         const std::array<float, 5> values = {{factors.vitality, factors.damage, factors.armor, factors.ai, base}};
         auto old = state.applied.find(actor->GetID());
         const char* names[] = {"campaign_vitality_mult", "campaign_damage_mult", "campaign_armor_mult", "campaign_ai_bonus"};
         bool installed = (!actor->ASHasVar("campaign_base_difficulty") || actor->ASGetFloatVar("campaign_base_difficulty") == base) &&
+                         (!actor->ASHasVar("campaign_archetype") || actor->ASGetIntVar("campaign_archetype") == rank) &&
                          (!actor->ASHasVar("aio_drills") || actor->ASGetIntVar("aio_drills") == drills);
         installed = installed && (!actor->ASHasVar("scaling_throw_distance") || actor->ASGetFloatVar("scaling_throw_distance") == ThrowRangeScale(throws)) &&
                     (!actor->ASHasVar("scaling_throw_speed") || actor->ASGetFloatVar("scaling_throw_speed") == ThrowSpeedScale(throws));
@@ -1732,14 +1776,22 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
             installed = installed && actor->ASHasVar(names[i]) && std::fabs(actor->ASGetFloatVar(names[i]) - values[i]) < 0.00001f;
         // Character ResetGlobals can run after the level's reset message. A
         // cached send does not prove the host's new script has installed it.
-        if (old != state.applied.end() && old->second.factors == values && old->second.throw_ranks == throws && old->second.drills == drills && installed) return;
+        if (old != state.applied.end() && old->second.factors == values && old->second.throw_ranks == throws && old->second.drills == drills && old->second.archetype == archetype && installed) return;
         if (!hostile && old == state.applied.end()) return;
-        ReceiveCampaignScale(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, -1, base, throws, drills);
+        // Record the actual purchase, including AI drills that cannot be
+        // inferred from visible equipment or vitality. Survival has an
+        // all-inclusive invoice for each recruit already.
+        if (!IsSurvivalMode()) {
+            auto* params = actor->GetScriptParams();
+            if (plan || params->HasParam("Director Upgrade Spend"))
+                params->ASSetInt("Director Upgrade Spend", std::max(0, DifficultyDirector::Cost(plan, unit.rates)));
+        }
+        ReceiveCampaignScale(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, -1, base, throws, drills, archetype);
         // Persistent scale messages coalesce by actor. Keep the current mask
         // with newer stats so a late join never loses its armor protection.
         const int armor_regions = actor->ASHasVar("campaign_armor_regions") ? actor->ASGetIntVar("campaign_armor_regions") : 0;
-        Send<OnlineMessages::CampaignScale>(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, armor_regions, base, throws, drills);
-        state.applied[actor->GetID()] = {values, throws, drills};
+        Send<OnlineMessages::CampaignScale>(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, armor_regions, base, throws, drills, archetype);
+        state.applied[actor->GetID()] = {values, throws, archetype, drills};
     };
     int active_hostiles = 0;
     for (Object* object : graph->movement_objects_) {
@@ -1881,9 +1933,9 @@ Json::Value HUDProfile(const HUDContext& ctx, const Encounter* encounter, bool f
         uint32_t seed = actor ? LoadoutSeed(ctx.online, actor) : 0;
         if (generated && encounter && !encounter->originals.empty())
             seed = CampaignEquipment::ExtraSeed(ctx.online->GetOriginalID(encounter->originals.front()), ctx.online->GetOriginalID(encounter->hotspot), encounter->goal, slot-originals);
-        int options = DifficultyDirector::Options(sample);
+        int options = DifficultyDirector::Options(sample) & DifficultyDirector::SessionOptions();
         if (Strength(actor) == CampaignDifficulty::Wolf) options &= ~(1 << DifficultyDirector::Armament);
-        auto purchases = DifficultyDirector::Buy(encounter ? allocation.Share(slot) : DifficultyDirector::Credits(sample), options, seed, sample.rates);
+        auto purchases = DifficultyDirector::Buy(encounter ? allocation.Share(slot) : DifficultyDirector::Credits(sample), options, seed, sample.rates, DifficultyDirector::SessionCeiling());
         auto predicted = DifficultyDirector::Factors(purchases);
         const HUDFactors values = forecast || !actor ? HUDFactors{{predicted.vitality,predicted.damage,1,predicted.ai}} : InstalledHUDFactors(actor);
         Json::Value row;
@@ -2055,6 +2107,7 @@ std::string Online::DifficultyHUDSnapshot() {
     result["party"]["budget_rate"] = applied.Rate(DirectorRates::Party);
     const char* categories[] = {"ai", "stats", "armor", "weapons", "count", "species"};
     for (int i = 0; i < 6; ++i) result["prices"][categories[i]] = applied.Rate(DirectorRates::Field(i));
+    result["prices"]["archetype"] = applied.Rate(DirectorRates::Archetype);
     result["party"]["ai_rate"] = applied.Rate(DirectorRates::AI);
     result["party"]["pending_ai_rate"] = ctx.Rate(DirectorRates::AI);
     result["party"]["ai_enabled"] = applied.ai_enabled;
@@ -2158,7 +2211,11 @@ std::string Online::DifficultyHUDSnapshot() {
     current_line += " | " + HUDGear(live);
     if (live["ai_varied_actors"].asInt() > 0) current_line += " AI+" + HUDNumber(live["factors"]["ai"]["max"].asDouble() * 100, 1) + "%";
     lines.append(current_line);
-    std::string next_line = IsSurvivalMode() ? "Next wave" : arena ? "Next match" : ctx.campaign ? "Next save" : "Next load";
+    const bool continuous = IsSurvivalMode() && ModeSetting("og-online-survival.continuous");
+    std::string next_line = continuous ? "Next arrival" : IsSurvivalMode() ? "Next wave"
+                                                      : arena              ? "Next match"
+                                                      : ctx.campaign       ? "Next save"
+                                                                           : "Next load";
     next_line += std::string(next ? " est ~" : " est (rabbit) ~") + HUDNumber(result["next"]["threat"].asDouble(), 1) + "x | " + HUDMods(result["next"]);
     if (next) next_line += extras(result["next"]["extras_expected"].asInt());
     lines.append(next_line);
@@ -2168,8 +2225,9 @@ std::string Online::DifficultyHUDSnapshot() {
     };
     if (master) {
         driver("Time", rates["time"].asInt());
-        driver(IsSurvivalMode() ? "Batteries" : arena ? "Matches"
-                                                      : "Levels",
+        driver(continuous ? "Bosses" : IsSurvivalMode() ? "Batteries"
+                                   : arena              ? "Matches"
+                                                        : "Levels",
                completion_rate);
         driver(performance_mode == 1 ? "On win" : performance_mode == 2 ? "On loss"
                                                                         : "Forced 50/50",
@@ -2542,13 +2600,16 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
         if (actor->ASHasVar("progression_throw_distance")) actor->ASSetIntVar("progression_throw_distance", build.throw_distance);
         if (actor->ASHasVar("progression_throw_speed")) actor->ASSetIntVar("progression_throw_speed", build.throw_speed);
         const bool has_fall_rank = actor->ASHasVar("progression_fall_resistance");
-        if (actor->ASGetIntVar("progression_health") != build.bone_health ||
+        const int levels = progression ? FriendlyProgression::EarnedLevels(member.player_id) : 0;
+        const bool level_changed = actor->ASHasVar("progression_level") && actor->ASGetIntVar("progression_level") != levels;
+        if (level_changed || actor->ASGetIntVar("progression_health") != build.bone_health ||
             (actor->ASHasVar("progression_flesh_health") && actor->ASGetIntVar("progression_flesh_health") != build.flesh_health) ||
             (actor->ASHasVar("progression_damage") && actor->ASGetIntVar("progression_damage") != build.damage) ||
             (has_fall_rank && actor->ASGetIntVar("progression_fall_resistance") != build.fall_resistance) ||
             actor->ASGetIntVar("progression_speed") != build.speed || actor->ASGetIntVar("progression_ai") != ai ||
             actor->ASGetIntVar("progression_stealth_passive") != build.stealth_passive ||
             actor->ASGetIntVar("progression_stealth_active") != build.stealth_active) {
+            if (level_changed) actor->ASSetIntVar("progression_level", levels);
             actor->ASSetIntVar("progression_health", build.bone_health);
             if (actor->ASHasVar("progression_flesh_health")) actor->ASSetIntVar("progression_flesh_health", build.flesh_health);
             if (actor->ASHasVar("progression_damage")) actor->ASSetIntVar("progression_damage", build.damage);

@@ -29,7 +29,10 @@ void AppendDeviceExtensions(VkInstance instance, VkPhysicalDevice physical, cons
 // The settings ask for DLSS (config temporal_aa: DLAA or a DLSS mode): the instance is made for it
 bool Requested();
 // DLSS can run on this PC (NGX started on the first call; why not is logged once)
+bool Included();
 bool DlssAvailable();
+// Retire external shared images while their GL context or D3D device is current.
+void ShutdownInterop();
 // ... and DLSS Ray Reconstruction (NGX's DLSSD: nvngx_dlssd.dll beside the game)
 bool RrAvailable();
 

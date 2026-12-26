@@ -143,6 +143,9 @@ impl D11 {
         } else if d.format.block == 1 {
             flags |= D3D11_BIND_RENDER_TARGET.0
         }
+        if d.writable {
+            flags |= D3D11_BIND_UNORDERED_ACCESS.0;
+        }
         let flags = if read { 0 } else { flags as u32 };
         let format = d.format.storage();
         if d.volume() {
@@ -560,6 +563,63 @@ impl D11 {
     }
 }
 impl Device for D11 {
+    fn native(&self) -> super::upscale::NativeDevice {
+        super::upscale::NativeDevice::Eleven(self.device.clone())
+    }
+
+    fn resolve(
+        &mut self,
+        textures: [View; 4],
+        dispatch: &mut super::upscale::Dispatch<'_>,
+    ) -> Result {
+        let mut resources = [ptr::null_mut(); 4];
+        for (resource, view) in resources.iter_mut().zip(textures) {
+            *resource = self.texture(view.id)?.raw.as_raw();
+        }
+        // The prior motion-vector pass still has an RTV bound. Remove it
+        // before NGX reads it. Game draws bind the whole graphics pipeline.
+        self.used = [0; 2];
+        unsafe { self.ctx.ClearState() };
+        let result = dispatch(self.ctx.as_raw(), resources);
+        unsafe { self.ctx.ClearState() };
+        result
+    }
+
+    fn drain_external(&mut self) -> Result {
+        // Flush by itself doesn't mean the feature can be destroyed.
+        use std::time::{Duration, Instant};
+        let desc = D3D11_QUERY_DESC {
+            Query: D3D11_QUERY_EVENT,
+            MiscFlags: 0,
+        };
+        let event = object(|p| unsafe { self.device.CreateQuery(&desc, Some(p)) })?;
+        unsafe {
+            self.ctx.End(&event);
+            self.ctx.Flush();
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            // Preserve S_FALSE (the typed wrapper maps it to Ok). Passing
+            // no data asks for completion only, without reading a BOOL.
+            let hr = unsafe {
+                (self.ctx.vtable().GetData)(
+                    self.ctx.as_raw(),
+                    event.as_raw(),
+                    ptr::null_mut(),
+                    0,
+                    D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+                )
+            };
+            hr.ok().map_err(error)?;
+            if hr.0 == 0 {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("Timed out retiring Direct3D 11 upscaler work".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     fn occlusion(&mut self, op: Query) -> Result<Option<u64>> {
         match op {
             Query::Begin(name) => {

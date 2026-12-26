@@ -173,8 +173,16 @@ def party_late(ctx):
     _main_play(host)
     assert _probe(host, "LobbyOpenToNetwork()") == "true"
     _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
+          'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_levels",1);'
+          'LobbySetModeSetting("progression_shared_xp",1);LobbySetModeSetting("progression_shared_choices",0);'
           'LobbyPartyAction("arrivals",0,2);LobbyAddBot();StartSelectedLobbyMap();')
     _deployed(host)
+    owner = next(p["id"] for p in _rows(host) if p["host"])
+
+    def target():
+        return host.bridge.call("progression", actor=owner)["view"]["level_target"]
+
+    assert target() == 150, "the host and bot share one bar with two choices"
     _code(host, "due=the_time+3600;Publish();", "level", "level_specific")
     assert _probe(host, "!LobbyIsLocalOnly() || LobbyOpenToNetwork()", "level") == "true"
     guest = _machine(ctx, "viewer", 28886)
@@ -182,6 +190,7 @@ def party_late(ctx):
     _wait(host, lambda v: v["watching"], "late spectator", "level")
     _ready(guest, SANDBOX_MAP)
     seat, = _view(host, "level")["watching"]
+    assert target() == 150, "spectating must not increase the shared level cost"
     for game in (guest, host):
         assert _probe(game, "GetPlayerStates().length()", "level") == "2"
     guest.bridge.wait(lambda: _probe(guest, "watch_views.length()>0 && watch_views[0].target>=0",
@@ -189,6 +198,7 @@ def party_late(ctx):
     _action(host, "admit", 0, seat, "level")
     for game in (host, guest):
         _active(game, 3)
+    assert target() == 225, "the new fighter now receives a level choice"
     _code(host, "LobbyEndGame();", "level")
     for game in (host, guest):
         _returned(game)

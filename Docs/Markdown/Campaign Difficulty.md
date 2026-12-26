@@ -6,7 +6,7 @@ optional scaling factors together. These controls also appear under
 **Settings → Game → Difficulty**. Traditional gates every scaling factor Off
 while retaining its preferences for later use.
 
-When a compatible AI mod is installed and enabled, the bundled adapters use each fighter’s purchased training. **AI training** controls what those ranks cost. Overhaul 0.41.36 adjusts jump kicks, aerial combat, feints and weapon throws. Dynamic AI Aggression 1.5.1 shortens defensive and group waits. Smarter Deaths 1.2.5 shortens the recovery range for unconscious enemies and honors an explicit wake-up time set by the map. [Overhaul controls](Overhaul%20AI.md) · [Bundled adapters](../../Data/Mods/og-online-scaling/Data/Scripts/scaling_ai_adapters.as)
+When a compatible AI mod is installed and enabled, the bundled adapters use each fighter’s purchased training. **AI training** controls what those ranks cost. The Overhaul 0.41.36 adapter boosts jump kicks, aerial combat, feints and weapon throws only for Insane enemies. The separate mod still controls its own base behavior. Dynamic AI Aggression 1.5.1 shortens defensive and group waits. Smarter Deaths 1.2.5 shortens the recovery range for unconscious enemies and honors an explicit wake-up time set by the map. [Overhaul controls](Overhaul%20AI.md) · [Bundled adapters](../../Data/Mods/og-online-scaling/Data/Scripts/scaling_ai_adapters.as)
 
 ## A shared enemy budget
 
@@ -94,7 +94,7 @@ building during a fight takes effect at the next difficulty boundary. The
 
 Training can improve running speed and one of aggression, ground aggression
 or block follow-up. A fighter keeps its authored zero and maximum behavior
-settings. The Director can also buy individual tactical drills. Compatible
+settings. The Director can buy tactical drills only for Insane enemies. Compatible
 AI mods receive a training benefit for the same fighter.
 
 ## Reinforcement and story safeguards

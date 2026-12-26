@@ -289,6 +289,11 @@ SET(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 #Create subprojects that have their own CMakeLists
 ADD_SUBDIRECTORY(../Libraries/crunch-r319 crnlib)
+# Crunch tests WIN32 instead of the compiler-provided _WIN32. Ninja with
+# clang-cl does not inject the Visual Studio generator's WIN32 definition.
+IF(WIN32)
+    TARGET_COMPILE_DEFINITIONS(crnlib PRIVATE WIN32)
+ENDIF()
 ADD_SUBDIRECTORY(../Libraries/glad glad)
 set(ZSTD_BUILD_PROGRAMS Off)
 set(ZSTD_BUILD_STATIC ON)
@@ -494,32 +499,14 @@ MESSAGE(STATUS "Overgrowth Online release: ${OVERGROWTH_FORK_VERSION} (source ${
 
 FILE(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/Data)
 
-IF(UNIX)
-    ADD_CUSTOM_COMMAND( 
-        OUTPUT always
-        COMMAND echo > /dev/null
-    )
-    ADD_CUSTOM_COMMAND( 
-        OUTPUT ${SRCDIR}/Version/git_version.cpp
-        DEPENDS always
-        COMMAND printf 'const int none=-1\;\\nextern const int phoenix_build_id=%s\;\\nconst char* phoenix_platform=\"%s\"\;\\nconst char* phoenix_arch=\"%s\"\;\\nconst char* phoenix_git_version_string=\"%s\"\;\\nconst char* phoenix_build_timestamp=\"%s\"\;\\n' "${BUILD_ID}" "${OS_OUT}" "${ARCH_OUT}" "${GIT_VERSION}" "${BUILD_TIMESTAMP}" > '${SRCDIR}/Version/git_version.cpp'
-    )
-ELSEIF(WIN32)
-    ADD_CUSTOM_COMMAND( 
-        OUTPUT always
-        COMMAND echo
-    )
-    ADD_CUSTOM_COMMAND( 
-        OUTPUT ${SRCDIR}/Version/git_version.cpp
-        DEPENDS always
-        COMMAND echo const int none=-1\; extern const int phoenix_build_id=${BUILD_ID}\; const char* phoenix_platform=\"${OS_OUT}\"\; const char* phoenix_arch=\"${ARCH_OUT}\"\; const char* phoenix_git_version_string=\"${GIT_VERSION}\"\; const char* phoenix_build_timestamp=\"${BUILD_TIMESTAMP}\"\; > ${SRCDIR}/Version/git_version.cpp
-    )
-ELSE()
-    ADD_CUSTOM_COMMAND( 
-        OUTPUT ${SRCDIR}/Version/git_version.cpp
-        COMMAND ${CMAKE_COMMAND} -E copy "${SRCDIR}/Version/fallback_version.c" "${SRCDIR}/Version/git_version.cpp"
-    )
-ENDIF()
+# Local SDK and distributable builds can run side by side. Keep version
+# information in the individual build tree, even for read-only sources.
+set(version_cpp "${CMAKE_BINARY_DIR}/generated/git_version.cpp")
+if(UNIX OR WIN32)
+    configure_file("${SRCDIR}/Version/git_version.cpp.in" "${version_cpp}" @ONLY ESCAPE_QUOTES)
+else()
+    configure_file("${SRCDIR}/Version/fallback_version.c" "${version_cpp}" COPYONLY)
+endif()
 
 IF(LINUX)
     SET(BIN_RPATH "\$ORIGIN/${LIB_SUFFIX}")
@@ -942,7 +929,7 @@ IF(LINUX AND BUILD_OGDA) #Making Ogda linux only for now.
         ENDIF()
     ENDIF()
 
-    ADD_EXECUTABLE(Ogda ${SRCDIR}/Version/git_version.cpp ${OGDA_SRCS} )
+    ADD_EXECUTABLE(Ogda "${version_cpp}" ${OGDA_SRCS} )
     TARGET_INCLUDE_DIRECTORIES(Ogda PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
     TARGET_LINK_LIBRARIES(Ogda
@@ -1224,8 +1211,13 @@ IF(BUILD_OVERGROWTH)
         TARGET_LINK_LIBRARIES(OvergrowthWorker pthread)
     ENDIF()
 
-    ADD_EXECUTABLE(Overgrowth ${SRCDIR}/Version/git_version.cpp ${OVERGROWTH_SRCS} ${WIN_RESOURCE_FILE} )
+    ADD_EXECUTABLE(Overgrowth "${version_cpp}" ${OVERGROWTH_SRCS} ${WIN_RESOURCE_FILE} )
     TARGET_INCLUDE_DIRECTORIES(Overgrowth PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    IF(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        # SDL 2.0.20 must see clang-cl's intrinsic declarations before SDL_endian.h.
+        SET_PROPERTY(SOURCE "${SRCDIR}/UserInput/joystick.cpp" "${SRCDIR}/UserInput/keyTranslator.cpp"
+                     APPEND PROPERTY COMPILE_OPTIONS /FIintrin.h)
+    ENDIF()
     SET_TARGET_PROPERTIES(Overgrowth PROPERTIES
         OUTPUT_NAME ${OVERGROWTH_OUTPUT_NAME}
     )
@@ -1250,10 +1242,23 @@ IF(BUILD_OVERGROWTH)
     target_add_grouped_source(Overgrowth Editors)
     target_add_grouped_source(Overgrowth Game)
     target_add_grouped_source(Overgrowth MapGen)
+    # Keep proprietary SDK setup opt-in. Configure before choosing the Rust
+    # archive so each supported configuration links a single Rust runtime.
+    set(DLSS_SDK "" CACHE PATH "Local NVIDIA DLSS SDK checkout (Windows or Linux x86-64)")
+    option(OVERDONE_FETCH_DLSS "Get the pinned DLSS SDK under NVIDIA's SDK terms for a local build" OFF)
+    include("cmake/OverdoneDlss.cmake")
+    if(OVERDONE_FETCH_DLSS AND NOT DLSS_SDK)
+        overdone_fetch_ngx(DLSS_SDK)
+    endif()
+    if(DLSS_SDK)
+        overdone_check_ngx()
+    endif()
     # The same std-only generator is used by Lichenthrope. Windows includes
     # it in the renderer archive so the executable links just one Rust runtime.
     file(GLOB_RECURSE MAPGEN_RS CONFIGURE_DEPENDS "${SRCDIR}/MapGen/*.rs")
-    if(NOT WIN32)
+    if(LINUX AND DLSS_SDK)
+        overdone_linux_graphics(Overgrowth)
+    elseif(NOT WIN32)
         find_program(OVERDONE_RUSTC rustc HINTS "$ENV{HOME}/.cargo/bin")
         if(NOT OVERDONE_RUSTC)
             message(FATAL_ERROR "Install Rust 1.75 or newer to build the map generator")
@@ -1281,39 +1286,9 @@ IF(BUILD_OVERGROWTH)
             overdone_windows_shaders(Overgrowth)
         ENDIF()
     ENDIF()
-    # Overgrowth Online (TAA): DLAA/DLSS on the Vulkan renderer through NVIDIA's NGX SDK.
-    # The SDK isn't in this repository (NVIDIA's RTX SDK licence, not ours): DLSS_SDK is a
-    # copy of github.com/NVIDIA/DLSS; without it the game is built without DLSS
-    SET(DLSS_SDK "" CACHE PATH "NVIDIA's DLSS SDK (include/, lib/Windows_x86_64/), for DLAA and DLSS on Vulkan")
-    OPTION(OVERDONE_FETCH_DLSS "Set up local Windows DLSS under NVIDIA's SDK terms" OFF)
-    IF(OVERDONE_FETCH_DLSS)
-        IF(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-            MESSAGE(FATAL_ERROR "Use Visual Studio x64 for OVERDONE_FETCH_DLSS")
-        ENDIF()
-        INCLUDE("cmake/OverdoneDlss.cmake")
-        IF(DLSS_SDK STREQUAL "")
-            overdone_fetch_ngx(DLSS_SDK)
-        ENDIF()
-    ENDIF()
-    IF(WIN32 AND NOT DLSS_SDK STREQUAL "")
-        FOREACH(required IN ITEMS LICENSE.txt include/nvsdk_ngx_vk.h include/nvsdk_ngx_helpers_dlssd_vk.h
-                lib/Windows_x86_64/x64/nvsdk_ngx_d.lib lib/Windows_x86_64/rel/nvngx_dlss.dll
-                lib/Windows_x86_64/rel/nvngx_dlssd.dll)
-            IF(NOT EXISTS "${DLSS_SDK}/${required}")
-                MESSAGE(FATAL_ERROR "Incomplete DLSS_SDK. Missing ${DLSS_SDK}/${required}")
-            ENDIF()
-        ENDFOREACH()
-        MESSAGE(STATUS "DLSS: NGX SDK in ${DLSS_SDK}")
-        target_include_directories(Overgrowth PRIVATE "${DLSS_SDK}/include")
-        target_link_libraries(Overgrowth "${DLSS_SDK}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")  # (the plain signature, as the target's others)
-        target_compile_definitions(Overgrowth PRIVATE OG_DLSS=1)
-        add_custom_command(TARGET Overgrowth POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_SDK}/lib/Windows_x86_64/rel/nvngx_dlss.dll" "$<TARGET_FILE_DIR:Overgrowth>/"
-            # (Ray Reconstruction's, NGX's DLSSD: rt_rr)
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_SDK}/lib/Windows_x86_64/rel/nvngx_dlssd.dll" "$<TARGET_FILE_DIR:Overgrowth>/"
-            # (its licence goes with it: whoever passes the DLL on, under terms as protective)
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DLSS_SDK}/LICENSE.txt" "$<TARGET_FILE_DIR:Overgrowth>/nvngx_dlss_LICENSE.txt")
-    ENDIF()
+    if(DLSS_SDK)
+        overdone_link_ngx(Overgrowth)
+    endif()
     # Optional NRD SDK with embedded Vulkan shaders. VkNrd loads its shared
     # library on demand, so a missing runtime can fall back to the native filter.
     SET(NRD_SDK "" CACHE PATH "Built NVIDIA NRD SDK with Include/, _Bin/ and embedded SPIR-V")
@@ -1601,7 +1576,8 @@ IF(BUILD_OVERGROWTH)
         ENDIF()
         TARGET_LINK_LIBRARIES(Overgrowth
             ws2_32
-            openal32
+            shell32
+            OpenAL32
             opengl32
             libogg
             libvorbis

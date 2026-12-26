@@ -247,6 +247,10 @@ float p_ear_size;
 // when another player joins, or when difficulty is changed during a fight.
 int progression_throw_distance = 0, progression_throw_speed = 0;
 float scaling_throw_distance = 1.0f, scaling_throw_speed = 1.0f;
+// Level growth is separate from purchased ranks and never inflates shop prices.
+int progression_level = 0;
+float LevelGrowth(int levels) { return 1.0f + 0.0025f * float(max(0, levels)); }
+float LevelGrowth() { return LevelGrowth(progression_level); }
 int progression_health = 0, progression_flesh_health = 0, progression_damage = 0, progression_fall_resistance = 0, progression_speed = 0;
 int progression_stealth_passive = 0, progression_stealth_active = 0;
 int progression_ai = -1;
@@ -621,11 +625,11 @@ const float _shock_damage_multiplier = 0.1f;
 float ragdoll_descent_speed = 0.0f;
 
 float LongFallDamageScale(float downward_speed) {
-    if(progression_fall_resistance <= 0 || fall_death) return 1.0f;
+    if((progression_fall_resistance <= 0 && progression_level == 0) || fall_death) return 1.0f;
     // Ordinary knockdowns receive no protection. A ragdoll landing gains the
     // full reduction at the same descent speed that injures an upright fighter.
     float severity = min(1.0f, max(0.0f, 2.0f * downward_speed * fall_damage_mult / _shock_damage_threshold - 1.0f));
-    return mix(1.0f, ProgressionFallDamageMultiplier(progression_fall_resistance), severity);
+    return mix(1.0f, ProgressionFallDamageMultiplier(progression_fall_resistance) / LevelGrowth(), severity);
 }
 
 bool _draw_predict_path = true;
@@ -8533,7 +8537,8 @@ float StealthRangeMultiplier(MovementObject@ character) {
     string stat = crouched ? "progression_stealth_active" : "progression_stealth_passive";
     int rank = character.HasVar(stat) ? character.GetIntVar(stat) : 0;
     const float active_range = ProgressionStealthRange(rank);
-    return crouched ? active_range : mix(1.0f, active_range, 0.5f);
+    const int levels = character.HasVar("progression_level") ? character.GetIntVar("progression_level") : 0;
+    return (crouched ? active_range : mix(1.0f, active_range, 0.5f)) / LevelGrowth(levels);
 }
 
 void GetMatchingCharactersInArray(array<int> &in characters, array<int> &out matching_characters, uint16 flags) {
@@ -10657,13 +10662,13 @@ int DropWeapon() {
 }
 
 float ThrowRangeFactor() {
-    return scaling_throw_distance * ProgressionThrowDistance(progression_throw_distance) * PvPFactor("throw_distance");
+    return scaling_throw_distance * ProgressionThrowDistance(progression_throw_distance) * LevelGrowth() * PvPFactor("throw_distance");
 }
 
 float ThrowLaunchFactor() {
     // The PvP targeting distance is independent of physical launch speed.
-    return sqrt(scaling_throw_distance * ProgressionThrowDistance(progression_throw_distance)) *
-           scaling_throw_speed * ProgressionThrowSpeed(progression_throw_speed) * PvPFactor("throw_speed");
+    return sqrt(scaling_throw_distance * ProgressionThrowDistance(progression_throw_distance) * LevelGrowth()) *
+           scaling_throw_speed * ProgressionThrowSpeed(progression_throw_speed) * LevelGrowth() * PvPFactor("throw_speed");
 }
 
 vec3 CalcLaunchVel(vec3 start, vec3 end, float mass, vec3 vel, vec3 targ_vel, float &out time) {
@@ -15958,9 +15963,12 @@ void CampaignRememberAuthoredParameters() {
 
 void CampaignApplyAuthoredScaling() {
     if(!campaign_authored_valid) CampaignRememberAuthoredParameters();
-    p_damage_multiplier = campaign_authored_resistance / campaign_vitality_mult;
-    p_attack_damage_mult = campaign_authored_damage * campaign_damage_mult * ProgressionDamageMultiplier(progression_damage);
-    float movement_multiplier = pvp_speed * objective_run_multiplier * p_speed_mult * ProgressionSpeedMultiplier(progression_speed) * (1.0f + 3.0f * campaign_ai_bonus);
+    p_damage_multiplier = campaign_authored_resistance / (campaign_vitality_mult * LevelGrowth());
+    p_attack_damage_mult = campaign_authored_damage * campaign_damage_mult * ProgressionDamageMultiplier(progression_damage) * LevelGrowth();
+    // Dynamic Casual changes this fighter's own pace, leaving teammates,
+    // world physics, human input and spawn deadlines on the same clock.
+    float pace = !this_mo.controlled && campaign_archetype == 0 && aio_bot_rank < 0 ? 0.8f : 1.0f;
+    float movement_multiplier = pace * pvp_speed * objective_run_multiplier * p_speed_mult * ProgressionSpeedMultiplier(progression_speed) * LevelGrowth() * (1.0f + 3.0f * campaign_ai_bonus);
     run_speed = _base_run_speed * movement_multiplier;
     true_max_speed = _base_true_max_speed * movement_multiplier;
     // Restore all authored values first. AI scaling does not stack defense,
@@ -15969,7 +15977,7 @@ void CampaignApplyAuthoredScaling() {
     p_ground_aggression = campaign_authored_ground_aggression;
     p_block_skill = campaign_authored_block_skill;
     p_block_followup = campaign_authored_block_followup;
-    p_attack_speed_mult = campaign_authored_attack_speed;
+    p_attack_speed_mult = campaign_authored_attack_speed * pace;
     g_throw_counter_probability = campaign_authored_throw_counter;
     g_weapon_catch_skill = campaign_authored_weapon_catch;
     campaign_ai_tweak = 0;

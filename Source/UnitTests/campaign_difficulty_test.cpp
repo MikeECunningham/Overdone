@@ -60,11 +60,18 @@ void campaign_test::test<11>() {
         Plan plan = WithRank(0, option, limits[option]);
         ensure_equals(GetRank(plan, option), limits[option]);
         ensure(Valid(plan, 1 << option));
+        ensure_equals(Valid(plan, AllowedOptions(true)), option != Archetype);
+        ensure_equals(Valid(plan, AllowedOptions(false)), option < Judgment);
         ensure(!Valid(plan, AllOptions ^ (1 << option)));
         ensure_equals(WithRank(plan, option, 0), Plan(0));
         ensure_equals(WithRank(plan, option, limits[option] + 1), Plan(-1));
     }
-    ensure(!Valid(Plan(1) << 28, AllOptions));
+    const int ai = (1 << Training) | (AllOptions & ~AllowedOptions(false));
+    const Plan expert = Buy(100, ai & AllowedOptions(false), 99);
+    ensure_equals(Rank(expert, Training), limits[Training]);
+    ensure_equals(int(Drills(expert)), 0);
+    ensure(int(Drills(Buy(100, ai & AllowedOptions(true), 99))) != 0);
+    ensure(!Valid(Plan(1) << 30, AllOptions));
     ensure(!Valid(Plan(1) << 48, AllOptions));
     ensure_equals(UnitPrice(5, 0), -1);
     ensure_equals(UnitPrice(-1, -1), -1);
@@ -77,7 +84,7 @@ using namespace DifficultyDirector;
 CampaignDifficulty::Sample Policy(int income, int price) {
     CampaignDifficulty::Sample s;
     s.humans = 1;
-    s.SetRates(DirectorRates::Pack(price, price, price, price, price, price, income));
+    s.SetRates(DirectorRates::Pack(price, price, price, price, price, price, income, price));
     return s;
 }
 }  // namespace
@@ -158,7 +165,7 @@ template<> template<> void campaign_test::test<4>() {
 }
 
 template<> template<> void campaign_test::test<5>() {
-    for (int field = 0; field < 6; ++field) {
+    for (int field = 0; field <= DirectorRates::Archetype; ++field) {
         const int shift = 3 * field;
         int prices = Policy(2, 2).rates & ~(7 << shift);
         for (int i = 0; i < OptionCount; ++i) {
@@ -201,11 +208,12 @@ template<> template<> void campaign_test::test<7>() {
         const int prices = Policy(0, rate).rates;
         for (int credits = 0; credits <= 60; ++credits) {
             for (int seed = 0; seed < 24; ++seed) {
-                auto p = Buy(credits, AllOptions, seed, prices);
+                auto p = Buy(credits, AllOptions, seed, prices, Insane);
                 const int paid = Cost(p, prices);
                 ensure(paid >= 0 && paid <= credits);
-                ensure_equals(p, Buy(credits, AllOptions, seed, prices));
+                ensure_equals(p, Buy(credits, AllOptions, seed, prices, Insane));
                 for (int i = 0; i < OptionCount; ++i) {
+                    if (i >= Judgment && i < Archetype && Rank(p, Archetype) < Insane) continue;
                     auto next = WithRank(p, i, GetRank(p, i) + 1);
                     ensure(next < 0 || Cost(next, prices) > credits);
                 }
@@ -234,6 +242,38 @@ template<> template<> void campaign_test::test<8>() {
     }
 }
 
+template <>
+template <>
+void campaign_test::test<12>() {
+    const int quote = Policy(0, 2).rates;
+    const int promotions = 1 << Archetype;
+    const int drills = (1 << Archetype) - (1 << Judgment);
+    const int totals[] = {0, 2, 5, 9};
+    const int gentle = DirectorRates::Pack(2, 2, 2, 2, 2, 2, 0, 1);
+    const auto options = Stock(12, 18, AllOptions, 23, gentle, Insane);
+    ensure(std::any_of(options.begin(), options.end(), [](const Offer& o) {
+        return o.price == 18 && Rank(o.unit.upgrades, Archetype) == Insane;
+    }));
+    for (int ceiling = Casual; ceiling <= Insane; ++ceiling) {
+        Plan plan = Buy(100, promotions | drills, 17, quote, ceiling);
+        ensure_equals(Rank(plan, Archetype), ceiling);
+        ensure_equals(Drills(plan) != 0, ceiling == Insane);
+        ensure_equals(Constrain(plan, Expert, false), WithRank(0, Archetype, std::min(ceiling, int(Expert))));
+        ensure_equals(Constrain(plan, Fixed, false), Plan(0));
+        ensure_equals(Buy(100, drills, 17, quote, ceiling), Plan(0));
+        plan = Buy(100, promotions, 17, quote, ceiling);
+        ensure_equals(Cost(plan, quote), totals[ceiling]);
+        ensure_equals(BaseFor(.7f, ceiling), std::min(1.f, ceiling * .5f));
+        if (ceiling > Casual)
+            ensure_equals(Rank(Buy(totals[ceiling] - 1, promotions, 17, quote, ceiling), Archetype), ceiling - 1);
+    }
+    ensure_equals(BaseFor(.7f, Fixed), .7f);
+    ensure_equals(Buy(100, promotions, 17, quote, Fixed), Plan(0));
+    ensure_equals(Buy(100, promotions | drills, 17, Policy(0, 0).rates, Insane), Plan(0));
+    ensure_equals(Cost(WithRank(0, Archetype, 3), Policy(0, 4).rates), 5);
+    ensure_equals(Cost(WithRank(0, Archetype, 3), Policy(0, 1).rates), 17);
+}
+
 template<> template<> void campaign_test::test<9>() {
     const int quote = Policy(0, 1).rates;
     Plan ai = WithRank(WithRank(0, Training, 1), Judgment, 1);
@@ -244,8 +284,8 @@ template<> template<> void campaign_test::test<9>() {
     ensure_equals(Factors(ai).ai, .012f);
     ensure_equals(Factors(stats).damage, 1.025f);
     ensure(!DirectorRates::Valid(-1));
-    ensure(!DirectorRates::Valid(1 << 21));
-    for (int i = 0; i < 7; ++i) ensure(!DirectorRates::Valid(5 << (3 * i)));
+    ensure(!DirectorRates::Valid(1 << 24));
+    for (int i = 0; i <= DirectorRates::Archetype; ++i) ensure(!DirectorRates::Valid(5 << (3 * i)));
     ensure(Shop(2, 4, 1, 20, AllOptions, 5).empty());
     ensure(Shop(2, 4, 1, 0, AllOptions, quote).empty());
 }

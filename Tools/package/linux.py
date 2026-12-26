@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from check_content import ROOT, MOD, copy_overlay
+from check_content import ROOT, MOD, copy_overlay, require_public_renderer
 from notices import common_notices
 
 HERE = Path(__file__).resolve().parent
@@ -32,7 +32,7 @@ def config(build):
     for key, expected in {
         "CMAKE_BUILD_TYPE": "Release", "AUX_DATA": "",
         "ENABLE_STEAMWORKS": "OFF", "ENABLE_GAMENETWORKINGSOCKETS": "ON",
-        "NRD_SDK": "", "DLSS_SDK": "", "FIDELITYFX_SDK": "",
+        "NRD_SDK": "", "DLSS_SDK": "", "OVERDONE_FETCH_DLSS": "OFF", "FIDELITYFX_SDK": "",
     }.items():
         if settings.get(key, "").upper() != expected.upper():
             raise ValueError(f"Build with -D{key}={expected} for standalone Linux packages")
@@ -43,6 +43,7 @@ def config(build):
 
 def stage(build, out):
     settings = config(build)
+    require_public_renderer((build / CLIENT).read_bytes())
     git = ("git", "-C", ROOT)
     if text(*git, "status", "--porcelain", "--untracked-files=no"):
         raise ValueError("Commit the source and rebuild before staging")

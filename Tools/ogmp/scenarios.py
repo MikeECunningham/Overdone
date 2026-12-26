@@ -951,6 +951,8 @@ def _render(name, **kw):
 SCENARIOS["render_compare"] = _render("render_compare")
 SCENARIOS["render_capture"] = _render("render_compare", capture=True)
 SCENARIOS["gl_errors"] = _render("gl_errors")
+SCENARIOS["gl_autosave"] = _render("gl_autosave")
+SCENARIOS["gl_autosave_dlss"] = _render("gl_autosave", dlss=True)
 SCENARIOS["render_check"] = _render("render_check")
 SCENARIOS["render_quick"] = _render("render_check", scenes=["slaver_path"], battle=False)
 SCENARIOS["render_check_vk"] = _render("render_check_vk")
@@ -1254,6 +1256,20 @@ def _gui_navigation(ctx):
 SCENARIOS["gui_navigation"] = _gui_navigation
 
 
+def _slider_drag(ctx):
+    from .gui_navigation_suite import slider_drag
+    return slider_drag(ctx)
+
+
+def _pause_slider(ctx):
+    from .gui_navigation_suite import pause_slider
+    return pause_slider(ctx)
+
+
+SCENARIOS["slider_drag"] = _slider_drag
+SCENARIOS["pause_slider"] = _pause_slider
+
+
 def _single_player_menu(ctx):
     from .gui_navigation_suite import single_player_menu
     return single_player_menu(ctx)
@@ -1471,12 +1487,12 @@ def _progression_ui(ctx):
 SCENARIOS["progression_ui"] = _progression_ui
 
 
-def _progression_free_buff_ui(ctx):
-    from .progression_ui_suite import progression_free_buff_ui
-    return progression_free_buff_ui(ctx)
+def _progression_level_ui(ctx):
+    from .progression_ui_suite import progression_level_ui
+    return progression_level_ui(ctx)
 
 
-SCENARIOS["progression_free_buff_ui"] = _progression_free_buff_ui
+SCENARIOS["progression_level_ui"] = _progression_level_ui
 
 def _friendly_progression(ctx):
     from .friendly_progression_suite import friendly_progression
@@ -1638,6 +1654,13 @@ def _session_saves_solo(ctx):
     return session_saves_solo(ctx)
 
 SCENARIOS["session_saves_solo"] = _session_saves_solo
+
+
+def _save_grid(ctx):
+    from .session_saves_suite import save_grid
+    return save_grid(ctx)
+
+SCENARIOS["save_grid"] = _save_grid
 
 def _campaign_shop_saves(ctx):
     from .campaign_shop_saves_suite import campaign_shop_saves
@@ -1824,6 +1847,18 @@ def _survival_rewards(ctx):
 
 
 SCENARIOS["survival_rewards"] = _survival_rewards
+
+
+def _survivors_case(name):
+    def run(ctx):
+        from . import wolfire_survivors_suite
+        return getattr(wolfire_survivors_suite, name)(ctx)
+    return run
+
+
+SUITES["survivors"] = ["survivors_opening", "wolfire_survivors", "shared_survivors", "survivors_teams", "survivors_save", "survivors_bots"]
+for _survivors_name in SUITES["survivors"]:
+    SCENARIOS[_survivors_name] = _survivors_case(_survivors_name)
 
 
 def _survival_shop(ctx):
@@ -2174,6 +2209,18 @@ def _insane_network(ctx):
 
 
 SCENARIOS["insane_network"] = _insane_network
+
+
+def _archetype_case(name):
+    def run(ctx):
+        from . import insane_suite
+        return getattr(insane_suite, name)(ctx)
+    return run
+
+
+SUITES["archetypes"] = ["expert_director", "dynamic_expert", "dynamic_insane", "dynamic_casual", "dynamic_save", "dynamic_network"]
+for _archetype in SUITES["archetypes"]:
+    SCENARIOS[_archetype] = _archetype_case(_archetype)
 
 
 def _generated_arena(ctx):

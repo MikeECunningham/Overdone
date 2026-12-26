@@ -1,4 +1,5 @@
 #include <Online/progression_economy.h>
+#include <Online/level_progress.h>
 #include <Online/wallet_json.h>
 #include <limits>
 #include <Online/friendly_progression.h>
@@ -85,15 +86,11 @@ template<> template<> void xp_test::test<3>() {
 }
 template<> template<> void xp_test::test<4>() {
     using namespace FriendlyProgression;
-    ensure_equals("baseline chance", FreeRewardChance(0), .20);
-    ensure_equals("maximum Luck guarantees a choice", FreeRewardChance(kMaxRank), 1.);
-    ensure_equals("aggregate Luck never exceeds certainty", FreeRewardChance(kMaxRank + 1), 1.);
     const double baseline = FreeRewardBudget(0, 2400);
     ensure_equals("a 50 XP gap quarters tier weight at base Luck", FreeRewardTierRatio(50, baseline), .25);
     ensure_equals("each additional 50 XP halves the odds again", FreeRewardTierRatio(100, baseline), .125);
     ensure("an extreme gap stays bounded", FreeRewardTierRatio(50000000, baseline) >= 0.);
     for (int rank = 1; rank <= kMaxRank; ++rank) {
-        ensure("each rank improves the chance to draw", FreeRewardChance(rank) > FreeRewardChance(rank - 1));
         const double ratio = FreeRewardTierRatio(250, FreeRewardBudget(rank, 2400));
         ensure("Luck improves expensive tiers", ratio > FreeRewardTierRatio(250, FreeRewardBudget(rank - 1, 2400)));
         ensure("a higher tier always has less than half the previous tier's weight", ratio < .5);
@@ -139,7 +136,6 @@ template<> template<> void xp_test::test<6>() {
         }
         ensure("minimum gain stays positive", curve.minimum > 0);
     }
-    ensure("rank 20 grants a 70% chance of free upgrades", std::abs(FreeRewardChance(20) - .70) < 1e-12);
     ensure("max personal stealth still allows detection", std::abs(StealthRangeMultiplier(kMaxRank) - .20) < 1e-6);
     ensure("stacked personal and team ranks still allow detection", StealthRangeMultiplier(2 * kMaxRank) > 0.f);
 }
@@ -147,7 +143,9 @@ template<> template<> void xp_test::test<6>() {
 template<> template<> void xp_test::test<7>() {
     using namespace FriendlyProgression;
     for (int rank = 0; rank <= kMaxRank; ++rank) {
-        ensure_equals(FreeRewardChoices(rank), rank < 3 ? 1 : rank < 9 ? 2 : rank < 18 ? 3 : 4);
+        ensure_equals(FreeRewardChoices(rank), rank < 6 ? 1 : rank < 20 ? 2
+                                                          : rank < 40   ? 3
+                                                                        : 4);
         ensure_equals(2 * kPassiveStealthGain.Total(rank), kStealthGain.Total(rank));
     }
     ensure_equals(WeaponRarity(400), 0);
@@ -218,5 +216,78 @@ void xp_test::test<8>() {
     ensure_equals(wallet.held, double(Currency::Wallet::kMaximum));
     ensure(!wallet.Spend(.01));
     ensure(wallet.Spend(Currency::Wallet::kMaximum));
+}
+
+template <>
+template <>
+void xp_test::test<11>() {
+    using namespace FriendlyProgression;
+    int triples = 0, fives = 0;
+    for (unsigned i = 0; i < 10000; ++i) {
+        const int count = BossChestSize(kStartingLuck, i);
+        ensure(count == 1 || count == 3 || count == 5);
+        ensure(BossChestSize(kMaxRank, i) >= count);
+        triples += count == 3;
+        fives += count == 5;
+    }
+    ensure_equals(triples, 750);
+    ensure_equals(fives, 100);
+    ensure_equals(BossChestSize(kMaxRank, 363), 5);
+    ensure_equals(BossChestSize(kMaxRank, 2213), 3);
+    ensure_equals(BossChestSize(kMaxRank, 2214), 1);
+}
+
+template <>
+template <>
+void xp_test::test<12>() {
+    using namespace FriendlyProgression;
+    constexpr auto pace = LevelPace::Continuous;
+    const double hit = kEarnedXP * EncounterBounty(16., 1, false);
+    LevelProgress solo, team;
+    ensure_equals(LevelProgress::Target(0, 1, pace), 20000LL);
+    ensure_equals(solo.Add(hit, 1, pace, true), 1);  // A takedown with no damage XP.
+    ensure_equals(solo.xp, 0LL);
+    ensure_equals(solo.Add(hit, 1, pace), 0);
+    ensure_equals(solo.Add(hit, 1, pace, true), 0);
+    ensure_equals(solo.xp, 30000LL);
+    ensure_equals(solo.Add(hit, 1, pace), 1);
+    ensure_equals(solo.Add(60 + 80 + 100 + 0.125, 1, pace), 3);
+    ensure_equals(solo.pending, 5);
+    ensure_equals(solo.xp, 125LL);
+
+    ensure_equals(team.Add(hit, 3, pace), 0);
+    ensure_equals(team.Add(hit, 3, pace, true), 1);
+    ensure_equals(team.xp, 10000LL);
+    ensure_equals(team.Add(hit, 3, pace, true), 0);
+    ensure_equals(team.xp, 30000LL);
+    ensure_equals(team.Add(89.999, 3, pace), 0);
+    ensure_equals(team.Add(.001, 3, pace), 1);
+    ensure_equals(team.Add(-300, 3, pace), 0);
+    ensure_equals(team.pending, 2);
+    ensure_equals(team.xp, 0LL);
+}
+
+template <>
+template <>
+void xp_test::test<10>() {
+    using namespace FriendlyProgression;
+    LevelProgress solo, team;
+    ensure_equals(FreeRewardChoices(kStartingLuck), 2);
+    ensure_equals(solo.Add(74.999, 1), 0);
+    ensure_equals(solo.Add(.001, 1), 1);
+    ensure_equals(solo.Add(100 + 125 + 150 + 175 + 17.25, 1), 4);
+    ensure_equals(solo.pending, 5);
+    ensure_equals(solo.xp, 17250LL);
+    ensure_equals(solo.Add(-1000, 1), 0);
+    ensure_equals(solo.xp, 0LL);
+    ensure_equals(solo.level, 5);
+    ensure_equals(solo.pending, 5);
+    ensure_equals(team.Add(224, 3), 0);
+    ensure_equals(team.Add(1, 3), 1);
+    ensure_equals(team.Add(299, 3), 0);
+    ensure_equals(team.Add(1, 3), 1);
+    ensure_equals(EncounterBounty(16., 2, false), 16.);
+    ensure(EncounterBounty(16., 32, true) > EncounterBounty(16., 32, false));
+    ensure(ClearReward(100., 12) > ClearReward(100., 6));
 }
 }

@@ -203,6 +203,7 @@ impl Sampler {
 pub struct Image {
     pub kind: u32,
     pub format: Format,
+    pub writable: bool,
     pub width: u32,
     pub height: u32,
     pub depth: u32,
@@ -392,6 +393,16 @@ pub enum Query {
 }
 
 pub trait Device {
+    fn native(&self) -> super::upscale::NativeDevice;
+    fn resolve(
+        &mut self,
+        textures: [View; 4],
+        dispatch: &mut super::upscale::Dispatch<'_>,
+    ) -> Result;
+    // Required only at feature resize/retirement. Ordinary frames stay async.
+    fn drain_external(&mut self) -> Result {
+        self.wait()
+    }
     fn timestamp_bits(&self) -> u32 {
         0
     }

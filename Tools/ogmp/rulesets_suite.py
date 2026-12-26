@@ -52,7 +52,9 @@ def lobby_rulesets(ctx):
         assert int(_probe(h, "LobbyModOptions().length()")) >= 200, name
         assert int(_probe(h, "LobbyVariants().length()")) >= 3, name
         assert _probe(h, 'LobbySetModeSetting("pvp.' + name + '.base.damage",999)') == "false"
-        assert _probe(h, 'LobbySetModeSetting("progression",1)') == "false"
+        assert _probe(h, 'LobbySetModeSetting("progression",1) && LobbySetModeSetting("progression_levels",1)') == "true"
+        assert _probe(h, 'LobbySetModeSetting("progression_shop",1)') == "false"
+        assert _probe(h, 'LobbySetModeSetting("progression",0)') == "true"
         markers = {"ctf": ("zone", "base", "flag"), "hill": ("zone",), "blade": ("blade",),
                    "territories": ("zone",), "assault": ("zone", "base", "blade"),
                    "vip": ("role", "zone"), "juggernaut": ("role", "zone")}

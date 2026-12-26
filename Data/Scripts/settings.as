@@ -390,9 +390,7 @@ void AddScreenSettingsScreen(){
     }
     AddDropDown("Renderer", settings_content, DropdownConfiguration( renderer_values, renderer_options, "renderer", "" ), "*");
 
-    // Overgrowth Online: an upscaler, or else the anti-aliasing (TAA or MSAA). The upscalers
-    // run on the Vulkan renderer (TAA at full resolution elsewhere): DLSS with an NVIDIA RTX
-    // GPU, FSR on any; their modes draw the scene smaller and bring it up to the resolution
+    // Probe the active backend, which may differ from the renderer selected for the next launch.
     int upscaler = GetConfigValueInt("upscaler");
     bool upscaling = upscaler != 0;
     array<int> upscaler_values = { 0, 1, 2 };
@@ -417,8 +415,16 @@ void AddScreenSettingsScreen(){
     AddSlider("Brightness", settings_content, "brightness", 2.0f, 200.0f);
 
     AddLabel("*Requires Restart", settings_content);
-    if(GetConfigValueInt("upscaler") != 0 && GetConfigValueString("renderer") != "vulkan") {
-        AddNote("Select Vulkan to use upscaling. Other renderers use full-resolution TAA.", settings_content);
+    if(upscaling) {
+        const int support = UpscalerSupport(upscaler);
+        if(support == 0) {
+            AddNote("This build omits DLSS. Full-resolution TAA is selected instead.", settings_content);
+        } else if(support != 2) {
+            AddNote(upscaler == 2 ? "FSR needs Vulkan and a compatible runtime. Using full-resolution TAA."
+                                 : "DLSS unavailable. Check the GPU, driver and runtime. Using full-resolution TAA.", settings_content);
+        } else if(upscaler == 1) {
+            AddNote("DLSS ready. Ray Reconstruction also requires Vulkan and ray tracing.", settings_content);
+        }
     }
 }
 
@@ -973,20 +979,6 @@ void ProcessSettingsMessage(IMMessage@ message){
         else if( message.name == "discard_unsaved_changes" ){
             DiscardUnsavedChanges();
         }
-        else if( message.name == "slider_deactivate" ){
-            //Print("deactivate slider check\n");
-            if(!checking_slider_movement){
-                active_slider = -1;
-            }
-        }
-        else if( message.name == "slider_activate" ){
-            //Print("activate slider check\n");
-            old_mouse_pos = imGUI.guistate.mousePosition;
-            active_slider = message.getInt(0);
-        }
-        else if( message.name == "slider_move_check" ){
-            /*continues_updating_element = message.getInt(0);*/
-        }
         else if( message.name == "switch_category" ){
             SwitchSettingsScreen(message.getString(0));
         }
@@ -1119,6 +1111,16 @@ void ApplyBind() {
     ExitRebindMode(true);
 }
 
+void UpdateSettingsDrag(){
+    if(active_rebind != -1 || popup_open){
+        active_slider = -1;
+        return;
+    }
+    uint revision = GetSettingsRevision();
+    UpdateMovingSlider();
+    if(revision != GetSettingsRevision()) settings_revision = GetSettingsRevision();
+}
+
 void UpdateSettings(bool auto_exit_rebind = false){
     if(current_screen == "Profiles" && profile_name_box.active && MenuOwnsKeyboard()) profile_name_box.Update();
     if((current_screen == "Profiles" || current_screen == "Mod settings") && profile_editor_mode == "" &&
@@ -1161,13 +1163,8 @@ void UpdateSettings(bool auto_exit_rebind = false){
             UpdateControllerRebinding(auto_exit_rebind);
         }
     } else {
-        if(MenuOwnsKeyboard() && GetInputDown(controller_player, "mousescrollup")){
-            imGUI.receiveMessage(IMMessage( "shift_menu", -1));
-        } else if(MenuOwnsKeyboard() && GetInputDown(controller_player, "mousescrolldown")){
-            imGUI.receiveMessage(IMMessage( "shift_menu", 1));
-        }
+        if(active_slider < 0 && MenuOwnsKeyboard()) UpdateKeyboardMouse();
         uint revision_before_updates = GetSettingsRevision();
-        UpdateMovingSlider();
         for(uint i = 0; i < gui_elements.size(); i++) {
             gui_elements[i].Update();
         }

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from check_content import ROOT, MOD, copy_overlay
+from check_content import ROOT, MOD, copy_overlay, require_public_renderer
 from notices import common_notices
 
 HERE = Path(__file__).resolve().parent
@@ -76,6 +76,7 @@ def stage(exe, runtime, out):
     revision = text(*git, "rev-parse", "HEAD")
     version = (ROOT / "VERSION").read_text().strip()
     image = exe.read_bytes()
+    require_public_renderer(image)
     for field in (revision, version):
         if field.encode("ascii") + b"\0" not in image:
             raise ValueError("The executable must be built from the current commit")

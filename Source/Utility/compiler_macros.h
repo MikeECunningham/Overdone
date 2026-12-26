@@ -22,9 +22,9 @@
 //-----------------------------------------------------------------------------
 #pragma once
 
-#ifndef __GNUC__
+#if !defined(__GNUC__) && !defined(__clang__)
 
 #define __builtin_unreachable()
 #define __attribute__(x)
 
-#endif  // __GNUC__
+#endif

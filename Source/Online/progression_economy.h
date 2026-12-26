@@ -1,4 +1,4 @@
-// Prices and rewards use XP. A normal rabbit pays for one starting stat upgrade.
+// Coin prices also set the rarity weights for level choices.
 #pragma once
 #include <Online/armor_protection.h>
 #include <Online/wallet.h>
@@ -10,11 +10,19 @@ inline double Bound(double x, double low, double high) { return std::max(low, st
 constexpr int kMaxRank = 50;
 // Only apply to new rewards, never to penalties, transfers or shop sales.
 constexpr double kEarnedXP = 1.25;
-// Quote and credit the same whole XP, even for custom price families.
+// Quote and credit whole coins, even for custom price families.
 inline double HeldSalePrice(int price) { return std::ceil(price / 4.0); }
 inline double FloorSalePrice(double total) { return std::ceil(total / 10.0); }
 constexpr int FreeRewardChoices(int luck) {
-    return 1 + (luck >= 3) + (luck >= 9) + (luck >= 18);
+    return 1 + (luck >= 6) + (luck >= 20) + (luck >= 40);
+}
+// One roll in basis points. Five and three are disjoint outcomes.
+// At starting Luck the chest odds are 1% and 7.5% respectively.
+inline int BossChestSize(int luck, unsigned roll) {
+    const unsigned bonus = std::max(0, std::min(kMaxRank, luck) - 6);
+    if (roll < 100 + 6 * bonus) return 5;
+    if (roll < 850 + 31 * bonus) return 3;
+    return 1;
 }
 constexpr int WeaponRarity(int price) {
     return price >= 3000 ? 4 : price >= 1900 ? 3 : price >= 1000 ? 2 : price >= 800 ? 1 : 0;
@@ -57,8 +65,13 @@ inline int ArmorPrice(unsigned region, int material) {
 inline int RecruitPrice(int bought, double base, double growth) {
     return static_cast<int>(std::min(50000000.0, std::round(base * std::pow(growth, std::min(bought, 15)))));
 }
-inline double FreeRewardChance(int luck) {
-    return .20 + kLuckGain.Total(std::min(luck, kMaxRank));
+// The director pays for a rabbit with two points. Keep it worth its
+// authored bounty, then scale linearly with spending, including equipment.
+inline double EncounterBounty(double rabbit, int spent, bool boss) {
+    return rabbit * spent * (boss ? 1. : .5);
+}
+inline double ClearReward(double base, int spent) {
+    return spent > 0 ? base * (1. + .1 * spent) : base;
 }
 // Luck widens the price gap tolerated between neighboring reward tiers.
 inline double FreeRewardBudget(int luck, double first_recruit_price) {

@@ -23,6 +23,8 @@
 #include <Internal/filesystem.h>
 #include <Utility/strings.h>
 #include <Compat/fileio.h>
+#include <Compat/compat.h>
+#include <Internal/datemodified.h>
 #include <Objects/hotspot.h>
 #include <Objects/movementobject.h>
 #include <JSON/json.h>
@@ -55,7 +57,6 @@ std::set<int> requested;
 std::string status;
 using Clock = std::chrono::steady_clock;
 Clock::time_point scene_ready;
-bool Slot(int slot) { return slot >= 0 && slot < kSlots; }
 std::string Base() { return GetWritePath(CoreGameModID); }
 std::string Manifest(int slot) { return Base() + "Data/SessionSaves/slot" + std::to_string(slot) + ".json"; }
 std::string Image(int slot, const Json::Value& record) {
@@ -97,7 +98,7 @@ bool AvailableMap(const std::string& path) {
     return false;
 }
 bool Read(int slot, Json::Value& record) {
-    if (!Slot(slot)) return false;
+    if (slot < 0) return false;
     FILE* file = my_fopen(Manifest(slot).c_str(), "rb");
     if (!file) return false;
     std::string data;
@@ -411,19 +412,49 @@ bool Exists(int slot) {
     Json::Value r;
     return Read(slot, r);
 }
+// Scrolling must not decode the world or open a replay for every slot.
+// Discover the sparse manual IDs once, then fetch summaries for visible rows.
+std::string List() {
+    const auto root = Base() + "Data/SessionSaves";
+    std::vector<std::string> names;
+    if (fileExist(root.c_str())) getDeepManifest(root.c_str(), "", names, false);
+    std::vector<std::pair<int64_t, int>> cards;
+    for (const auto& name : names) {
+        const int slot = ManualSlot(name);
+        if (slot > 0) cards.emplace_back(GetDateModifiedInt64(Manifest(slot).c_str()), slot);
+    }
+    std::sort(cards.rbegin(), cards.rend());
+    Json::Value list(Json::arrayValue);
+    for (const auto& card : cards) list.append(card.second);
+    return Json::FastWriter().write(list);
+}
+
+int SaveNew() {
+    // Reserve queued saves and any existing file, even an unreadable save.
+    // Never renumber other cards when a deleted slot is reused.
+    for (int64_t id = 1; id <= std::numeric_limits<int>::max(); ++id) {
+        const int slot = int(id);
+        if (!requested.count(slot) && !fileExist(Manifest(slot).c_str())) return Save(slot) ? slot : -1;
+    }
+    status = "Could not allocate a new save.";
+    return -1;
+}
+
 std::string Card(int slot, const std::string& field) {
     Json::Value r;
     if (!Read(slot, r)) return {};
-    if (field == "image") return Image(slot, r);
-    if (field == "mode") {
-        const auto mode = r["mode"].asString();
-        if (PvPRules::IsMode(mode)) return PvPRules::Title(mode);
-        auto name = r["mode_name"].isString() ? r["mode_name"].asString() : mode;
-        if (mode == "survival" && r["finished"] == true) name += " (game over)";
-        return name;
-    }
-    if (field == "map") return r["map_name"].isString() ? r["map_name"].asString() : r["map"].asString();
-    return field == "date" ? r["date"].asString() : "";
+    const auto mode = r["mode"].asString();
+    const bool pvp = PvPRules::IsMode(mode);
+    auto name = pvp ? PvPRules::Title(mode) : r["mode_name"].isString() ? r["mode_name"].asString()
+                                                                        : mode;
+    if (mode == "survival" && r["finished"] == true) name += " (game over)";
+    Json::Value summary;
+    summary["image"] = Image(slot, r);
+    summary["mode"] = name;
+    summary["map"] = r["map_name"].isString() ? r["map_name"].asString() : r["map"].asString();
+    summary["date"] = r["date"].asString();
+    if (field == "summary") return Json::FastWriter().write(summary);
+    return summary.isMember(field) ? summary[field].asString() : "";
 }
 std::string Status() { return status; }
 bool CanWrite() {
@@ -458,7 +489,7 @@ bool Delete(int slot, const std::string& expected_image) {
     return true;
 }
 bool Save(int slot) {
-    if (slot < 1 || !Slot(slot)) return false;
+    if (slot < 1) return false;
     if (!CanWrite()) {
         status = Online::Instance()->LobbyHonourMode() ? "Honour mode disables saving." : "A save cannot be made right now.";
         return false;
@@ -501,7 +532,7 @@ void FinishSurvivalRun() {
     // A queued save would capture the defeated world. Preserve the last playable checkpoint.
     requested.clear();
     initial_save = false;
-    FriendlyProgression::CloseSurvivalUpgrades();
+    FriendlyProgression::FinishSurvivalUpgrades();
 }
 bool EndSurvivalRun() {
     auto* net = Online::Instance();

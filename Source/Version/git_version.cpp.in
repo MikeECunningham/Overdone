@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+const int none = -1;
+extern const int phoenix_build_id = @BUILD_ID@;
+const char* phoenix_platform = "@OS_OUT@";
+const char* phoenix_arch = "@ARCH_OUT@";
+const char* phoenix_git_version_string = "@GIT_VERSION@";
+const char* phoenix_build_timestamp = "@BUILD_TIMESTAMP@";

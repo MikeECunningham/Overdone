@@ -290,7 +290,7 @@ def _main_button(g, name):
     g.wait(lambda: g.probe('controller_items.length() > 0') == 'true', 'main menu buttons')
     g.code('SetConfigValueString("test_gui_probe","missing");'
            'for(uint i=0;i<controller_items.length();++i){IMElement@ e=controller_items[i];'
-           f'if(e.controllerItem.getMessage().name == "{name}")'
+           f'if(e.controllerItem.getMessage() !is null && e.controllerItem.getMessage().name == "{name}")'
            'SetConfigValueString("test_gui_probe",i+"|"+e.getScreenPosition().x+"|"+e.getScreenPosition().y+"|"+'
            'e.getSizeX()*screenMetrics.GUItoScreenXScale+"|"+e.getSizeY()*screenMetrics.GUItoScreenYScale);}SaveConfig();')
     bounds = g.stored_probe()
@@ -489,7 +489,10 @@ def _legacy(ctx):
             g.key(key)
         assert numeric() == '1234|true|true', numeric()
         g.pointer(element_rect('Brightness', slider=True))
-        assert g.probe('active_slider') != '-1', 'fixture did not hover the slider'
+        g.code('for(uint i=0;i<gui_elements.length();++i) if(gui_elements[i].name=="Brightness")'
+               ' SetConfigValueString("test_gui_probe",""+cast<Slider@>(gui_elements[i]).slider_image.isMouseOver());SaveConfig();')
+        assert g.stored_probe() == 'true', 'fixture did not hover the slider'
+        assert g.probe('active_slider') == '-1', 'hover captured a slider without a press'
         assert numeric() == '1234|true|true', 'hover ended/reset numeric entry'
         g.code('imGUI.receiveMessage(IMMessage("Settings_refresh"));')
         time.sleep(0.2)
@@ -580,9 +583,92 @@ def _controller_host_join(ctx):
         gui.close()
 
 
+def pause_slider(ctx):
+    return slider_drag(ctx, pause=True)
+
+
+def slider_drag(ctx, pause=False):
+    """Move a real menu slider with SDL coordinates at a non-integer UI scale."""
+    g = GUI(ctx, 'pause_drag' if pause else 'settings_drag')
+    try:
+        if pause:
+            from .mode_settings_suite import SANDBOX_MAP
+            g.code(f'LobbyBeginHost();LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
+                   'SetConfigValueBool("player_invincible",true);LobbySetModeSetting("progression",0);LobbyStart();')
+            _ready(g.inst, SANDBOX_MAP)
+            g.key('Escape')
+            g.wait(lambda: g.status()['open_menu_players'] == [0], 'host pause menu open')
+            g.player = 0
+            g.code('imGUI.receiveMessage(IMMessage("Settings"));')
+            g.wait(lambda: g.probe('personal_settings') == 'true', 'pause settings open')
+        else:
+            g.inst.bridge.call('menu', script='main_menu_settings.as')
+        g.code('SwitchSettingsScreen("Controls");SetConfigValueFloat("mouse_sensitivity",0.6325f);RefreshAllOptions();')
+        g.wait(lambda: g.probe('current_screen') == 'Controls', 'mouse controls visible')
+        g.code('for(uint i=0;i<gui_elements.length();i++){'
+               'if(gui_elements[i].config_name!="mouse_sensitivity") continue;'
+               'Slider@ slider=cast<Slider@>(gui_elements[i]);'
+               'vec2 p=slider.parent.getScreenPosition();float scale=screenMetrics.GUItoScreenXScale;'
+               'SetConfigValueString("test_gui_probe", ""+p.x+"|"+(p.y+slider.parent.getSizeY()*'
+               'screenMetrics.GUItoScreenYScale*0.5f)+"|"+(slider.max_x_slide*scale)+"|"+'
+               '(slider.slider_image.getSizeX()*scale*0.5f)+"|"+i);SaveConfig();}')
+        left, y, span, radius, index = map(float, g.stored_probe().split('|'))
+        origin = left + radius
+        mid = round(origin + span / 2)
+
+        def move(x, row, down):
+            g.inst.bridge.call('pointer', x=x, y=round(row), buttons=int(down))
+            # The bridge may answer before the menu has consumed the next SDL
+            # frame. Synchronize on the input itself, never on the slider result.
+            def arrived():
+                sample = g.probe('screenMetrics.GUIToScreen(imGUI.guistate.mousePosition).x+"|"+'
+                                 '(imGUI.guistate.leftMouseState == kMouseDown || '
+                                 'imGUI.guistate.leftMouseState == kMouseStillDown)')
+                px, pressed = sample.split('|')
+                return abs(float(px) - x) < .5 and (pressed == 'true') == down
+
+            g.inst.bridge.wait(arrived, 3, step=.04, what=f'pointer at {x}, held={down}')
+
+        def position(x):
+            observed = float(g.probe(f'cast<Slider@>(gui_elements[{int(index)}]).slider_value'))
+            expected = max(0, min(1, (x-origin)/span))
+            assert abs(observed - expected) * span < 1.5, (observed, expected, span, x, origin)
+            config = float(g.probe('GetConfigValueFloat("mouse_sensitivity")'))
+            assert abs(config - (.01 + 2.49*observed**2)) < .0002, (config, observed)
+
+        # A new window can start at (0, 0), over the debug menu bar. Put
+        # the cursor on the thumb before pressing so IMGUI can release it.
+        move(mid+3, y, False)
+        g.wait(lambda: not g.status()['imgui_wants_mouse'], 'pointer over the settings panel')
+        # Grab a little off-centre. A fast jump, vertical deviation, many
+        # single pixel steps, overshoot and reversal must keep the same offset.
+        move(mid+3, y, True)
+        assert int(g.probe('active_slider')) == int(index), (left, y, span, g.probe('imGUI.guistate.mousePosition.x'))
+        for dx, dy in [(36, 0), (19, 5-round(y)), (-27, 106), *[(d, 8) for d in range(-26, -12)],
+                       (int(span), -58), (int(span)-9, -58), (9, 30)]:
+            move(mid+3+dx, y+dy, True)
+            position(mid+dx)
+        move(mid+8, y+40, False)
+        assert g.probe('active_slider') == '-1'
+        position(mid+5)
+        move(mid+20, y, False)
+        position(mid+5)
+        # Click on the track, then drag it to its lower limit.
+        x = round(origin + span*.82)
+        move(x, y, True)
+        position(x)
+        move(round(left)-18, y, False)
+        position(left-18)
+        assert not script_errors(g.inst), script_errors(g.inst)
+        return {'passed': True, 'metrics': {'track_px': span}, 'notes': []}
+    finally:
+        g.close()
+
+
 def gui_navigation(ctx):
     metrics = {}
     try:
+        metrics['slider'] = slider_drag(ctx)['metrics']
         _controller_host_join(ctx)
         metrics['native_focus'] = _native_focus(ctx)
         metrics['native_draft'] = _native_draft(ctx)

@@ -13,7 +13,7 @@ use windows::{
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
 };
 
-fn window() -> Result<HWND> {
+pub(crate) fn window() -> Result<HWND> {
     unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -41,6 +41,7 @@ fn verify(version: u32) -> Result {
         "the display check must not count as a game frame"
     );
     println!("Adapter {}", scene.device.name());
+    external_resolve(&mut scene)?;
     check(&mut *scene.device)?;
     instance_ring(&mut scene)?;
     drop(scene);
@@ -90,7 +91,9 @@ fn instance_ring(scene: &mut super::scene::Scene) -> Result {
     scene.programs.insert(31, shader);
     scene.images.create(32, TEXTURE_2D);
     let d = &mut *scene.device;
-    scene.images.allocate(d, 32, 1, RGBA8, [16, 16, 1], 1)?;
+    scene
+        .images
+        .allocate(d, 32, 1, RGBA8, [16, 16, 1], 1, false)?;
     let mut target = Target {
         count: 1,
         ..Default::default()
@@ -165,7 +168,7 @@ fn clipped_first_frame(d: &mut dyn Device) -> Result {
     let mut screen = Screen::default();
     for size in [128, 134, 130, 128, 134, 130] {
         images.create(7, TEXTURE_2D);
-        images.allocate(d, 7, 2, RGBA8, [size, size, 1], 1)?;
+        images.allocate(d, 7, 2, RGBA8, [size, size, 1], 1, false)?;
         let (view, _) = images.get(7)?;
         let mut poison = Surface {
             width: size,
@@ -220,7 +223,7 @@ fn check(d: &mut dyn Device) -> Result {
     let mut screen = Screen::default();
     for id in 1..=3 {
         images.create(id, TEXTURE_2D);
-        images.allocate(d, id, 3, RGBA8, [64, 64, 1], 1)?;
+        images.allocate(d, id, 3, RGBA8, [64, 64, 1], 1, false)?;
     }
     let target = |id| Target {
         count: 1,
@@ -335,7 +338,7 @@ fn indexed_depth(d: &mut dyn Device, compiler: &mut Compiler) -> Result {
     let mut images = Images::default();
     for (id, format) in [(10, RGBA8), (11, DEPTH_COMPONENT32F)] {
         images.create(id, TEXTURE_2D);
-        images.allocate(d, id, 1, format, [16, 16, 1], 1)?;
+        images.allocate(d, id, 1, format, [16, 16, 1], 1, false)?;
     }
     let mut target = Target {
         count: 1,
@@ -444,10 +447,10 @@ fn replace_missing_attachments_before_retrying() -> Result {
         dx::dx_texture(1, TEXTURE_2D);
         dx::dx_texture(2, TEXTURE_2D);
         assert_eq!(dx::dx_present(1, 0), PresentResult::Recreate);
-        dx::dx_storage(1, 1, RGBA8, 127, 95, 1, 1);
+        dx::dx_storage(1, 1, RGBA8, 127, 95, 1, 1, false);
         assert_eq!(dx::dx_present(1, 2), PresentResult::Recreate);
         assert_eq!(dx::dx_frames(), frames);
-        dx::dx_storage(2, 1, DEPTH_COMPONENT32F, 127, 95, 1, 1);
+        dx::dx_storage(2, 1, DEPTH_COMPONENT32F, 127, 95, 1, 1, false);
         dx::dx_clear(&target, 1, 1, &[0.; 4], 0, &[0, 0, 127, 95]);
         assert_eq!(dx::dx_present(1, 2), PresentResult::Presented);
         assert_eq!(dx::dx_frames(), frames + 1);
@@ -467,7 +470,7 @@ fn compressed_mips(d: &mut dyn Device) -> Result {
         for [width, height] in [[64u32, 44], [44, 64], [44, 44], [64, 64], [17, 13]] {
             let levels = width.ilog2() + 1;
             images.create(name, TEXTURE_2D);
-            images.allocate(d, name, levels, fmt, [width, height, 1], 1)?;
+            images.allocate(d, name, levels, fmt, [width, height, 1], 1, false)?;
             let (_, image) = images.get(name)?;
             for mip in 0..image.levels {
                 let [w, h, depth] = image.extent(mip);
@@ -498,6 +501,81 @@ fn compressed_mips(d: &mut dyn Device) -> Result {
                 assert_eq!(readback, pixels, "edge of {w} x {h}, mip {mip}");
             }
             images.delete(d, name);
+        }
+    }
+    Ok(())
+}
+
+// Exercise the optional post pass and its state transitions even on the
+// software adapter or in a build without an upscaling SDK. Follow it with
+// the normal shader, stream, visibility and readback tests above.
+fn external_resolve(scene: &mut super::scene::Scene) -> Result {
+    use super::upscale::resolve;
+    use windows::{
+        core::Interface,
+        Win32::Graphics::{Direct3D11::*, Direct3D12::*},
+    };
+    let names = [41, 42, 43, 44];
+    let version = scene.version;
+    for output in [[96, 72], [64, 48]] {
+        let input = [64, 48];
+        for (i, id) in names.into_iter().enumerate() {
+            let format = [RGBA16F, DEPTH_COMPONENT32F, RG16F, RGBA16F][i];
+            let [w, h] = if i == 3 { output } else { input };
+            scene.images.create(id, TEXTURE_2D);
+            scene
+                .images
+                .allocate(&mut *scene.device, id, 7, format, [w, h, 1], 1, i == 3)?;
+        }
+        let mut never = |_, _| panic!("invalid pass reached driver");
+        assert!(resolve(scene, names, [1, 1], output, &mut never).is_err());
+        assert!(resolve(scene, [41, 42, 43, 41], input, input, &mut never).is_err());
+        assert!(resolve(scene, [41, 43, 42, 44], input, output, &mut never).is_err());
+        // Both failure and success may alter the command context.
+        assert!(resolve(scene, names, input, output, &mut |_, _| Err(
+            "unavailable".into()
+        ))
+        .is_err());
+        let mut called = 0;
+        resolve(scene, names, input, output, &mut |commands, textures| {
+            called += 1;
+            // SAFETY: checked resources and context are valid for this
+            // callback only. Borrowing does not transfer COM ownership.
+            unsafe {
+                if version == 12 {
+                    let list = ID3D12GraphicsCommandList::from_raw_borrowed(&commands).unwrap();
+                    for (i, raw) in textures.iter().enumerate() {
+                        let image = ID3D12Resource::from_raw_borrowed(raw).unwrap();
+                        let flags = image.GetDesc().Flags;
+                        assert_eq!(
+                            flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                            i == 3
+                        );
+                    }
+                    list.ClearState(None);
+                } else {
+                    let ctx = ID3D11DeviceContext::from_raw_borrowed(&commands).unwrap();
+                    for (i, raw) in textures.iter().enumerate() {
+                        let image: ID3D11Texture2D = ID3D11Resource::from_raw_borrowed(raw)
+                            .unwrap()
+                            .cast()
+                            .map_err(super::adapter::error)?;
+                        let mut desc = D3D11_TEXTURE2D_DESC::default();
+                        image.GetDesc(&mut desc);
+                        assert_eq!(
+                            desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS.0 as u32 != 0,
+                            i == 3
+                        );
+                    }
+                    ctx.ClearState();
+                }
+            }
+            Ok(())
+        })?;
+        assert_eq!(called, 1);
+        scene.device.drain_external()?;
+        for name in names {
+            scene.images.delete(&mut *scene.device, name);
         }
     }
     Ok(())

@@ -225,6 +225,48 @@ impl Drop for D12 {
     }
 }
 impl Device for D12 {
+    fn native(&self) -> super::upscale::NativeDevice {
+        super::upscale::NativeDevice::Twelve(self.device.clone())
+    }
+
+    fn resolve(
+        &mut self,
+        textures: [View; 4],
+        dispatch: &mut super::upscale::Dispatch<'_>,
+    ) -> Result {
+        self.ready()?;
+        let b = &self.batches[self.batch];
+        let mut resources = [ptr::null_mut(); 4];
+        for (i, view) in textures.into_iter().enumerate() {
+            let t = self
+                .images
+                .get_mut(&view.id)
+                .ok_or("Missing Direct3D 12 upscaler texture")?;
+            if i == 3 {
+                t.move_to(&b.list, 0, 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            } else {
+                t.view(
+                    &b.list,
+                    view,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                );
+            }
+            resources[i] = t.raw.as_raw();
+        }
+        let result = dispatch(b.list.as_raw(), resources);
+        // The external pass may have replaced both descriptor heaps, the
+        // root signature and any other cached state, even on failure. The
+        // UAV-to-SRV transition also orders the next read or repeated write.
+        let output = self
+            .images
+            .get_mut(&textures[3].id)
+            .expect("validated above");
+        output.move_to(&b.list, 0, 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        b.bind_heaps();
+        self.pipelines.reset();
+        self.bound = Bound::default();
+        result
+    }
     fn timestamp_bits(&self) -> u32 {
         if self.clock == 0 {
             0
@@ -290,7 +332,9 @@ impl Device for D12 {
     fn image(&mut self, id: u32, d: Image) -> Result {
         self.bound.targets = None;
         self.ready()?;
-        let flags = if d.format.depth() {
+        let flags = if d.writable {
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+        } else if d.format.depth() {
             D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL
         } else if d.format.block == 1 {
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET

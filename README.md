@@ -30,7 +30,7 @@ with friends or bots even if its author only lists single-player support.
 - **Split-screen and lobbies** — Both hosts and guests can bring local players into the same online game. Each local leader can ready up for their whole party. Hosts can reserve seats, add bots and let late arrivals play immediately, wait for the next round or spectate. The last match card shows the results and lets the host queue a rematch.
 - **[Netcode](Docs/Markdown/Multiplayer%20Networking.md#traffic-policy)** — Overdone smooths movement after packet loss and uses recent positions to check melee reach at the time of a swing. On busy connections, the host prioritizes combat and inventory updates and accounts for every split-screen player’s view.
 - **Windows graphics** — Choose DirectX 11, DirectX 12, Vulkan or OpenGL in **Settings → Screen → Renderer** and restart the game.
-- **Game saves** — Choose **Continue** for the autosave or **Load game** to pick a save by screenshot. Multiplayer saves live on the host’s computer and restore the lobby rules and roster. Equipment and upgrades stay with each slot, so a friend can take over a missing player’s character.
+- **Game saves** — Choose **+ New save** to keep as many manual saves as you like. **Load game** shows the autosave above a scrollable grid of screenshots, newest first. **Continue** loads the autosave. Multiplayer saves live on the host’s computer and restore the lobby rules and roster. Equipment and upgrades stay with each slot, so a friend can take over a missing player’s character.
 
 ## Game modes
 
@@ -42,7 +42,9 @@ All three support two optional mods. [Difficulty Scaling](Docs/Markdown/Mode%20C
 lets you choose what adds to the enemy budget and how much the Director
 pays for reinforcements, gear and training.
 [Friendly Progression](Docs/Markdown/Mode%20Challenge.md#player-progression)
-lets you spend XP on gear, abilities and companions.
+lets you earn upgrades as you level up, spend coins on gear and companions between stages, or use both.
+**Wolfire Survivors** is a Survival preset with continuous arrivals.
+Pick upgrades on the move and defeat bosses for a chance at a chest of five upgrades.
 
 ### PvP
 

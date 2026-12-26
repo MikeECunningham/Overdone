@@ -72,7 +72,7 @@ fn first_frame(
     startup.note("Preparing display shader");
     let mut images = Images::default();
     images.create(1, TEXTURE_2D);
-    images.allocate(device, 1, 1, RGBA8, [1, 1, 1], 1)?;
+    images.allocate(device, 1, 1, RGBA8, [1, 1, 1], 1, false)?;
     let (pixel, desc) = images.get(1)?;
     let mut src = Surface {
         width: 1,
@@ -101,7 +101,15 @@ fn first_frame(
     // The readback also waits for the display submission above.
     startup.note("Checking compressed texture transfers");
     images.create(2, TEXTURE_2D);
-    images.allocate(device, 2, 2, COMPRESSED_RGBA_S3TC_DXT5_EXT, [4, 4, 1], 1)?;
+    images.allocate(
+        device,
+        2,
+        2,
+        COMPRESSED_RGBA_S3TC_DXT5_EXT,
+        [4, 4, 1],
+        1,
+        false,
+    )?;
     let block = [0x5a; 16];
     let mut output = [0; 16];
     images.transfer(device, 2, 1, [0; 3], [2, 2, 1], Transfer::Write(&block))?;
