@@ -5,6 +5,7 @@
 class SceneGraph;
 class vec3;
 namespace MatchScore {
+std::vector<vec3> BaseSites(SceneGraph* graph, vec3 entry, int count, const std::vector<vec3>& occupied);
 Json::Value Inspect();
 std::string Markers();
 void FlagAway(bool away);

@@ -1,5 +1,6 @@
 // Host-run Survival level script. Apache-2.0.
 #include "encounter_director.as"
+#include "navigation_gap.as"
 
 const string mod_id = "og-online-survival";
 float WaveInterval(int opponents) { return 20.0f + 3.0f * max(0, opponents - 1); }
@@ -283,12 +284,17 @@ vec2 SpawnRadii(int number) {
     return mix(vec2(12, 20), vec2(40, 64), growth);
 }
 
-bool FindApproach(vec3 spot, vec3 anchor, vec3 &out rally) {
+// Prefer a walkable route over an assisted climb or a search at the foot
+// of a tall perch, even if the latter has more space for a formation.
+enum Approach { blocked, staging, crossing, walking }
+Approach RouteTo(vec3 spot, vec3 anchor, vec3 &out rally, bool allow_gap = false) {
     NavPath route = GetPath(spot, anchor);
+    if (allow_gap && !route.success && route.NumPoints() > 1)
+        return LandingBeyondGap(route.GetPoint(route.NumPoints() - 1), spot, anchor, rally) ? crossing : blocked;
     float span = sqrt(xz_distance_squared(spot, anchor));
     float stand_off = min(6.0f, span / 3.0f);
     if (route.NumPoints() != 1) {
-        if (!route.success || route.NumPoints() < 2) return false;
+        if (!route.success || route.NumPoints() < 2) return blocked;
         // Stop short along the walkable route. A hidden, stationary fighter
         // should be able to let the search party pass without being discovered.
         rally = route.GetPoint(route.NumPoints() - 1);
@@ -302,11 +308,11 @@ bool FindApproach(vec3 spot, vec3 anchor, vec3 &out rally) {
             stand_off -= leg;
             rally = previous;
         }
-        return true;
+        return walking;
     }
     // Without navigation data the engine returns just the requested endpoint.
     // Check the straight approach for walls, missing ground and changes of floor.
-    if (distance_squared(route.GetPoint(0), anchor) > 0.01f) return false;
+    if (distance_squared(route.GetPoint(0), anchor) > 0.01f) return blocked;
     int steps = max(1, int(ceil(span / 2.0f)));
     vec3 previous = spot;
     rally = spot;
@@ -315,12 +321,12 @@ bool FindApproach(vec3 spot, vec3 anchor, vec3 &out rally) {
         sample.y = previous.y;
         vec3 floor = col.GetRayCollision(sample + vec3(0, 1, 0), sample - vec3(0, 2.5f, 0));
         vec3 next = floor + vec3(0, 0.8f, 0);
-        if (abs(next.y - previous.y) > 1.3f ||
-            distance_squared(col.GetRayCollision(previous, next), next) > 0.01f) return false;
+        if (floor == sample - vec3(0, 2.5f, 0) || abs(next.y - previous.y) > 1.3f ||
+            distance_squared(col.GetRayCollision(previous, next), next) > 0.01f) return blocked;
         if (float(steps - i) * span / float(steps) >= stand_off) rally = next;
         previous = next;
     }
-    return abs(previous.y - anchor.y) < 1.5f;
+    return abs(previous.y - anchor.y) < 1.5f ? walking : blocked;
 }
 
 bool GroundCandidate(vec3 sample, vec3 direction, float rise, vec3 &out pos) {
@@ -352,59 +358,71 @@ bool OutsidePlayers(const array<int> &in targets, vec3 pos, float radius_sq) {
     return true;
 }
 
-// Check the final footprint, including any shift made by nav or collision.
-// The search is allowed up and down gentle hills, never down a cliff.
+// Compare the final footprint after both navigation and collision snapping.
+// A trail can cover considerable elevation. A valley under a spire is out.
+const float approach_height = 28.0f;
+const float deployment_clearance = 10.0f;
 bool SameApproach(vec3 pos, vec3 anchor) {
-    float span = sqrt(xz_distance_squared(pos, anchor));
-    float drop = min(6.0f, 1.5f + span * 0.20f);
-    if (pos.y < anchor.y - drop || pos.y > anchor.y + min(14.0f, 2.5f + span * 0.38f)) return false;
-    // FindSafeSpot can place the origin up to 1.3 m above the ground.
-    // Near the limit compare the floors so a tall marker cannot hide a drop.
-    if (pos.y >= anchor.y - drop + 1.3f) return true;
-    vec3 down(0, 1.5f, 0);
-    float floor = col.GetRayCollision(pos, pos - down).y;
-    float support = col.GetRayCollision(anchor, anchor - down).y;
-    if (support <= anchor.y - down.y) support = anchor.y;  // jumping
-    return floor > pos.y - down.y && floor >= support - drop;
+    return abs(pos.y - anchor.y) <= approach_height;
 }
 
-// Two sets of bearings per annulus. The widest deployment (40–64 m)
-// needs five inward moves to include the last safe ring on a small summit.
-const int spawn_passes = 12;
+// A small roof or pillar may have no navigation polygon of its own. Pick
+// a reachable point at its foot on the incoming side. Do not treat the
+// distant bottom of a canyon as the foot of a pillar.
+bool FootOfPerch(vec3 spot, vec3 anchor, vec3 &out rally) {
+    vec3 dir = normalize(vec3(spot.x - anchor.x, 0, spot.z - anchor.z));
+    vec3 probe = anchor + dir * 6.0f;
+    vec3 end = probe - vec3(0, approach_height, 0);
+    vec3 ground = col.GetRayCollision(probe + vec3(0, 1, 0), end);
+    if (ground == end || ground.y > anchor.y - 3.0f) return false;
+    vec3 foot;
+    if (!Online_FindSafeSpot(ground + vec3(0, 0.8f, 0), dir, 0, foot) ||
+        !SameApproach(foot, anchor) || xz_distance_squared(foot, anchor) > 64.0f) return false;
+    return RouteTo(spot, foot, rally) == walking;
+}
 
-bool SpawnSpot(const array<int> &in targets, vec3 anchor, vec2 radii, int misses, vec3 &out pos, vec3 &out rally, uint seed) {
-    // Try two different sets of bearings before moving inward. On small
-    // islands relax spacing gradually, never the floor and route checks.
+// Look beyond the ordinary ring, then work back through broad, overlapping
+// bands. Even on the last pass keep clear of every member of the target team.
+const int spawn_passes = 8;
+vec2 DeploymentBand(vec2 radii, int pass) {
+    if (pass < 2) return radii;
+    if (pass == 2) return vec2(radii.x, min(64.0f, radii.y + 16.0f));
+    if (pass == 3) return vec2(12.0f, max(24.0f, radii.x));
+    if (pass == 4) return vec2(12.0f, 36.0f);
+    if (pass == 5) return vec2(deployment_clearance, 24.0f);
+    if (pass == 6) return vec2(deployment_clearance, 16.0f);
+    return vec2(deployment_clearance, 12.0f);
+}
+
+bool SpawnSpot(const array<int> &in targets, vec3 anchor, vec2 radii, int misses, vec3 &out pos, vec3 &out rally, uint seed, bool can_jump = true) {
     int pass = misses % spawn_passes;
-    for (int i = 0; i < pass / 2 && radii.x > 2.5f; ++i) {
-        radii.y = radii.x;
-        radii.x = max(2.5f, radii.x * 0.55f);
-    }
+    radii = DeploymentBand(radii, pass);
     float near_sq = radii.x * radii.x, far_sq = radii.y * radii.y;
-    float desired = max(4.0f, radii.y * 0.30f);
-    // Try every ring before squeezing fighters together. On a packed
-    // summit it is safer to wait for movement than to stack on one spot.
-    float preferred = max(3.0f, min(7.0f, radii.y * 0.16f));
-    float minimum = max(1.25f, preferred - 0.12f * max(0, misses - spawn_passes + 1));
+    float desired = max(5.0f, radii.y * 0.30f);
+    float minimum = max(3.0f, min(7.0f, radii.y * 0.16f) - float(misses / spawn_passes));
     float best = -1;
+    Approach best_route = blocked;
     WaveRandom random;
     random.state = seed;
     float heading = random.Fraction() * 6.2831853f;
     for (int i = 0; i < 12; ++i) {
-        // Visit opposite sectors early instead of walking a cluster of angles.
         float angle = heading + float(i) * 2.3999632f;
         vec3 dir(sin(angle), 0, cos(angle)), candidate, approach;
         float radius = sqrt(mix(near_sq, far_sq, random.Fraction()));
-        if (!GroundCandidate(anchor + dir * radius, dir * -1.0f, radius * 0.65f, candidate) ||
+        if (!GroundCandidate(anchor + dir * radius, dir * -1.0f, approach_height, candidate) ||
             !SameApproach(candidate, anchor) || xz_distance_squared(candidate, anchor) > far_sq ||
             !OutsidePlayers(targets, candidate, near_sq)) continue;
         float clearance = NearestSpawnSquared(candidate);
-        if (clearance < minimum * minimum || clearance <= best ||
-            !FindApproach(candidate, anchor, approach)) continue;
+        if (clearance < minimum * minimum || (best_route == walking && clearance <= best)) continue;
+        Approach route = RouteTo(candidate, anchor, approach, can_jump && misses >= 3 && best_route != walking);
+        if (route == blocked && best_route < crossing && misses >= 4 && FootOfPerch(candidate, anchor, approach))
+            route = staging;
+        if (route == blocked || route < best_route || (route == best_route && clearance <= best)) continue;
+        best_route = route;
         best = clearance; pos = candidate; rally = approach;
-        if (best >= desired * desired) break;
+        if (route == walking && best >= desired * desired) break;
     }
-    return best >= 0;
+    return best_route != blocked;
 }
 
 // Each purchased escort deploys close enough to travel with the squad,
@@ -412,7 +430,7 @@ bool SpawnSpot(const array<int> &in targets, vec3 anchor, vec2 radii, int misses
 bool EscortSpot(const array<int> &in targets, vec3 anchor, vec3 leader, uint seed, vec3 &out pos, vec3 &out rally) {
     WaveRandom random;
     random.state = seed;
-    float keep_out = max(3.0f, sqrt(xz_distance_squared(anchor, leader)) - 2.0f);
+    float keep_out = max(deployment_clearance, sqrt(xz_distance_squared(anchor, leader)) - 2.0f);
     float heading = random.Fraction() * 6.2831853f;
     for (int i = 0; i < 10; ++i) {
         float angle = heading + float(i) * 2.3999632f;
@@ -421,7 +439,7 @@ bool EscortSpot(const array<int> &in targets, vec3 anchor, vec3 leader, uint see
         if (!GroundCandidate(sample, dir * -1.0f, 3.0f, pos) || abs(pos.y - leader.y) > 2.5f ||
             distance_squared(pos, leader) > 49.0f || !SameApproach(pos, anchor) ||
             !OutsidePlayers(targets, pos, keep_out * keep_out) || NearestSpawnSquared(pos) < 9.0f) continue;
-        if (FindApproach(pos, leader, path_end) && FindApproach(pos, anchor, rally)) return true;
+        if (RouteTo(pos, leader, path_end) == walking && RouteTo(pos, anchor, rally) == walking) return true;
     }
     return false;
 }
@@ -616,15 +634,17 @@ int SquadLeader(Wave@ w, Raider@ r) {
 
 bool Spawn(Raider@ r, int wave, const array<int> &in targets, const array<int> &in present, int leader = -1) {
     if (targets.length() == 0) return false;
-    int seed = wave + (r.squad < 0 ? r.slot : r.squad) + r.team + r.spawn_attempt / spawn_passes;
+    int seed = wave + (r.squad < 0 ? r.slot : r.squad) + r.team + r.spawn_attempt / 2 + r.spawn_attempt / spawn_passes;
     int target = targets[seed % targets.length()];
     vec3 anchor = ReadCharacterID(target).position;
     vec3 pos, rally;
     uint placement = WaveSeed(LobbyGetModeSetting("survival_seed"), battery, wave);
     placement = MixSeed(MixSeed(placement + uint(r.team)) + uint(r.slot)) + uint(r.spawn_attempt);
     bool together = Up(leader) && EscortSpot(targets, anchor, ReadCharacterID(leader).position, placement, pos, rally);
-    if (!together && !SpawnSpot(targets, anchor, SpawnRadii(battery), r.spawn_attempt, pos, rally, placement)) return false;
     int kind = r.kind;
+    // Only rabbits use the full launch velocity assumed by the gap probe.
+    bool can_jump = kind == 0 || kind == 2;
+    if (!together && !SpawnSpot(targets, anchor, SpawnRadii(battery), r.spawn_attempt, pos, rally, placement, can_jump)) return false;
     int id = r.staged_actor;
     if (!Online_DeploySurvivalObject(id, pos)) id = CreateObject(actors[kind], true);
     if (!MovementObjectExists(id)) return false;
@@ -662,6 +682,7 @@ bool Spawn(Raider@ r, int wave, const array<int> &in targets, const array<int> &
     }
     Online_FreezeSurvivalEnemy(id, battery >= first_armed_battery);
     MovementObject@ mo = ReadCharacterID(id);
+    if (mo.HasVar("survival_raider")) mo.SetBoolVar("survival_raider", true);
     mo.SetRotationFromFacing(normalize(vec3(anchor.x - pos.x, 0, anchor.z - pos.z)));
     if (Up(leader) && mo.HasVar("escort_id")) {
         mo.ReceiveScriptMessage("escort_me " + leader);
@@ -697,7 +718,7 @@ bool SearchPoint(vec3 from, vec3 center, float age, uint seed, vec3 &out goal) {
         if (!GroundCandidate(center + dir * radius, dir * -1.0f, 3.0f, pos) ||
             !SameApproach(pos, center) || xz_distance_squared(center, pos) > far_sq ||
             (spread > 3.0f && distance_squared(from, pos) < 6.25f)) continue;
-        if (FindApproach(from, pos, path_end)) {
+        if (RouteTo(from, pos, path_end) == walking) {
             goal = pos;
             return true;
         }
@@ -950,11 +971,17 @@ void Publish() {
         row["team"] = JSONValue(scores[i].team);
         row["waves"] = JSONValue(scores[i].waves);
         row["kills"] = JSONValue(scores[i].kills);
-        int foes = 0;
-        for (uint w = 0; w < waves.length(); ++w)
-            for (uint r = 0; r < waves[w].remaining.length(); ++r)
-                if (waves[w].remaining[r].team == scores[i].team) ++foes;
+        int foes = 0, waiting = 0;
+        for (uint w = 0; w < waves.length(); ++w) {
+            for (uint r = 0; r < waves[w].remaining.length(); ++r) {
+                Raider@ unit = waves[w].remaining[r];
+                if (unit.team != scores[i].team) continue;
+                ++foes;
+                if (unit.id < 0 && unit.spawn_attempt >= 2 * spawn_passes) ++waiting;
+            }
+        }
         row["enemies"] = JSONValue(foes);
+        if (waiting > 0 && waiting == foes) row["need_space"] = JSONValue(true);
         if (SearchActive(scores[i])) s["searching"].append(JSONValue(scores[i].team));
         row["idle_seconds"] = JSONValue(max(0.0f, the_time - scores[i].last_contact));
         row["launched"] = JSONValue(scores[i].launched);
@@ -1571,6 +1598,8 @@ void UpdateStatusText() {
             int wave = row["launched"].isInt() ? row["launched"].asInt() : hud_state["launched"].asInt();
             line += "   Wave " + wave + "/" + total;
             if (local_teams.length() == 1) line += "\nEnemies " + row["enemies"].asInt();
+            if (row["need_space"].isBool() && row["need_space"].asBool())
+                line += "   Move to open ground";
             if (wave < total) {
                 float next = Online_IsHosting() ? due + ScoreFor(team).delay : hud_due + row["delay"].asFloat();
                 line += "   Next wave in " + max(0, int(ceil(next - the_time))) + "s";

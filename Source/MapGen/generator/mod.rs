@@ -9,6 +9,7 @@ mod field;
 mod forest;
 mod land;
 mod math;
+pub mod objectives;
 mod output;
 mod png;
 mod random;

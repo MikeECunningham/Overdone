@@ -298,7 +298,12 @@ string MapName(const string& path) {
 }
 string MapParent(const string& path) {
     if (path.compare(0, 12, "Data/Levels/") || path.find("..") != string::npos || MapName(path).empty()) return "";
-    string file = GetWritePath(CoreGameModID) + path;
+    return MapParentFile(GetWritePath(CoreGameModID) + path);
+}
+// The running level may have been mounted from a mod or a host transfer.
+// Only the library lookup above is restricted to local, editable builds.
+string MapParentFile(const string& file) {
+    if (file.empty()) return "";
     FILE* f = my_fopen(file.c_str(), "rb");
     if (!f) return "";
     char buffer[8193];

@@ -14,6 +14,7 @@ pub(super) type Files = Vec<(String, Vec<u8>)>;
 pub(super) struct Generated {
     pub files: Files,
     pub fixed: Vec<Range<i32>>,
+    pub sites: Vec<[f32; 3]>,
 }
 
 /// Order of the masks is the order of the detail-object layers in the XML.
@@ -143,6 +144,7 @@ impl Level {
         Generated {
             files: self.files,
             fixed: self.fixed,
+            sites: Vec::new(),
         }
     }
     pub fn png(&mut self, suffix: &str, channels: u8, depth: u8, data: &[u8]) {

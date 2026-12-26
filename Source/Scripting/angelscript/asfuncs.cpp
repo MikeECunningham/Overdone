@@ -5719,6 +5719,17 @@ static CScriptArray* ASGetReachableNavPerimeter(vec3 origin, vec3& center, vec3&
     return array;
 }
 
+static CScriptArray* ASCompetitiveBaseSites(vec3 origin, int count, CScriptArray* reserved) {
+    auto* engine = asGetActiveContext()->GetEngine();
+    auto* array = CScriptArray::Create(engine->GetTypeInfoByDecl("array<vec3>"), asUINT(0));
+    std::vector<vec3> occupied;
+    for (asUINT i = 0; i < reserved->GetSize(); ++i) occupied.push_back(*static_cast<vec3*>(reserved->At(i)));
+    auto points = MatchScore::BaseSites(the_scenegraph, origin, count, occupied);
+    array->Reserve(points.size());
+    for (auto& p : points) array->InsertLast(&p);
+    return array;
+}
+
 static void NavPathConstructor(void* memory) {
     new (memory) NavPath();
 }
@@ -5799,6 +5810,7 @@ void AttachNavMesh(ASContext* context) {
     context->RegisterGlobalFunction("vec3 NavRaycastSlide(vec3 start, vec3 end, int depth)", asFUNCTION(ASNavRaycastSlide), asCALL_CDECL);
     context->RegisterGlobalFunction("NavPoint GetNavPoint(vec3)", asFUNCTION(ASGetNavPoint), asCALL_CDECL);
     context->RegisterGlobalFunction("array<vec3>@ GetReachableNavPerimeter(vec3 origin, vec3 &out center, vec3 &out half_extent)", asFUNCTION(ASGetReachableNavPerimeter), asCALL_CDECL);
+    context->RegisterGlobalFunction("array<vec3>@ CompetitiveBaseSites(vec3 origin, int count, const array<vec3> &in reserved)", asFUNCTION(ASCompetitiveBaseSites), asCALL_CDECL);
     context->RegisterGlobalFunction("vec3 GetNavPointPos(vec3)", asFUNCTION(ASGetNavPointPos), asCALL_CDECL);
 }
 

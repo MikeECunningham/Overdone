@@ -489,6 +489,13 @@ mod tests {
             centres[f.centre] = true;
             assert!(matches!(f.starts.len(), 8 | 10));
             assert!(f.props.len() > 20);
+            let sites = f.objective_sites();
+            assert!(sites.len() >= 12);
+            for [x, y, z] in sites {
+                let (x, z) = (f64::from(x), f64::from(z));
+                assert!(f.inside(x, z) >= 4. && f.solids_away(x, z) >= 2.8);
+                assert_eq!(y, f.ground(x, z) as f32);
+            }
         }
         assert_eq!(centres, [true; 5]);
     }

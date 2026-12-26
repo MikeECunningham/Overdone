@@ -44,6 +44,7 @@ def allowed(path):
         return False
     entry = Path(*path.parts[3:])
     return (entry == Path("mod.xml") or
+            mode == "deathmatch" and entry == Path("Data/PvP/layouts.txt") or
             entry.is_relative_to("Data/Scripts") and entry.suffix == ".as" or
             entry.parent == Path("Data/Images") and f"{mode}/{entry.name}" in ART or
             mode == "ctf" and entry.parent == Path("Data/Objects/ctf") and entry.name in {

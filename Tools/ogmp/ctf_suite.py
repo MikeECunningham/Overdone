@@ -241,10 +241,26 @@ def ctf_perimeter(ctx):
         return _probe(host,expr,"level","level_specific")
     host.bridge.wait(lambda: probe("CompetitiveRoundLive() && sites.length()==4") == "true",40,what="four bases deployed")
     snap = json.loads(probe('SessionGetModData("og-online-ctf")'))
-    angles = sorted(float(probe(f"MapAngle(sites[{i}].pos)")) % math.tau for i in range(4))
+    sites = [s["pos"] for s in snap["sites"]]
+    # Measure the four directions independently of the layout algorithm.
+    angles = sorted(math.atan2(z - 18.5, x - 32.1) % math.tau for x, _, z in sites)
     gaps = [(angles[(i+1)%4]-angles[i]) % math.tau for i in range(4)]
     assert all(.7 < angle < 2.35 for angle in gaps), (angles,gaps)
-    assert all(probe(f'CompleteRoute(GetNavPointPos(sites[{i}].pos),GetNavPointPos(home))') == "true" for i in range(4))
+    _code(host, """
+        bool all_connected = true;
+        for (uint i = 0; i < sites.length(); ++i) {
+            vec3 a=GetNavPointPos(sites[i].pos), b=GetNavPointPos(home);
+            NavPath route=GetPath(a,b);
+            if(!route.success || route.NumPoints()==0 ||
+               distance_squared(route.GetPoint(route.NumPoints()-1),b)>=4) all_connected=false;
+            // Alternate a constructed and a skipped temporary in the same
+            // stack slot. Skipping the return trip must also skip its destructor.
+            if((i & 1) == 0 && !GetPath(b,a).success) all_connected=false;
+            if(!GetPath(a,b).success || ((i & 1) != 0 && !GetPath(b,a).success)) all_connected=false;
+        }
+        SetConfigValueBool("ctf_test_connected", all_connected);
+    """, "level", "level_specific")
+    assert probe('GetConfigValueBool("ctf_test_connected")') == "true", sites
     for site in snap["sites"]:
         assert math.hypot(site["pos"][0],site["pos"][2]) < 280, ("base on empty terrain beyond the structures",site)
     if probe('GetConfigValueBool("no_decals")') == "true":
@@ -302,7 +318,30 @@ def ctf_spires(ctx):
     sites = json.loads(probe('SessionGetModData("og-online-ctf")'))["sites"]
     a, b = [site["pos"] for site in sites]
     separation = math.hypot(a[0]-b[0], a[2]-b[2])
-    assert separation > 45, sites
+    assert separation > 110 and abs(a[1]-b[1]) < 25, sites
+    # Start in the sky to catch enclosed shelves inside a taller stack.
+    for i, point in enumerate((a, b)):
+        assert 138 < point[1] < 157, point
+        hit = f'col.GetRayCollision(sites[{i}].pos+vec3(0,360,0),sites[{i}].pos-vec3(0,2,0))'
+        assert probe(f'distance_squared(sites[{i}].pos,{hit}) < .01f') == "true", point
+    # In a busy variant the editor can occupy several of the best landings.
+    # Ask for more starts with all three territory pads already in use.
+    _code(host, """
+        array<vec3> taken={vec3(-104,149,-73), vec3(-160,141.6,-38), vec3(-75,154.65,-34)};
+        array<vec3>@ starts=CompetitiveBaseSites(home,12,taken);
+        bool safe=starts.length()==12;
+        for(uint i=0;i<starts.length();i++) {
+            vec3 p=starts[i];
+            if(p.y<130 || p.y>175) safe=false;
+            for(uint j=0;j<taken.length();j++) {
+                vec3 delta=p-taken[j];
+                if(delta.x*delta.x+delta.z*delta.z<64) safe=false;
+            }
+            taken.insertLast(p);
+        }
+        SetConfigValueBool("ctf_test_room",safe);
+    """, "level", "level_specific")
+    assert probe('GetConfigValueBool("ctf_test_room")') == "true"
     seats = sorted(_rows(host), key=lambda row: row["id"])
     def at_base(seat, site):
         if probe(f'CompetitiveSeatAlive({seat["id"]})') != "true":
@@ -345,6 +384,33 @@ def ctf_spires(ctx):
     samples = [footing()]
     respawn(site)
     samples.append(footing())
+    # A standard water volume can leave the collision mesh and navmesh
+    # unchanged. Flood one stock landing, then remove the hazard. Neither
+    # replan should disturb the far team's position or the live flags.
+    _code(host, '''
+        int id=CreateObject("Data/Objects/Hotspots/wet_cube.xml",true);
+        Object@ water=ReadObjectFromID(id);
+        water.SetTranslation(sites[0].pos);
+        water.SetScale(vec3(2.0f));
+        water.GetScriptParams().SetInt("Invisible",1);
+        level.SendMessage("water_id "+id);
+    ''', "level", "level_specific")
+    water = int(host.bridge.call("level_messages", prefix="water_id ")["messages"][-1].split()[1])
+
+    def check_sites(flooded):
+        _code(host, '''
+            array<vec3> reserved;
+            array<vec3>@ bases=CompetitiveBaseSites(home,2,reserved);
+            bool valid=bases.size()==2 && distance(bases[1],sites[1].pos)<0.1f;
+            float moved=valid ? distance(bases[0],sites[0].pos) : -1.0f;
+            level.SendMessage("site_offset "+moved);
+        ''', "level", "level_specific")
+        offset = float(host.bridge.call("level_messages", prefix="site_offset ")["messages"][-1].split()[1])
+        return offset >= 6 if flooded else 0 <= offset < .1
+
+    host.bridge.wait(lambda: check_sites(True), 8, what="flag placement avoids deep water")
+    _code(host, f'ReadObjectFromID({water}).SetEnabled(false);', "level", "level_specific")
+    host.bridge.wait(lambda: check_sites(False), 8, what="disabled water allows stock placement")
     # Place the next round's authored base on the lip of a spire. The old
     # four 45 cm samples all hit ground, but one step led into a lethal drop.
     _code(host, '''

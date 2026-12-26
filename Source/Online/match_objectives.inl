@@ -251,57 +251,74 @@ void SetUpTeams(const RosterRows& rows) {
     if (changed || !unassigned.empty()) Net()->AssignModeTeams(assignments);
 }
 
-// Anchor the layout to the playable area, not the campaign entry point. CTF
-// and the PVP Weapons variant use this same connected perimeter. Project the
-// interior positions down onto terrain and validate the route in both directions.
+// Physics and navigation belong to the running scene. The shared Rust planner
+// handles the stock variant, dry generated sites and custom-map search.
+struct ObjectiveWorld {
+    SceneGraph* graph;
+    bool (*ray)(SceneGraph*, const vec3*, const vec3*, vec3*);
+    bool (*hazardous)(const vec3*);
+    bool (*route)(SceneGraph*, const vec3*, const vec3*);
+    size_t (*perimeter)(SceneGraph*, const vec3*, vec3*, vec3*, vec3*, size_t);
+};
+static_assert(sizeof(vec3) == 3 * sizeof(float) && alignof(vec3) == alignof(float), "Map planner point ABI");
+extern "C" size_t og_objective_sites(const ObjectiveWorld*, const char*, const char*, const char*, const char*,
+    const vec3*, const vec3*, size_t, bool, size_t, vec3*);
+
+bool SiteRay(SceneGraph* graph, const vec3* from, const vec3* to, vec3* hit) noexcept {
+    return graph->bullet_world_->CheckRayCollision(*from,*to,hit) != nullptr;
+}
+bool SiteHazard(const vec3* ground) noexcept {
+    return Net()->GroundHazard(*ground);
+}
+bool SiteRoute(SceneGraph* graph, const vec3* from, const vec3* to) noexcept {
+    auto* nav = graph->GetNavMesh();
+    if (!nav || !nav->getNavMesh()) return true;
+    auto dest = nav->GetNavPoint(*to);
+    if (!dest.IsSuccess() || distance_squared(dest.GetPoint(),*to) > 3.f) return false;
+    if (*from == *to) return true;
+    auto start = nav->GetNavPoint(*from);
+    if (!start.IsSuccess()) return false;
+    auto connected = [&](vec3 a, vec3 b) {
+        auto path = nav->FindPath(a,b,0xffff,0);
+        return path.success && !path.waypoints.empty() && distance_squared(path.waypoints.back(),b) < 4.f;
+    };
+    return connected(start.GetPoint(),dest.GetPoint()) && connected(dest.GetPoint(),start.GetPoint());
+}
+size_t SitePerimeter(SceneGraph* graph, const vec3* from, vec3* mid, vec3* extent, vec3* out, size_t capacity) noexcept {
+    auto points = CompetitiveSpawn::Perimeter(graph,*from,*mid,*extent);
+    size_t count = std::min(capacity,points.size());
+    std::copy_n(points.begin(),count,out);
+    return count;
+}
+std::string VariantSites() {
+    if (Net()->LobbyLayout() == Online::Bare) return {};
+    const auto path = FindFilePath("Data/PvP/layouts.txt", kAnyPath, false);
+    if (!path.isValid()) return {};
+    std::string text;
+    if (FILE* file = my_fopen(path.GetFullPath(), "rb")) {
+        char buffer[4096];
+        while (size_t n = fread(buffer,1,sizeof(buffer),file)) text.append(buffer,n);
+        fclose(file);
+    }
+    return text;
+}
 class ObjectiveSites {
     SceneGraph* graph;
-    NavMesh* nav;
-    NavPoint start;
-    vec3 origin, mid, extent;
-    std::vector<vec3> samples;
-    bool Reachable(vec3 point, vec3& ground) {
-        vec3 standing;
-        if (!Net()->FindSafeSpot(point + vec3(0,.9f,0),vec3(0,0,1),0,&standing) ||
-            !graph->bullet_world_->CheckRayCollision(standing, standing - vec3(0,2,0), &ground)) return false;
-        if (!start.IsSuccess()) return true;
-        auto dest = nav->GetNavPoint(ground);
-        if (!dest.IsSuccess() || distance_squared(dest.GetPoint(),ground) > 3.f) return false;
-        auto route = [&](vec3 from, vec3 to) {
-            auto path = nav->FindPath(from,to,0xffff,0);
-            return path.success && !path.waypoints.empty() && distance_squared(path.waypoints.back(),to) < 4.f;
-        };
-        return route(start.GetPoint(),dest.GetPoint()) && route(dest.GetPoint(),start.GetPoint());
-    }
-    void Project(vec3 p, float height) {
-        vec3 ground;
-        if (graph->bullet_world_->CheckRayCollision(p + vec3(0,height,0),p - vec3(0,height,0),&ground))
-            samples.push_back(ground);
-    }
+    vec3 origin;
+    std::string catalog;
+    std::string parent;
    public:
-    ObjectiveSites(SceneGraph* scene, vec3 entry) : graph(scene), nav(scene->GetNavMesh()), origin(entry) {
-        if (nav) start = nav->GetNavPoint(entry);
-        auto edge = CompetitiveSpawn::Perimeter(graph,entry,mid,extent);
-        if (edge.empty()) {
-            // For maps without navigation, sample several radial bands so a
-            // failed distant probe can fall back to a closer, safer landing.
-            mid = entry;
-            extent = vec3(100.f, 0.f, 100.f);
-            for (int i = 0; i < 32; ++i) {
-                float angle = i * 6.2831853f / 32;
-                vec3 axis(std::cos(angle),0,std::sin(angle));
-                for (float radius : {90.f,64.f,40.f,24.f,12.f,6.f})
-                    Project(entry + radius * axis,std::min(24.f,radius));
-            }
-        } else {
-            for (auto p : edge) {
-                samples.push_back(p);
-                for (float t : {.75f,.50f,.25f,.1f})
-                    Project(mid+(p-mid)*t,extent.y()+4.f);
-            }
-            Project(mid,extent.y()+4.f);
-        }
-        Project(entry,4.f);
+    ObjectiveSites(SceneGraph* scene, vec3 entry) : graph(scene), origin(entry), catalog(VariantSites()) {
+        if (graph && !catalog.empty()) parent = PvPRules::MapParentFile(graph->level_path_.GetFullPathStr());
+    }
+    std::vector<vec3> Plan(int count, bool bases, const std::vector<vec3>& occupied) const {
+        if (count < 1 || count > 32 || !graph || !graph->bullet_world_) return {};
+        const ObjectiveWorld world{graph,SiteRay,SiteHazard,SiteRoute,SitePerimeter};
+        const char* terrain = graph->terrain_object_ ? graph->terrain_object_->terrain_info().heightmap.c_str() : "";
+        std::vector<vec3> points(count);
+        points.resize(og_objective_sites(&world,graph->level_path_.GetOriginalPath(),parent.c_str(),terrain,catalog.c_str(),
+            &origin,occupied.data(),occupied.size(),bases,count,points.data()));
+        return points;
     }
     std::vector<Zone> Locations(int count, bool center, bool bases, const std::vector<Zone>& keep_clear = {}) {
         std::vector<Zone> points;
@@ -316,35 +333,10 @@ class ObjectiveSites {
             if (points.size() >= 32) break;
         }
         if (!points.empty() && !Mode("assault")) return points;
-        auto clearance = [&](vec3 p) {
-            float nearest = 1e9f;
-            for (const auto& zone : points) nearest = std::min(nearest, CompetitiveSpawn::HorizontalDistance(p, zone.pos));
-            for (const auto& zone : keep_clear) nearest = std::min(nearest, CompetitiveSpawn::HorizontalDistance(p, zone.pos));
-            return nearest;
-        };
-        // Lay the two approaches perpendicular to the line of control points.
-        // Offset staging locations between hills on a four-hill circuit.
-        float bearing = extent.x() >= extent.z() ? 0.f : 1.5707963f;
-        if (bases && keep_clear.size() >= 3) bearing += keep_clear.size() == 3 ? 1.5707963f : .7853982f;
-        for (int n = center ? -1 : 0; n < count; ++n) {
-            const float angle = bearing + std::max(0,n) * 6.2831853f / std::max(1,count);
-            const float scale = n < 0 ? 0.f : bases ? .86f : .63f;
-            const vec3 target = mid + vec3(extent.x()*std::cos(angle),0,extent.z()*std::sin(angle)) * scale;
-            std::vector<std::pair<float, size_t>> ranked;
-            for (size_t i = 0; i < samples.size(); ++i) {
-                const auto& p = samples[i];
-                float separation = clearance(p);
-                float cost = CompetitiveSpawn::HorizontalDistance(p,target) + 3.f * std::max(0.f, 16.f-separation);
-                ranked.emplace_back(cost,i);
-            }
-            std::sort(ranked.begin(),ranked.end());
-            for (const auto& pick : ranked) {
-                vec3 ground;
-                if (!Reachable(samples[pick.second],ground) || clearance(ground) < 8.f) continue;
-                points.push_back({ground});
-                break;
-            }
-        }
+        std::vector<vec3> occupied;
+        for (const auto& zone : points) occupied.push_back(zone.pos);
+        for (const auto& zone : keep_clear) occupied.push_back(zone.pos);
+        for (const auto& p : Plan(count + int(center),bases,occupied)) points.push_back({p});
         if (points.empty() && center) points.push_back({origin});
         return points;
     }
@@ -439,7 +431,7 @@ void StartObjectives(SceneGraph* graph, const RosterRows& rows, float now) {
         }
         if (Rule("bomb_mode") == 2) {
             Blade neutral;
-            neutral.home = sites.Locations(0,true,false).front().pos;
+            neutral.home = sites.Locations(0,true,false,g.zones).front().pos;
             g.blades.push_back(neutral);
         }
     } else if (Mode("blade")) {

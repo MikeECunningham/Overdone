@@ -48,6 +48,10 @@ Choose a generator under **Map**. The host draws the map when the game starts, s
 
 The recipe in the level name contains a seed, layout and content check. Each computer builds the terrain, trees and props locally using the installed game. The host sends a map choice instead of a large level download. If a map fails its content check, make sure everyone has the same build and Overgrowth data. Restoring a save rebuilds its specific map even after the local cache has expired. Keep custom builds in your regular saved levels, outside the generated cache.
 
+## Survival on high ground
+
+Waves look for room at least 10 metres from everyone on the defending team. They can approach along a hillside, climb onto a ledge or search around the foot of a narrow spire. If the remaining enemies have nowhere safe to arrive, **Move to open ground** appears beside the wave count. Move toward a wider path or platform to let them deploy.
+
 ## Building maps
 
 Build writes full level XML. A `VariantOf` field identifies the original map even when editing a variant. Older builds without that field remain selectable separately. Each layout is prepared in memory when a map loads. The game saves the layout choice separately from the ruleset.
@@ -67,7 +71,9 @@ For a map that should generate paths on each player's machine, check **Automatic
 
 ### Objectives
 
-Player-placed objective markers take priority. Automatic bases and objectives use the connected navigation area and check routes in both directions. Maps without navigation use radial terrain samples. Check generated positions on disconnected platforms. Use Build for explicit placements.
+Markers you place in Build take priority. Both PvP variants share a [layout list](../../Data/Mods/og-online-deathmatch/Data/PvP/layouts.txt). Saved builds inherit their parent’s layout. A build can list its own bases, zones, or both. Each `map` line names one or more level paths. Add `base x y z` lines in team order, starting with the two opposing bases. The first `zone x y z` holds neutral items, the first three supply Territories, and moving hills and goals use up to five. Coordinates are at ground level. Use `islands` only for hand-picked landings on disconnected platforms such as Scrubby Hills. The planner checks floor support and body clearance again when the round starts.
+
+Generated landscapes provide dry sites near the route. Abandoned fields keep them inside the fence. On other maps the planner samples the walkable area and checks routes to and from a common point. Without a navigation mesh it follows the ground outwards from the start. Automatic placement checks the pedestal and its approaches for deep or lethal water, spikes and active death volumes. Place markers yourself for jump-only routes or hazards that use custom scripts.
 
 * **Capture the Flag** provides a flag base, capture point and combined marker. Choose the team. A radius or pillar height of −1 inherits the lobby setting.
 * **PvP → Objective zone** places a hill, territory, destination, blade start or Assault base. Set the radius and team. Zero is neutral. Use one team marker for each Assault base.
@@ -107,4 +113,4 @@ The engine evaluates traits in this order.
 
 In Infection, team conversion overrides apply after faction defaults and before last-survivor traits. The host sets roles with `PvPSetRoles(actor_id, "zombie,alpha")` and can grant a timed override with `PvPPowerup(actor_id, "haste")`. The director refreshes role assignments, so use the mode's existing role layers for new trait choices. Read a built-in rule with `PvPRule("respawn")` for seconds or `PvPTrait(actor_id, "speed")` for a percentage. Recognition and memory durations use milliseconds.
 
-The test bridge scenarios `generated_arena`, `generated_arena_network`, `generated_landscape`, `generated_network`, `generated_save`, `lobby_rulesets`, `variant_library`, `map_archetypes`, `layout_variants`, `pvp_team_sight`, `pvp_traits`, `pvp_races`, `objectives`, `objective_peers` and `objective_variants` exercise these features.
+The test bridge scenarios `generated_arena`, `generated_arena_network`, `generated_landscape`, `generated_network`, `generated_save`, `generated_pvp`, `ctf_spires`, `ctf_perimeter`, `lobby_rulesets`, `variant_library`, `map_archetypes`, `layout_variants`, `pvp_team_sight`, `pvp_traits`, `pvp_races`, `objectives`, `objective_peers` and `objective_variants` exercise these features.

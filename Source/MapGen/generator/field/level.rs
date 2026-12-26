@@ -62,6 +62,29 @@ impl Stems {
 }
 
 impl Field {
+    fn extent(&self) -> f64 {
+        self.corners
+            .iter()
+            .map(|p| p.x.abs().max(p.z.abs()))
+            .fold(0., f64::max)
+    }
+
+    pub(super) fn objective_sites(&self) -> Vec<[f32; 3]> {
+        // Stay inside the actual fence, including its concave sections.
+        let mut sites = Vec::new();
+        let span = self.extent().ceil() as i32;
+        for i in (-span..=span).step_by(2) {
+            for j in (-span..=span).step_by(2) {
+                let (x, z) = (f64::from(i), f64::from(j));
+                if self.inside(x, z) >= 4.0 && self.solids_away(x, z) >= 2.8 {
+                    sites.push([x as f32, self.ground(x, z) as f32, z as f32]);
+                }
+            }
+        }
+        sites.sort_by_key(|&[x, _, z]| (x * x + z * z) as i32);
+        sites
+    }
+
     fn woodland(&self, level: &mut Level, forest: &Forest, mut r: Random) {
         let mut grid = Stems {
             cells: vec![Vec::new(); 64 * 64],
@@ -188,11 +211,7 @@ impl Field {
         let title = format!("Abandoned field — {}", CENTRES[self.centre]);
         let mut level = Level::new(stem, &title, true, arena, sky, &LAYERS);
         self.surface(&mut level);
-        let far = self
-            .corners
-            .iter()
-            .map(|p| p.x.abs().max(p.z.abs()))
-            .fold(0., f64::max);
+        let far = self.extent();
         level.object(
             "CameraObject",
             "",
@@ -282,7 +301,11 @@ impl Field {
             );
         }
         self.woodland(&mut level, forest, seed.random(random::COLOUR, attempt));
-        level.finish()
+        let mut map = level.finish();
+        if !arena {
+            map.sites = self.objective_sites();
+        }
+        map
     }
 }
 

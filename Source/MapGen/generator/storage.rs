@@ -27,6 +27,7 @@ struct Mount {
 struct Published {
     digest: u64,
     fixed: Arc<[Range<i32>]>,
+    sites: Arc<[[f32; 3]]>,
 }
 static CACHE: Mutex<Option<Mount>> = Mutex::new(None);
 
@@ -139,7 +140,11 @@ impl Mount {
                 return Ok(level);
             }
         }
-        let Generated { mut files, fixed } = match request.generate(&base, &self.forest) {
+        let Generated {
+            mut files,
+            fixed,
+            sites,
+        } = match request.generate(&base, &self.forest) {
             Ok(generated) => generated,
             Err(reason) => {
                 if expected.is_none() && attempt < 5 {
@@ -172,6 +177,7 @@ impl Mount {
             Published {
                 digest,
                 fixed: fixed.into(),
+                sites: sites.into(),
             },
         );
         Ok(level)
@@ -203,11 +209,26 @@ pub fn prepare(game: &Path, root: &Path, request: Request) -> Result<String, Str
 /// A variant sharing the heightmap can have completely different object IDs.
 #[allow(dead_code)] // The Overdone FFI only generates the files.
 pub fn fixed_scenery(level: &str) -> Option<Arc<[Range<i32>]>> {
-    let stem = level.strip_prefix(LEVEL)?.strip_suffix(".xml")?;
+    published(level.strip_prefix(LEVEL)?.strip_suffix(".xml")?, |entry| {
+        entry.fixed.clone()
+    })
+}
+
+// A saved variant can change the objects, but still uses its parent's
+// shoreline. Validate these samples against the live scene before use.
+pub(super) fn objective_sites(asset: &str) -> Option<Arc<[[f32; 3]]>> {
+    let stem = asset
+        .strip_prefix(LEVEL)
+        .and_then(|s| s.strip_suffix(".xml"))
+        .or_else(|| asset.strip_prefix(TERRAIN)?.strip_suffix("_hm.png"))?;
+    published(stem, |entry| entry.sites.clone())
+}
+
+fn published<T>(stem: &str, read: impl FnOnce(&Published) -> T) -> Option<T> {
     let (request, tag) = Request::parse(stem)?;
     let slot = CACHE.lock().ok()?;
     let entry = slot.as_ref()?.levels.get(&request.base())?;
-    (entry.digest == tag).then(|| entry.fixed.clone())
+    (entry.digest == tag).then(|| read(entry))
 }
 
 /// Joining, loading a save, playing a replay, or opening a build variant

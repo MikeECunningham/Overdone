@@ -25,6 +25,7 @@
 #include "aircontrols_params.as"
 #include "aschar.as"
 #include "actor_checks.as"
+#include "navigation_gap.as"
 #include "situationawareness.as"
 #include "ai/brain.as"
 #include "ai/skill.as"
@@ -1514,6 +1515,8 @@ int GetClosestKnownThreat() {
 }
 
 bool survival_intermission = false;
+bool survival_raider = false;
+float next_gap_probe = 0;
 // The host issues a point to search, not a target to attack. A combat,
 // body investigation or weapon order always takes priority over patrolling.
 bool survival_patrol_idle = false, survival_patrol_pending = false;
@@ -3428,6 +3431,36 @@ vec3 GetMovementToPoint(vec3 point, float slow_radius, float target_dist, float 
     return vec3(0.0f);
 }
 
+// Only try a missing link at the end of a path, using the same swept
+// character arcs as an authored jump node. Recheck from the actual feet.
+bool TrySurvivalGap(vec3 point) {
+    if(path.success || has_jump_target || jump_delay > 0.0f ||
+       species != _rabbit || time < next_gap_probe || path.NumPoints() < 2) return false;
+    vec3 lip = path.GetPoint(path.NumPoints() - 1);
+    if(distance_squared(lip, this_mo.position) > 6.25f) return false;
+    next_gap_probe = time + 0.35f;
+    vec3 landing, vel;
+    if(!LandingBeyondGap(lip, this_mo.position, point, landing)) return false;
+    if(landing.y - lip.y > 3.0f) {
+        vec3 dir(landing.x - lip.x, 0, landing.z - lip.z);
+        if(length_squared(dir) < 0.01f) return false;
+        dir = normalize(dir);
+        vec3 start = lip + vec3(0, 1.0f, 0);
+        vec3 end = start + dir * 2.0f;
+        if(col.GetRayCollision(start, end) == end) return false;
+        path_find_type = _pft_climb;
+        path_find_point = lip - dir * 0.3f;
+        climb_dir = dir;
+        path_find_give_up_time = 2.0f;
+        return true;
+    }
+    landing.y += _leg_sphere_size;
+    if(!JumpToTarget(landing, vel, 0.5f)) return false;
+    has_jump_target = true;
+    jump_target_vel = vel;
+    return true;
+}
+
 vec3 GetNavMeshMovement(vec3 point, float slow_radius, float target_dist, float strafe_vel) {
     // Get path to estimated target position
     vec3 target_velocity;
@@ -3476,7 +3509,8 @@ vec3 GetNavMeshMovement(vec3 point, float slow_radius, float target_dist, float 
 
     if(path.NumPoints() > 0 && on_ground) {
        // If path cannot reach target point, check if we can climb or drop to it
-       if(!g_stick_to_nav_mesh && distance_squared(path.GetPoint(path.NumPoints() - 1), GetNavPointPos(point)) > 1.0f) {
+       if(!g_stick_to_nav_mesh && !(survival_raider && TrySurvivalGap(point)) &&
+          distance_squared(path.GetPoint(path.NumPoints() - 1), GetNavPointPos(point)) > 1.0f) {
            PredictPathOutput predict_path_output = PredictPath(this_mo.position, point);
 
            if(predict_path_output.type == _ppt_climb) {
@@ -3485,46 +3519,13 @@ vec3 GetNavMeshMovement(vec3 point, float slow_radius, float target_dist, float 
                climb_dir = predict_path_output.normal;
                path_find_give_up_time = 2.0f;
            } else if(predict_path_output.type == _ppt_drop &&
-                     (!lobby_pvp_ai || predict_path_output.start_pos.y - predict_path_output.end_pos.y <= kBotMaxDrop) &&
+                     (!(lobby_pvp_ai || survival_raider) || predict_path_output.start_pos.y - predict_path_output.end_pos.y <= kBotMaxDrop) &&
                      AIOSafeDrop(predict_path_output.start_pos, predict_path_output.end_pos)) {
                path_find_type = _pft_drop;
                path_find_point = predict_path_output.start_pos;
                path_find_give_up_time = 2.0f;
            }
        }
-
-       // If pathfind failed, then check for jump path
-       /* if(distance_squared(path.GetPoint(path.NumPoints() - 1), GetNavPointPos(point)) > 1.0f) {
-            NavPath back_path;
-            back_path = GetPath(GetNavPointPos(point), this_mo.position);
-
-            if(back_path.NumPoints() > 0) {
-                vec3 targ_point = back_path.GetPoint(back_path.NumPoints() - 1);
-                targ_point = NavRaycast(targ_point, targ_point + vec3(RangedRandomFloat(-3.0f, 3.0f),
-                                                                      0.0f,
-                                                                      RangedRandomFloat(-3.0f, 3.0f)));
-                targ_point.y += _leg_sphere_size;
-                // DebugDrawWireSphere(targ_point, 1.0f, vec3(1.0f), _delete_on_update);
-                vec3 vel;
-
-                if(JumpToTarget(targ_point, vel)) {
-                    // Print("Jump target success\n");
-                    has_jump_target = true;
-                    jump_target_vel = vel;
-                } else {
-                    // Print("Jump target fail\n");
-                }
-
-                // DebugDrawWireSphere(back_path.GetPoint(back_path.NumPoints() - 1), 1.0f, vec3(1.0f), _fade);
-            }
-
-            for(int i = 0; i < back_path.NumPoints() - 1; ++i) {
-                // DebugDrawLine(back_path.GetPoint(i), back_path.GetPoint(i + 1), vec3(1.0f), _fade);
-            }
-
-            // has_jump_target = true;
-            // jump_target_vel = vec3(0.0f, 10.0f, 0.0f);
-       } */
     }
 
     // Get flat direction to next point
@@ -3814,6 +3815,10 @@ vec3 GetRepulsorForce() {
 }
 
 vec3 GetTargetVelocity() {
+    // The search target may enter its slow radius during takeoff. Retain
+    // the approach to the wall until the ledge controller takes over.
+    if(survival_raider && path_find_type == _pft_climb && !this_mo.static_char &&
+       (trying_to_climb == _jump || trying_to_climb == _wallrun)) return climb_dir;
     vec3 aio_steer;
 
     if(AIOHopEdgeSteer(aio_steer)) {
@@ -3825,7 +3830,7 @@ vec3 GetTargetVelocity() {
 
     if(this_mo.static_char) {
         target_vel = vec3(0.0);
-    } else if(lobby_pvp_ai && on_ground && state == _movement_state) {
+    } else if((lobby_pvp_ai || survival_raider) && on_ground && state == _movement_state) {
         target_vel = PvPGroundSteering(target_vel);
     }
 

@@ -1786,6 +1786,14 @@ def _survival_orders(ctx):
 SCENARIOS["survival_orders"] = _survival_orders
 
 
+def _survival_perches(ctx):
+    from .survival_suite import survival_perches
+    return survival_perches(ctx)
+
+
+SCENARIOS["survival_perches"] = _survival_perches
+
+
 def _survival_team_clocks(ctx):
     from .survival_suite import survival_team_clocks
     return survival_team_clocks(ctx)
@@ -2192,6 +2200,14 @@ SCENARIOS["generated_arena"] = _generated_arena
 SCENARIOS["generated_landscape"] = _generated_landscape
 SCENARIOS["generated_network"] = _generated_network
 SCENARIOS["generated_scenery"] = _generated_scenery
+
+
+def _generated_pvp(ctx):
+    from .generated_suite import generated_pvp
+    return generated_pvp(ctx)
+
+
+SCENARIOS["generated_pvp"] = _generated_pvp
 
 
 def _generated_arena_network(ctx):

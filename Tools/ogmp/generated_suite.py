@@ -1,5 +1,6 @@
 """Play generated maps from the actual lobby, then reconstruct them in another profile."""
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -82,6 +83,39 @@ def generated_arena_network(ctx):
     assert _changed_arena(guest, level) == following
     for player in [host, guest]:
         assert len(_rows(player)) == 2
+
+
+def generated_pvp(ctx):
+    """A landscape's own shape selector bypasses the stock PvP variants."""
+    host = ctx.instance("river_ctf", keys={**RENDER_KEYS, "mp_port": "28364"})
+    _main_play(host)
+    _choose(host, "ctf", "@generate:land0")
+    _code(host, 'LobbyAddBot(); LobbySetForceTeams(true);')
+    seats = sorted(_rows(host), key=lambda row: row["id"])
+    assert len(seats) == 2
+    _code(host, "".join(f'LobbySetPlayerTeam({row["id"]},{i+1});'
+                        for i, row in enumerate(seats)) + "StartSelectedLobbyMap();")
+    _ready(host, "Data/Levels/_gen/")
+    assert "/v1_l0_" in _status(host)["level"]
+
+    def probe(expr):
+        return _probe(host, expr, "level", "level_specific")
+
+    host.bridge.wait(lambda: probe("CompetitiveRoundLive() && sites.length()==2") == "true",
+                     40, what="both teams deployed")
+    sites = json.loads(probe('SessionGetModData("og-online-ctf")'))["sites"]
+    a, b = [s["pos"] for s in sites]
+    separation = math.hypot(a[0]-b[0], a[2]-b[2])
+    assert separation >= 32, sites
+    # The generator checks water and cover against its survey. Independently
+    # verify that the final game mesh supports the pedestal and its approach.
+    for i in range(2):
+        p = f'sites[{i}].pos'
+        for x, z in ((0, 0), (2, 0), (-2, 0), (0, 2), (0, -2)):
+            hit = f'col.GetRayCollision({p}+vec3({x},1.6,{z}),{p}+vec3({x},-2,{z}))'
+            assert probe(f'abs(({hit}).y - {p}.y) <= 1.5f') == "true", (sites[i], x, z)
+    assert not script_errors(host), script_errors(host)
+    return {"passed": True, "metrics": {"flag_separation_m": round(separation, 1)}}
 
 
 def generated_landscape(ctx):

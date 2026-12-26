@@ -22,5 +22,6 @@ std::string Description(const std::string& mode, const std::string& name);
 bool Delete(const std::string& name);
 std::string Selected();
 std::string MapParent(const std::string& path);
+std::string MapParentFile(const std::string& file);
 std::string MapName(const std::string& path);
 }  // namespace PvPRules

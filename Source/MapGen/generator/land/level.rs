@@ -208,6 +208,101 @@ fn decorate(level: &mut Level, l: &Land, forest: &Forest) {
     }
 }
 
+// Water in a landscape is visual geometry and can be completely invisible
+// to a physics ray. Capture dry footprints before throwing the survey away.
+// No scenery IDs, map bytes or generation RNG streams depend on this list.
+fn objective_sites(l: &Land) -> Vec<[f32; 3]> {
+    let (mid, size) = bounds(&l.route.path);
+    let mut sites = Vec::new();
+    for x in (-WALL + 10..=WALL - 10).step_by(7) {
+        for z in (-WALL + 10..=WALL - 10).step_by(7) {
+            if (x as f32 - mid.x).abs() > size.x * 0.5 + 23.
+                || (z as f32 - mid.z).abs() > size.z * 0.5 + 23.
+                || l.cell(x, z).trail > 48.
+            {
+                continue;
+            }
+            let y = l.ground(x as f32, z as f32);
+            let safe = |dx: i32, dz: i32| {
+                let c = l.cell(x + dx, z + dz);
+                if c.bank < 2.5 || c.brook < 2. || c.ledge || c.blocked || c.trunk {
+                    return false;
+                }
+                let ground = l.ground((x + dx) as f32, (z + dz) as f32);
+                (ground - y).abs() < 1.45 && (c.bank > 8. || ground > c.water)
+            };
+            let c = l.cell(x, z);
+            // Check every survey cell under the footprint. The centre and
+            // corners can all be clear with a thin tree or ditch in between.
+            if c.bank >= 6. && c.brook >= 5. && (-3..=3).all(|dx| (-3..=3).all(|dz| safe(dx, dz))) {
+                sites.push([x as f32, y, z as f32]);
+            }
+        }
+    }
+    // Centre the match on a stretch of the route with viable approaches
+    // on several sides. The geometric centre can be at the bottom of a lake.
+    let mut best = f32::NEG_INFINITY;
+    let mut anchor = [mid.x, mid.y, mid.z];
+    for &[x, y, z] in &sites {
+        let c = l.cell(x as i32, z as i32);
+        if c.trail > 12. {
+            continue;
+        }
+        let mut arms = [0u32; 4];
+        for &[u, h, v] in &sites {
+            let (dx, dz) = (u - x, v - z);
+            if (30. * 30. ..=90. * 90.).contains(&(dx * dx + dz * dz)) && (y - h).abs() < 10. {
+                let side = if dx.abs() > dz.abs() {
+                    (dx > 0.) as usize
+                } else {
+                    2 + (dz > 0.) as usize
+                };
+                arms[side] += 1;
+            }
+        }
+        let score = arms.into_iter().map(|n| n.min(24)).sum::<u32>() as f32
+            - c.trail * 0.5
+            - 0.045 * len(x - mid.x, z - mid.z);
+        if score > best {
+            best = score;
+            anchor = [x, y, z];
+        }
+    }
+    sites.sort_by_key(|&[x, y, z]| {
+        ((x - anchor[0]).powi(2) + (z - anchor[2]).powi(2) + 4. * (y - anchor[1]).powi(2)) as i32
+    });
+    sites.truncate(768);
+    sites
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "Generates nine full terrain grids. Run with --release."
+)]
+fn objective_footprints_stay_dry_across_landforms() {
+    for form in 0..FORMS.len() {
+        let seed = (123456789 + form as u64).wrapping_mul(0x9134BD823DEFAE09);
+        let mut land = terrain::terrain(seed, form as u8);
+        cover::populate(&mut land);
+        surface::settle(&mut land).unwrap();
+        check::check(&mut land).unwrap();
+        let sites = objective_sites(&land);
+        assert!(sites.len() >= 32, "too few options on {}", FORMS[form]);
+        for [x, y, z] in sites {
+            for dx in -3..=3 {
+                for dz in -3..=3 {
+                    let (i, j) = (x as i32 + dx, z as i32 + dz);
+                    let c = land.cell(i, j);
+                    let h = land.ground(i as f32, j as f32);
+                    assert!(c.bank > 0. && c.brook > 0. && (c.bank > 8. || h > c.water));
+                    assert!(!c.blocked && !c.trunk && !c.ledge && (h - y).abs() < 1.5);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn emit(l: &Land, base: &str, forest: &Forest) -> Result<Generated, String> {
     let sky = Sky {
         dome: "BlueClouds.tga",
@@ -234,5 +329,7 @@ pub(super) fn emit(l: &Land, base: &str, forest: &Forest) -> Result<Generated, S
     level
         .files
         .push((format!("Data/Levels/_gen/{base}.json"), itinerary(l)));
-    Ok(level.finish())
+    let mut map = level.finish();
+    map.sites = objective_sites(l);
+    Ok(map)
 }

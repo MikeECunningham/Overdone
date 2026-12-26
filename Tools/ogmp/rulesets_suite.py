@@ -125,11 +125,24 @@ def map_archetypes(ctx):
     source = Path(_probe(host, f'FindFilePath("{level}")'))
     original = source.read_bytes()
     assert b"loadlevel.xml" in original
+
+    def bases():
+        _code(host, '''
+            array<vec3> occupied;
+            array<vec3>@ points=CompetitiveBaseSites(ReadCharacter(0).position,2,occupied);
+            for(uint i=0; i<points.length(); ++i)
+                level.SendMessage("build_base "+points[i].x+" "+points[i].z);
+        ''', "level")
+        messages = host.bridge.call("level_messages", prefix="build_base ")["messages"]
+        assert len(messages) >= 2, messages
+        return [tuple(float(x) for x in msg.split()[1:]) for msg in messages[-2:]]
+
     _code(host, 'LobbyBeginHost();')
     assert _probe(host, f'LobbySetSelection("build","","{level}",true,2) && LobbyStart()') == "true"
     _ready(host, level)
     host.bridge.wait(lambda: _build(host)["build_mode"], 25, what="build mode")
     assert not _edit(host, op="find", path="Data/Objects/Hotspots/loadlevel.xml")["objects"]
+    original_bases = bases()
     assert _build(host, editor=True)["editor_ok"]
     for kind in ("zone", "powerup"):
         path = f"Data/Objects/pvp/{kind}.xml"
@@ -151,6 +164,10 @@ def map_archetypes(ctx):
     avatar = seat["avatar_id"]
     host.bridge.wait(lambda: _probe(host, f'CompetitiveSeatAlive({seat["id"]})', "level") == "true",
                      25, what="deployment")
+    # The saved build has a different filename. Neither of the two edits
+    # blocks a base or should change its position.
+    inherited = bases()
+    assert inherited == original_bases, (inherited, original_bases)
     _code(host, f'Online_PlaceAvatar({avatar},vec3(1,5,2),vec3(0,0,1));', "level")
     host.bridge.wait(lambda: _probe(host, f'PvPTrait({avatar},"speed")', "level")=="0",
                      12, what="placed custom powerup overrides movement")

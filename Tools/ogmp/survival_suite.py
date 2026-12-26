@@ -696,6 +696,67 @@ def survival_orders(ctx):
                                         "wolf_shields": int(rows[0][4])}, "notes": []}
 
 
+def survival_perches(ctx):
+    """Test the actual landing positions before a whole wave can start to run."""
+    level = "Data/Levels/starters/scrubby_hills.xml"
+    host = ctx.instance("survival_perches", width=800, height=450, keys={
+        **RENDER_KEYS, "mp_port": "29217", "player_invincible": "true"})
+    b = host.bridge
+    _code(host, f'LobbyBeginHost();LobbySetSelection("survival","","{level}",false);'
+          'LobbySetModeSetting("survival_seed",1204377605);LobbyStart();')
+    _ready(host, level)
+    hero = b.me()["id"]
+
+    # The upper block is too small to deploy on at all. Even after several
+    # full retries the ground far below the spires must remain out of bounds.
+    _code(host, f'''vec3 top(-110,166.94,-79); array<int> targets={{{hero}}};
+        Online_PlaceAvatar({hero},top,vec3(0,0,1)); ReadCharacterID({hero}).position=top;
+        due=the_time+300;
+        for(int n=0;n<24;++n) {{
+            vec3 at,rally;
+            if(SpawnSpot(targets,top,SpawnRadii(34),n,at,rally,1234+n))
+                level.SendMessage("high_spot "+sqrt(xz_distance_squared(at,top))+" "+(top.y-at.y));
+        }}''', "level", "level_specific")
+    high = [tuple(map(float, msg.split()[1:])) for msg in
+            b.call("level_messages", prefix="high_spot ")["messages"]]
+    assert any(drop > 12 for _, drop in high), high
+    assert all(10 <= dist <= 64 and abs(drop) <= 28 for dist, drop in high), high
+
+    # The adjacent lower landing is a short climb. Include it in a real
+    # deployment, then let the unmodified guard minds approach the player.
+    center = (-104, 149.79, -73)
+    _code(host, f'''vec3 center=vec3{center}; array<int> targets={{{hero}}};
+        Online_PlaceAvatar({hero},center,vec3(0,0,1)); ReadCharacterID({hero}).position=center;
+        battery=34; StartBattery(GetPlayerStates()); wave_count=1; int t=teams[0];
+        ScoreFor(t).launched=launched=1; phase=fighting; due=the_time+300;
+        Wave w; w.number=1; w.teams.insertLast(t);
+        for(int i=0;i<8;++i) {{
+            Raider r; r.slot=i; r.team=t; r.kind=0;
+            for(int j=0;j<24;++j) {{
+                r.spawn_attempt=j;
+                if(Spawn(r,1,targets,{{t}})) break;
+            }}
+            if(r.id<0) continue;
+            vec3 p=ReadCharacterID(r.id).position;
+            level.SendMessage("on_perch "+r.id+" "+p.x+" "+p.y+" "+p.z);
+            w.remaining.insertLast(r);
+        }}
+        waves.insertLast(w); Publish();''', "level", "level_specific")
+    points = {int(row[1]): tuple(map(float, row[2:])) for row in
+              (msg.split() for msg in b.call("level_messages", prefix="on_perch ")["messages"])}
+    assert len(points) == 8, points
+    radius = min(math.hypot(x - center[0], z - center[2]) for x, _, z in points.values())
+    spacing = min(math.dist(p, q) for i, p in points.items() for j, q in points.items() if j > i)
+    assert radius >= 9.99 and spacing >= 2.99, points
+    climbing = {actor for actor, p in points.items() if p[1] < center[1] - 4}
+    assert climbing, points
+    b.wait(lambda: any(c["id"] in climbing and math.dist(c["pos"], center) < 8 and
+                       abs(c["pos"][1] - center[1]) < 1 for c in b.state()),
+           22, step=.1, what="raider reaches upper landing")
+    return {"passed": True, "metrics": {"min_radius": radius, "min_spacing": spacing,
+                                        "lower_starts": len(climbing), "upper_probes": len(high)}, "notes": []}
+
+
 def survival_locator(ctx):
     """A last defender can find a lost enemy using only the timed team reveal."""
     host = ctx.instance("survival_locator", width=640, height=360, keys={**RENDER_KEYS, "mp_port": "29144"})

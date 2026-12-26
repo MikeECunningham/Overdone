@@ -7,6 +7,10 @@
 #include <Online/Message/attach_to_message.h>
 #include <Objects/itemobject.h>
 #include <Objects/envobject.h>
+#include <Objects/terrainobject.h>
+#include <Game/terraininfo.h>
+#include <Compat/fileio.h>
+#include <Internal/filesystem.h>
 #include <Physics/bulletworld.h>
 #include <random>
 #include <limits>
@@ -374,6 +378,10 @@ bool Spawn(const PlayerState& seat, const std::vector<PlayerState>& roster, cons
     return false;
 }
 }  // namespace
+
+std::vector<vec3> BaseSites(SceneGraph* graph, vec3 entry, int count, const std::vector<vec3>& occupied) {
+    return ObjectiveSites(graph, entry).Plan(count, true, occupied);
+}
 Json::Value Inspect() { return Snapshot(); }
 std::string Markers() { return Json::FastWriter().write(state.game.markers); }
 void FlagAway(bool away) { if (Net()->IsHosting() && Net()->IsCTF()) state.game.pressures = away; }

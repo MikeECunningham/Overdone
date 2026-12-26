@@ -1,0 +1,184 @@
+# Ground coordinates for PvP and PvP Weapons. Editor markers take priority.
+# First two bases are opposing starts, followed by another pair for larger games.
+# The first zone holds neutral items. Territories uses the first three zones.
+# "islands" allows separate platforms with no continuous walking route.
+map Data/Levels/challenge/tree_canyon_summer.xml
+base 45.44 139.54 71.69
+base -92.38 137.53 117.62
+base -20.19 142.46 157
+base -2.37 140.77 34.74
+zone -20.19 156.87 78.25
+zone 38.88 156.98 104.5
+zone -59.56 151.71 91.38
+zone -46.44 155.14 130.75
+zone 6.06 155.44 58.56
+
+map Data/Levels/challenge/scrubby_hills.xml Data/Levels/challenge/scrubby_hills_fall.xml Data/Levels/starters/scrubby_hills.xml Data/Levels/starters/scrubby_hills_fall.xml
+islands
+base -72 146.1 -130
+base -164 141.6 -22
+base -130 141.51 -10
+base -44 152.78 -47
+zone -104 148.99 -73
+zone -160 141.6 -38
+zone -75 154.64 -34
+zone -130 141.6 -51
+zone -158 141.59 -7
+# Smaller landings for extra teams or a blocked position.
+zone -116 143.64 -84
+zone -137 141.6 -60
+zone -85 154.64 -32
+zone -106 143.64 -86
+zone -81 146.16 -122
+zone -166 141.6 -31
+zone -127 141.6 -60
+zone -71 146.16 -121
+
+map Data/Levels/challenge/shielded_stands.xml
+base 171.5 8.28 -65.5
+base 158.5 9.71 -93.5
+base 180.5 6.59 -77
+base 174 13.18 -90
+base 165 9.57 -78.5
+base 166.5 12.44 -93
+base 172.5 9.12 -77
+base 161 9.57 -86.5
+base 168.5 11.21 -85
+base 167.5 8.77 -71.5
+base 176.5 7.74 -71
+base 176.5 9.93 -83
+# Each zone reserves just one of the twelve usable starts in this small arena.
+zone 165 9.57 -78.5
+zone 166.5 12.44 -93
+zone 176.5 7.74 -71
+zone 161 9.57 -86.5
+zone 176.5 9.93 -83
+
+map Data/Levels/Project60/4_red_hills.xml
+base 119.77 -18.83 44.67
+base -79.89 -15.39 -18.13
+base 3.65 -15.44 129.69
+base 95.42 -6.55 -49.53
+zone 17.51 -16.21 18.5
+zone -45.8 -13.14 65.6
+zone 85.68 -14.15 -23.36
+zone -16.58 -4.1 -59.99
+zone 71.07 -2.11 65.6
+
+map Data/Levels/Project60/5_painted_desert.xml
+base 94.47 74.89 12.7
+base -36.71 74.7 42.7
+base 54.5 74.09 40
+base -5 74.95 32.5
+base 59.5 72.99 -8
+base 35 72.67 14
+base 85 74.2 41.5
+base 22 71.28 39
+base 68.5 74.47 17.5
+base 84.5 73.39 -10
+base 107 73.19 33
+base -18 72.03 46.5
+zone 28.88 73.86 27.7
+zone 88.51 75.24 31.45
+zone -27.76 74.83 33.95
+zone 16.96 71.84 38.95
+zone 37.83 72.62 8.95
+
+map Data/Levels/Project60/5_painted_desert_night.xml
+base -91.17 -64.49 -123.54
+base -274.92 -64.48 -84.17
+base -143.67 -64.59 -57.92
+base -209.29 -63.54 -182.61
+zone -183.04 -63.24 -103.86
+zone -117.42 -62.49 -77.61
+zone -242.1 -64.08 -136.67
+zone -228.98 -62.98 -57.92
+zone -143.67 -62.38 -143.23
+
+map Data/Levels/Project60/10_eroded_plateau.xml
+base 72.78 19.16 44.46
+base -104.4 18.64 123.24
+base 7.16 15.1 153.54
+base -58.47 16.45 14.16
+zone -25.65 21.18 86.88
+zone 59.66 24.02 129.3
+zone -91.28 26.78 56.58
+zone -51.9 18.46 135.36
+zone -25.65 23.15 14.16
+
+map Data/Levels/Project60/8_dead_volcano.xml
+base -103.47 -32.78 46.63
+base -5.03 -31.72 -73
+base -77.22 -28.45 -66.44
+base -24.72 -21.55 38.56
+zone -70.65 -13.06 -27.06
+zone -18.15 -10.03 -7.37
+zone -103.47 -23.62 -27.06
+zone -83.78 -18.62 25.44
+zone -44.4 -20.06 -66.44
+
+map Data/Levels/Project60/16_red_desert.xml
+base 78.25 10.29 52
+base -92.38 10.59 -0.5
+base 12.62 19.35 124.19
+base 6.06 14.25 -13.62
+zone -0.5 19.91 19.19
+zone 32.31 20.28 71.69
+zone -26.75 14.51 -7.06
+zone -59.56 23.76 52
+zone 32.31 13.75 6.06
+
+map Data/Levels/Project60/24_patchy_highlands.xml
+base 3.03 -2.82 -28.27
+base -42.91 -2.05 102.98
+base 16.15 1.24 70.17
+base -121.66 -5.85 50.48
+zone -3.54 -5.84 50.48
+zone 29.28 6.01 43.91
+zone -75.72 -0.41 102.98
+zone -10.1 -2.32 96.42
+zone -29.79 -12.3 -15.15
+
+map Data/Levels/DesertFort_IGF.xml
+base 246.97 96.91 -172.99
+base 66.94 96.83 -123.5
+base 208.4 90.11 -86.39
+base 101.23 97 -200.21
+zone 152.67 99.53 -143.29
+zone 225.54 95.7 -143.29
+zone 79.8 96.21 -155.67
+zone 135.53 98.4 -101.23
+zone 178.39 101.62 -200.21
+
+map Data/Levels/TerrainSculpt2_IGF.xml
+base 91.38 8.7 111.06
+base -79.25 8.97 117.62
+base -20.19 7.79 202.94
+base 6.06 17.17 6.06
+zone 6.06 5.44 91.38
+zone 78.25 6.53 157
+zone -26.75 10.7 97.94
+zone -39.88 -6.37 137.31
+zone 52 -7.59 58.56
+
+map Data/Levels/PlainsHills_IGF.xml
+base 45.88 157.63 126.7
+base -98.17 157.12 179.24
+base 1.55 153.54 200.25
+base -53.85 154.63 124.6
+zone -26.15 153.42 162.43
+zone 12.63 153.83 170.83
+zone -76.01 154.06 149.82
+zone -48.31 150.33 191.85
+zone -20.61 156.28 141.41
+
+map Data/Levels/Project60/2_impressive_mountains.xml
+base 137.31 -6.36 6.06
+base -46.44 -0.32 65.12
+base 71.69 -5.11 71.69
+base -0.5 -4.55 -66.12
+zone 32.31 -14.49 6.06
+zone 91.38 -12.85 32.31
+zone 12.62 -12.58 -33.31
+zone 6.06 -7.58 52
+zone 32.31 -17.27 -59.56

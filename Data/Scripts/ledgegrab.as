@@ -958,6 +958,9 @@ class LedgeInfo {
             //vec3 new_ledge_grab_pos = CalculateGrabPos();         
             vec3 new_ledge_grab_pos = vec3(this_mo.position.x, target_height, this_mo.position.z);
             shimmy_anim.Update(new_ledge_grab_pos, ledge_dir, ts);                      // Update hand and foot animation
+            // The scramble and pull-up share EndClimbAnim. Starting the
+            // second early can end it when the first callback arrives.
+            if(playing_animation && !this_mo.controlled) return;
 
             //DebugDrawWireSphere(this_mo.position, _leg_sphere_size, vec3(1.0f), _delete_on_update); 
 
@@ -1050,6 +1053,8 @@ class LedgeInfo {
         //vec3 new_ledge_grab_pos = CalculateGrabPos();         
         vec3 new_ledge_grab_pos = vec3(this_mo.position.x, target_height, this_mo.position.z);
         shimmy_anim.Update(new_ledge_grab_pos, ledge_dir, ts);                      // Update hand and foot animation
+        // Wait for the scramble here too, as on an authored ledge.
+        if(playing_animation && !this_mo.controlled) return;
 
         //DebugDrawWireSphere(this_mo.position, _leg_sphere_size, vec3(1.0f), _delete_on_update); 
 
