@@ -24,6 +24,7 @@
 #include <Internal/timer.h>
 #include <Logging/logdata.h>
 #include <Main/scenegraph.h>
+#include <MapGen/generated.h>
 #include <Math/quaternions.h>
 #include <Objects/dynamiclightobject.h>
 #include <Objects/decalobject.h>
@@ -236,6 +237,7 @@ const ShaderTraits& Traits(const ObjectFile* file) {
 
 void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     const float plant_range = std::max(0.0f, config["rt_plant_range"].toNumber<float>());
+    const bool generated = Generated::IsLevel(scenegraph->level_path_.GetOriginalPath()) && config["custom_level_shaders"].toBool();
     // Shadows and AO sample only alpha cutouts. Opaque tint and normal
     // maps belong to reflections and indirect light. Recheck per view.
     const bool color = config["rt_reflections"].toNumber<bool>() || config["rt_gi"].toNumber<bool>();
@@ -246,9 +248,9 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
     const ObjectFile* previous = nullptr;
     const ShaderTraits* shader = nullptr;
     for (EnvObject* eo : scenegraph->visible_static_meshes_) {
-        // (as the colour pass draws them: not transparent, and not #INVISIBLE, the invisible
-        // walls and blockers its shader discards whole)
-        if (!eo->enabled_ || eo->transparent || !eo->ofr.valid()) {
+        // Match the colour pass's LODs, including both meshes while they fade.
+        // Keep off-screen casters and reflectors, so don't use the frustum list.
+        if (!eo->enabled_ || eo->transparent || !eo->ofr.valid() || !eo->InDrawRange(camera_pos, generated)) {
             continue;
         }
         const ObjectFile* file = eo->ofr.operator->();

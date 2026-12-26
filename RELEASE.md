@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current release is **0.45.0**. See [VERSION](VERSION)
+The current release is **0.45.1**. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -82,6 +82,11 @@ Survival waves can approach across larger height differences. This release
 also fixes an AngelScript cleanup error in short-circuited conditions.
 Players should update together. The network protocol remains **22**.
 
+In 0.45.1, Vulkan ray tracing skips scenery outside its draw range.
+This improves frame rates on densely wooded maps. Objects behind the
+camera can still cast shadows and appear in reflections. The network
+protocol remains **22**.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -105,7 +110,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.45.0`. Attach the tested artifacts to that GitHub release.
+tag, such as `v0.45.1`. Attach the tested artifacts to that GitHub release.
 Mark testing builds as prereleases.
 Do not move a published tag to different code; publish another version instead.
 
