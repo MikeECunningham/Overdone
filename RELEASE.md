@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current release is **0.44.0**. See [VERSION](VERSION)
+The current release is **0.45.0**. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -76,6 +76,12 @@ and scripts. Mods can handle typed actor events alongside existing messages.
 Saved variants remember the difficulty preset and Survival seed rules.
 Players should update together. The network protocol remains **22**.
 
+In 0.45.0, the PvP map variants have hand-placed bases and objectives.
+Generated maps and custom builds can choose sites on dry, accessible ground.
+Survival waves can approach across larger height differences. This release
+also fixes an AngelScript cleanup error in short-circuited conditions.
+Players should update together. The network protocol remains **22**.
+
 ## Versioning
 
 `VERSION` identifies this fork, independently of the optional Overhaul mod.
@@ -83,7 +89,7 @@ CMake embeds it into the executable. The game displays the fork version and
 Git build metadata; multiplayer checks the fork version and the separately
 maintained local-multiplayer protocol revision.
 
-- Use `0.44.0-alpha.1`, `0.44.0-alpha.2`, etc. for testing builds.
+- Use `0.45.0-alpha.1`, `0.45.0-alpha.2`, etc. for testing builds.
 - Bump `VERSION` for each distributed revision. Ship the matching scripts and
   shaders with that executable; a matching number cannot detect files someone
   manually replaced afterward.
@@ -99,7 +105,7 @@ maintained local-multiplayer protocol revision.
   compatibility is determined by the fork version and protocol, not that ID.
 
 Once a release commit has passed its checks, create its corresponding version
-tag, such as `v0.44.0`. Attach the tested artifacts to that GitHub release.
+tag, such as `v0.45.0`. Attach the tested artifacts to that GitHub release.
 Mark testing builds as prereleases.
 Do not move a published tag to different code; publish another version instead.
 
