@@ -29,8 +29,8 @@ Profiles and saves live in the Wolfire\OvergrowthOnline folder in Documents.
 ## Multiplayer
 
 Use the same Overdone version and gameplay mods on every computer. Choose **Play**
-for a private lobby. Under **Options → Hosting options**, open the game to online
-players. Friends choose **Join** and enter your hostname or IP address. The default
+for a private lobby. Select **Open to online players** below the roster to invite
+friends. They choose **Join** and enter your hostname or IP address. The default
 port is UDP 25744. This build supports direct connections without Steam invites.
 
 Select **Profiles** on the main menu to create a profile. Open **…** on a lobby
