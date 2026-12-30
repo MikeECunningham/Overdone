@@ -2764,6 +2764,20 @@ static bool AS_DeploySurvivalObject(int id, const vec3& position) {
     Object* object = the_scenegraph->GetObjectFromID(id);
     auto* params = object->GetScriptParams();
     if (object->enabled_ || !params->HasParam("Survival Staged") || !params->ASGetInt("Survival Staged")) return false;
+    // The next animation sample derives velocity from each bone's last position.
+    // Move that reference pose too, so deployment cannot launch a new ragdoll.
+    if (object->GetType() == _movement_object) {
+        auto* rig = static_cast<MovementObject*>(object)->rigged_object();
+        if (rig && rig->animated) {
+            const vec3 offset = position - object->GetTranslation();
+            for (auto& bone : rig->skeleton().physics_bones) {
+                if (auto* body = bone.bullet_object) {
+                    body->SetPosition(body->GetPosition() + offset);
+                    body->FixDiscontinuity();
+                }
+            }
+        }
+    }
     object->SetTranslation(position);
     SetSurvivalStaged(object, false);
     return true;

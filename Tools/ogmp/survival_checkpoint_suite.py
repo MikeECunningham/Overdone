@@ -121,5 +121,17 @@ def survival_checkpoint(ctx):
             _code(host, 'this_mo.static_char=false;SetKnockedOut(_dead);Ragdoll(_RGDL_LIMP);', c["id"])
     wait(lambda: poll(f"waves.length()==0 && ScoreFor(1).kills=={len(deployed)}"),
          "resumed waves closed with correct kill credit")
+    # Hit the handoff itself. Waiting for another animation sample can conceal a
+    # velocity spike between the parking point and the first deployed pose.
+    run('int id=Online_PrepareSurvivalObject(actors[0],home);'
+        'Object@ obj=ReadObjectFromID(id);'
+        'Skeleton@ bones=ReadCharacterID(id).rigged_object().skeleton();'
+        'vec3 origin=bones.GetBoneTransform(0).GetTranslationPart();'
+        'vec3 delta(17.0f,3.0f,-23.0f);'
+        'bool ok=Online_DeploySurvivalObject(id,obj.GetTranslation()+delta);'
+        'vec3 moved=bones.GetBoneTransform(0).GetTranslationPart()-origin;'
+        'level.GetScriptParams().SetInt("placed_pose",ok && length(moved-delta)<0.001f ? 1 : 0);'
+        'QueueDeleteObjectID(id);')
+    assert poll('level.GetScriptParams().GetInt("placed_pose")==1'), "staged pose stayed at the parking point"
     assert not script_errors(host), script_errors(host)[:3]
     return {"loads": 2, "raiders": len(starting), "floor_items": len(first["survival_floor"])}
