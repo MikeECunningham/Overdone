@@ -30,7 +30,8 @@ MusicLoad ml("Data/Music/menu.xml");
 
 IMGUI@ imGUI;
 
-bool back_event_queued = false;
+bool leaving = false;
+bool showing_error = false;
 bool cancel_requested = false;
 float dot_counter = 0;
 IMText@ connecting_text;
@@ -50,7 +51,8 @@ bool HasFocus() {
 void Initialize() {
     ClearControllerItems();
     SetControllerPlayer(0);
-    back_event_queued = false;
+    leaving = false;
+    showing_error = false;
     cancel_requested = false;
     waited = 0.0f;
     leave_at = -1.0f;
@@ -118,69 +120,58 @@ void Dispose() {
 }
 
 bool CanGoBack() {
+    // The engine checks this even for our own SendCallback("back").
+    if(leaving) return true;
     CancelConnection();
     return false;
 }
 
 void CancelConnection() {
-    if(!back_event_queued) Online_Close();
+    if(leaving || cancel_requested) return;
     cancel_requested = true;
-    back_event_queued = true;
+    if(Online_IsActive() && leave_at < 0.0f) Online_Close();
 }
 
 void Update() {
-    if(HasPopup() && !back_event_queued) {
-        ClearControllerItems();
+    if(leaving) return;
+    waited += time_step;
+    if(HasPopup() && !showing_error) {
+        showing_error = true;
+        leave_at = waited + 5.0f;
+        // The error popup owns focus until dismissed or we return to Join.
         imGUI.getMain().removeElement("connecting_dialog");
-        back_event_queued = true;
     }
-    if(back_event_queued && HasPopup() && GetInputPressed(controller_player, "menu_return")) dismiss_popup = true;
+    if(showing_error && GetInputPressed(controller_player, "menu_return")) dismiss_popup = true;
     UpdateController();
     UpdateKeyboardMouse();
     imGUI.update();
-    // Handle cancellation before checking handshake completion. A Cancel that
-    // was clicked this frame must not disappear behind a menu transition.
     while(imGUI.getMessageQueueSize() > 0) {
         IMMessage@ message = imGUI.getNextMessage();
         if(message.name == "Cancel") CancelConnection();
     }
     if(GetInputPressed(controller_player, "menu_cancel")) CancelConnection();
-    if(cancel_requested || (back_event_queued && !HasPopup())) {
+    if(cancel_requested || (showing_error && !HasPopup()) || (leave_at >= 0.0f && waited >= leave_at)) {
+        leaving = true;
         this_ui.SendCallback("back");
         return;
     }
+    if(leave_at >= 0.0f) return;
+
     LobbyUpdate();
-    if(LobbyActive() && leave_at < 0.0f && !back_event_queued) {
+    if(LobbyActive()) {
+        leaving = true;
         this_ui.SendCallback("multiplayer_lobby.as");
         return;
     }
-
-    // Animate connecting text
-    if(leave_at < 0.0f) {
-        UpdateConnectingText();
-    }
-
-    // No answer in time: stop trying, say so, then back
-    waited += time_step;
-    if(leave_at < 0.0f && waited > kGiveUpSeconds && !back_event_queued) {
-        Online_Close();
+    // A transport can retire the attempt without delivering a popup.
+    if(waited > kGiveUpSeconds || (waited > 1.0f && !Online_IsActive())) {
+        if(Online_IsActive()) Online_Close();
         connecting_text.setText("No answer");
-        reason_text.setText("The host didn't answer.\nCheck the address and that their game is open.");
+        reason_text.setText("Check the address and that the host has online hosting enabled.");
         leave_at = waited + 3.0f;
+        return;
     }
-    if(leave_at >= 0.0f && waited > leave_at) {
-        back_event_queued = true;
-    }
-
-    // This is a weak check for connection failures.
-    // We expect to either move out of this menu on success, or fail connecting with a popup message
-    // If the popup doesn't show up for whatever reason, we might end up with a softlock
-    if(HasPopup()) {
-        back_event_queued = true;
-    } else if(back_event_queued) {
-        this_ui.SendCallback("back");
-    }
-
+    UpdateConnectingText();
 }
 
 void UpdateConnectingText() {
