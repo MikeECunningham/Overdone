@@ -253,6 +253,18 @@ Expert and Insane. Only an Insane lobby can grant rank 3 and only that
 rank can use drills. The promotion price curve applies to cumulative
 totals of 2, 5 and 9 credits at Standard.
 
+`Online_EnemyArchetypeCeiling()` returns the highest purchasable rank,
+or `-1` for a fixed preset. The character's `campaign_archetype` is its
+actual rank. With dynamic ranks, a value of `-1` on a newly created
+actor means its order is pending. Wait for rank 3 before enabling Insane
+tactics. A zero-cost order starts at Casual.
+
+Character mods that keep the standard enemy controller receive promotions
+even without `SetCampaignScaling(float, float, float, float)`. In that case
+the controller sets AI difficulty and applies Casual pace to the movement
+and attack speeds the body exposes. Implement the callback to handle
+stat upgrades and pace in the body itself.
+
 `DirectorActivePlan(plan)` applies the current ceiling to a structurally
 valid plan, including restored orders. The Director rejects a replacement
 that would need this adjustment before deployment. Use `DirectorRank`

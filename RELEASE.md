@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current release is **0.46.0**. See [VERSION](VERSION)
+The current release is **0.46.1**. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -91,6 +91,12 @@ In 0.46.0, Wolfire Survivors brings continuous spawns to Survival. Levels
 and shop purchases can run together. Dynamic archetype lets the Director
 promote enemies from Casual up to the selected difficulty. Manual saves
 now appear in a scrollable grid. Update the whole party to protocol **23**.
+
+In 0.46.1, Survival saves preserve the battlefield mid-battery, including
+fallen allies and loose weapons. Enemies with dynamic archetypes wait for
+their assigned rank before using Insane tactics. You can delete your own
+map and ruleset variants. Deleting a variant or save asks for confirmation.
+The network protocol remains **23**.
 
 ## Versioning
 

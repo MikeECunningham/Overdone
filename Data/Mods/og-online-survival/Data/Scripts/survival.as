@@ -714,6 +714,7 @@ bool Spawn(Raider@ r, int wave, const array<int> &in targets, const array<int> &
     o.SetTranslation(pos);
     o.SetPlayer(false);
     ScriptParams@ p = o.GetScriptParams();
+    p.SetInt("Survival Kind", kind);
     p.SetInt("Survival Battery", battery);
     p.SetInt("Survival Team", r.team);
     p.SetInt("Survival Wave", wave);
@@ -743,7 +744,9 @@ bool Spawn(Raider@ r, int wave, const array<int> &in targets, const array<int> &
             o.AttachItem(w, _at_grip, false);
         }
     }
-    Online_FreezeSurvivalEnemy(id, r.boss || (continuous ? StreamTier() : battery) >= first_armed_battery);
+    bool armed = r.boss || (continuous ? StreamTier() : battery) >= first_armed_battery;
+    p.SetInt("Survival Armed", armed ? 1 : 0);
+    Online_FreezeSurvivalEnemy(id, armed);
     MovementObject@ mo = ReadCharacterID(id);
     if (mo.HasVar("survival_raider")) mo.SetBoolVar("survival_raider", true);
     mo.SetRotationFromFacing(normalize(vec3(anchor.x - pos.x, 0, anchor.z - pos.z)));
@@ -1033,10 +1036,103 @@ Forecast@ ReadOrder(JSONValue row, const array<int> &in present) {
     return f;
 }
 
+// Seat IDs, original map IDs and wave slots are different namespaces. Give
+// the engine a stable key for each deployed raider, including the bodies
+// awaiting cleanup. Forecast reservations have no wave slot and stay orders.
+string RaiderKey(int generation, int wave, int team, int slot) {
+    return "survival." + generation + "." + wave + "." + team + "." + slot;
+}
+
+void RememberRaiders() {
+    array<PlayerState>@ seats = GetPlayerStates();
+    for (int i = 0; i < GetNumCharacters(); ++i) {
+        MovementObject@ mo = ReadCharacter(i);
+        int id = mo.GetID();
+        ScriptParams@ p = ReadObjectFromID(id).GetScriptParams();
+        if (!p.HasParam("Survival Kind") || !p.HasParam("Survival Slot") || !ReadObjectFromID(id).GetEnabled()) continue;
+        int generation = p.GetInt("Survival Battery"), wave = p.GetInt("Survival Wave");
+        int team = p.GetInt("Survival Team"), slot = p.GetInt("Survival Slot");
+        int64 plan = DirectorCurrentOrder(id);
+        int squad = p.HasParam("Survival Squad") ? p.GetInt("Survival Squad") : -1;
+        int body = p.HasParam("Survival Corpse Battery") ? p.GetInt("Survival Corpse Battery") : -1;
+        int down = p.HasParam("Survival Down At") ? p.GetInt("Survival Down At") : -1;
+        int shields = mo.HasVar("max_ko_shield") ? mo.GetIntVar("max_ko_shield") : 0;
+        int left = mo.HasVar("ko_shield") ? mo.GetIntVar("ko_shield") : 0;
+        int target = -1;
+        if (mo.HasVar("goal") && mo.GetIntVar("goal") == 1 && mo.HasVar("chase_target_id")) {
+            int other = mo.GetIntVar("chase_target_id");
+            for (uint j = 0; j < seats.length(); ++j)
+                if (other >= 0 && seats[j].avatar_id == other) target = int(seats[j].id);
+        }
+        // Keep the spawn recipe on the actor, outside the replicated director
+        // summary. The common world pass owns vitals, facing and real weapons.
+        p.SetString("Session Actor", RaiderKey(generation, wave, team, slot));
+        p.SetString("Session Spawn", "" + p.GetInt("Survival Kind") + " " + p.GetInt("Director Spend") +
+                    " " + int(plan) + " " + int(plan >> 32) + " " + int(p.HasParam("Survival Boss") ? 1 : 0) +
+                    " " + squad + " " + p.GetInt("Survival Loadout Seed") + " " + shields + " " + left +
+                    " " + body + " " + down + " " + mo.position.x + " " + mo.position.y + " " + mo.position.z +
+                    " " + target + " " + (p.HasParam("Survival Armed") ? p.GetInt("Survival Armed") : 0));
+    }
+}
+
+void RestoreRaider(const string &in msg) {
+    if (!Online_IsHosting() || !SessionResumingGameplay()) return;
+    array<string>@ fields = msg.split(" ");
+    if (fields.length() != 18) return;
+    array<string>@ key = fields[1].split(".");
+    if (key.length() != 5 || key[0] != "survival") return;
+    int generation = atoi(key[1]), wave = atoi(key[2]), team = atoi(key[3]), slot = atoi(key[4]);
+    int kind = atoi(fields[2]), spent = atoi(fields[3]), squad = atoi(fields[7]);
+    int64 plan = int64(uint(atoi(fields[4]))) | (int64(atoi(fields[5])) << 32);
+    bool boss = atoi(fields[6]) == 1;
+    int shields = atoi(fields[9]), left = atoi(fields[10]);
+    int body = atoi(fields[11]), down = atoi(fields[12]), target = atoi(fields[16]);
+    vec3 pos(atof(fields[13]), atof(fields[14]), atof(fields[15]));
+    if (generation < 1 || generation > 1000000 || wave < 1 || wave > 7 || slot < 0 ||
+        fields[1] != RaiderKey(generation, wave, team, slot) || kind < 0 || kind >= int(actors.length()) ||
+        !DirectorValid(plan, DirectorAll) || !(length_squared(pos) <= 3.0e12f)) return;
+    // Never read an asset path or an instruction from the card. Materialise
+    // only the species in the mode's own table, without a fresh loadout roll.
+    int id = CreateObject(actors[kind], true);
+    if (!MovementObjectExists(id)) return;
+    Object@ o = ReadObjectFromID(id);
+    o.SetTranslation(pos);
+    o.SetPlayer(false);
+    ScriptParams@ p = o.GetScriptParams();
+    p.SetString("Session Actor", fields[1]);
+    p.SetString("Session Spawn", msg.substr(15 + fields[1].length()));
+    p.SetInt("Survival Kind", kind);
+    p.SetInt("Survival Battery", generation);
+    p.SetInt("Survival Team", team);
+    p.SetInt("Survival Wave", wave);
+    p.SetInt("Survival Slot", slot);
+    p.SetInt("Director Spend", max(0, spent));
+    p.SetInt("Survival Loadout Seed", atoi(fields[8]));
+    if (boss) p.SetInt("Survival Boss", 1);
+    if (squad >= 0) p.SetInt("Survival Squad", squad);
+    if (body >= 0) p.SetInt("Survival Corpse Battery", body);
+    if (down >= 0) p.SetInt("Survival Down At", down);
+    shields = min(1000, max(0, shields));
+    if (shields > 0) p.SetInt("Knockout Shield", shields);
+    DirectorInstallOrder(id, plan);
+    SetTags(id, EnemyTags(team, RosterTeams(GetPlayerStates())));
+    bool armed = atoi(fields[17]) == 1;
+    p.SetInt("Survival Armed", armed ? 1 : 0);
+    Online_FreezeSurvivalEnemy(id, armed);
+    MovementObject@ mo = ReadCharacterID(id);
+    if (mo.HasVar("survival_raider")) mo.SetBoolVar("survival_raider", true);
+    if (mo.HasVar("max_ko_shield")) mo.SetIntVar("max_ko_shield", shields);
+    if (mo.HasVar("ko_shield")) mo.SetIntVar("ko_shield", min(shields, max(0, left)));
+    if (body < 0 && target >= 0) p.SetInt("Survival Resume Target", target);
+}
+
 // A save can happen between regular publications. Capture both the latest
 // deadline and any refits, even if the character update is pending.
 void BeforeSessionSave() {
-    if (Online_IsHosting() && host_ready) Publish();
+    if (Online_IsHosting() && host_ready) {
+        RememberRaiders();
+        Publish();
+    }
 }
 
 void Publish() {
@@ -1264,13 +1360,27 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
         }
         if (!p.HasParam("Survival Slot")) continue;
         bool adopted = false;
-        bool current = Up(mo.GetID()) && p.HasParam("Survival Battery") && p.GetInt("Survival Battery") == battery;
+        // A save can fall between a fatal hit and the director retiring
+        // its slot. Let the normal retirement pass count that kill once.
+        bool current = p.HasParam("Survival Battery") && p.GetInt("Survival Battery") == battery &&
+                       (Up(mo.GetID()) || (p.HasParam("Session Actor") && !p.HasParam("Survival Corpse Battery")));
         for (uint j = 0; current && j < waves.length(); ++j) {
             if (waves[j].number != p.GetInt("Survival Wave")) continue;
             for (uint k = 0; k < waves[j].remaining.length(); ++k) {
                 Raider@ r = waves[j].remaining[k];
                 if (r.team == p.GetInt("Survival Team") && r.slot == p.GetInt("Survival Slot") && r.id < 0) {
                     r.id = mo.GetID();
+                    r.deployed_at = the_time;
+                    p.SetInt("Survival Kind", r.kind);
+                    if (p.HasParam("Survival Resume Target")) {
+                        int target = p.GetInt("Survival Resume Target");
+                        p.Remove("Survival Resume Target");
+                        for (uint m = 0; m < seats.length(); ++m) {
+                            if (int(seats[m].id) == target && seats[m].team == r.team &&
+                                Up(seats[m].avatar_id) && mo.HasVar("chase_target_id"))
+                                mo.Execute("Notice(" + seats[m].avatar_id + ");");
+                        }
+                    }
                     p.SetInt("Director Spend", r.spent);
                     if (r.boss) p.SetInt("Survival Boss", 1);
                     DirectorInstallOrder(r.id, r.upgrades);
@@ -1617,6 +1727,7 @@ void Update(int is_paused) {
 }
 
 void ReceiveMessage(string msg) {
+    if (msg.findFirst("session_spawn survival.") == 0) { RestoreRaider(msg); return; }
     if (msg == "ohl survival battery_complete") PlaySoundGroup("Data/Sounds/versus/fight_win2.xml");
     if (msg.findFirst("ohl survival countdown ") == 0) {
         array<string>@ words = msg.split(" ");

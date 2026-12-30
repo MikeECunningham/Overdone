@@ -4646,7 +4646,7 @@ void Online::CoopUpdate(SceneGraph* sg) {
             if (r.course_anchor >= 0 && sg->level) sg->level->Message("coop_course_rebase " + to_string(r.id) + " " + to_string(r.course_anchor));
             ReviveAvatar(mo, r.pos, r.facing);
             if (r.vitals.knocked_out >= 0 && mo->ASHasVar("knocked_out")) {
-                if (r.vitals.knocked_out && mo->HasFunction("void Ragdoll(RagdollType)")) mo->Execute("Ragdoll(_RGDL_LIMP);");
+                if (r.vitals.knocked_out && mo->HasFunction("void Ragdoll(int)")) mo->Execute("Ragdoll(_RGDL_LIMP);");
                 mo->ASSetIntVar("knocked_out", r.vitals.knocked_out);
                 mo->ASSetFloatVar("temp_health", r.vitals.temp_health);
                 mo->ASSetFloatVar("blood_health", r.vitals.blood_health);

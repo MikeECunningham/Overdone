@@ -1481,7 +1481,7 @@ void EndTeamLife(MovementObject* body) {
     if (!body || !body->ASHasVar("knocked_out")) return;
     if (body->HasFunction("void SetKnockedOut(int)")) body->Execute("if(knocked_out != _dead) SetKnockedOut(_dead);");
     else body->ASSetIntVar("knocked_out", 2);
-    if (body->HasFunction("void Ragdoll(RagdollType)")) body->Execute("Ragdoll(_RGDL_LIMP);");
+    if (body->HasFunction("void Ragdoll(int)")) body->Execute("Ragdoll(_RGDL_LIMP);");
 }
 }
 

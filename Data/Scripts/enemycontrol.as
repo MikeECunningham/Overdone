@@ -1843,6 +1843,7 @@ void UpdateGuardSight(const array<int> &in visible_characters) {
 
 void UpdateBrain(const Timestep &in ts) {
     AIOReadConfig();
+    AIOApplyBodyDifficulty();
     pvp_choke_target = -1;
     if(knocked_out != _awake) {
         return;

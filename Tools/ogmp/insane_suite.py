@@ -1,5 +1,11 @@
 """Preset, per-seat overrides and paid Insane drills in real game scripts."""
 
+import os
+from pathlib import Path
+import shlex
+import shutil
+import tempfile
+
 from .campaign_scaling_suite import RENDER_KEYS
 from .mode_settings_suite import SANDBOX_MAP, _code, _main_play, _probe
 from .newcampaign_local_suite import _ready, _rows
@@ -47,6 +53,7 @@ def insane_ai(ctx):
             assert int(_probe(host, bought, "level")) == rank << (32 + 3 * (option - 7))
             assert int(_probe(host, f'Online_EnemyUpgradeCost({bought})', "level")) == rank
     assert not script_errors(host), script_errors(host)
+    return {"passed": True, "metrics": {"bots": len(bots)}, "notes": []}
 
 
 def _archetypes(ctx, preset, dynamic, remote=False, resume=False):
@@ -205,6 +212,93 @@ def dynamic_expert(ctx):
 
 def dynamic_insane(ctx):
     return _archetypes(ctx, "Insane", True)
+
+
+def dynamic_survivors(ctx):
+    """Insane is the ceiling, even during the first tick of a continuous spawn."""
+    return _opening_fighter(ctx)
+
+
+def dynamic_body(ctx):
+    """A stock character script can keep the controller without implementing the stat hook."""
+    args = shlex.split(os.environ.get("OGMP_EXTRA", ""))
+    root = os.environ.get("OVERGROWTH_DATA", "~/.local/share/Steam/steamapps/common/Overgrowth")
+    if "--game-data" in args:
+        root = args[args.index("--game-data") + 1]
+    game = Path(root).expanduser()
+    body = (game if game.name == "Data" else game / "Data") / "Scripts/aschar.as"
+    assert body.is_file(), "Set OVERGROWTH_DATA to the installed game to test a replacement body"
+    # Mount an unmodified script from the local game as a temporary override.
+    # No Workshop downloads, authored character scripts or user settings needed.
+    with tempfile.TemporaryDirectory() as folder:
+        mod = Path(folder) / "stock-body"
+        shutil.copytree(Path(__file__).resolve().parents[2] / "test/mods/session-rules", mod)
+        (mod / "Data/Scripts").mkdir(exist_ok=True)
+        shutil.copyfile(body, mod / "Data/Scripts/aschar.as")
+        return _opening_fighter(ctx, [str(mod)])
+
+
+def _opening_fighter(ctx, mods=None):
+    host = ctx.instance("dynamic_body" if mods else "dynamic_survivors", mods=mods, width=848, height=477, keys={
+        **RENDER_KEYS, "mp_port": "28966", "player_invincible": "true"})
+    _main_play(host)
+    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
+    assert _probe(host, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    _code(host, 'SetConfigValueString("difficulty_preset","Insane");SetConfigValueBool("difficulty_scaling",true);'
+          'LobbySetModeSetting("challenge_dynamic_archetype",1);LobbySetModeSetting("survival_seed",6102);'
+          'StartSelectedLobbyMap();')
+    _ready(host, SANDBOX_MAP)
+
+    def survival(expr):
+        return _probe(host, expr, "level", "level_specific")
+
+    host.bridge.wait(lambda: survival("host_ready && continuous && phase==fighting && waves.length()>0 && "
+                                     "waves[0].remaining.length()>0 && waves[0].remaining[0].id>=0") == "true",
+                     60, what="first continuous fighter")
+    assert survival('GetConfigValueBool("insane_ai") && Online_DifficultyScalingEnabled() && '
+                    'LobbyGetModeSetting("challenge_dynamic_archetype")==1') == "true"
+    assert survival("waves[0].remaining[0].spent==1 && waves[0].remaining[0].upgrades==0") == "true"
+    foe = int(survival("waves[0].remaining[0].id"))
+    host.bridge.wait(lambda: _probe(host, "time>0.6f", foe) == "true", 10, what="first AI refresh")
+    # A skill roll persists after a demotion. Checking only aio_on here
+    # missed the old gap between deployment and the first scaling poll.
+    assert _probe(host, "campaign_archetype==0 && game_difficulty==0.f && aio_skill_roll<0.f && "
+                        "!aio_on && !aio_bind_active && !aio_npc_air_attacks && !aio_hop_request && "
+                        'abs(p_attack_speed_mult/params.GetFloat("Attack Speed")-.8f)<.001f', foe) == "true"
+    assert _probe(host, "aio_body_needs_rank", foe) == str(bool(mods)).lower()
+
+    if mods:
+        assert survival(f'DirectorTargetOptions({foe}) & (1 << DirectorEndurance)') == "0"
+        for credits, rank in [(2, 1), (5, 2), (9, 3), (0, 0), (2, 1)]:
+            assert survival(f'DirectorRefit("training", {{{foe}}}, {credits}, 1 << DirectorArchetype, 131)') == "true"
+            host.bridge.wait(lambda: _probe(host, f"campaign_archetype=={rank} && "
+                                            f"aio_on=={str(rank == 3).lower()}", foe) == "true",
+                             10, what=f"replacement body rank {rank}")
+            # A refresh must never apply the Casual penalty twice.
+            _code(host, "AIORefreshSettings(); AIORefreshSettings();", foe)
+            pace = ".8f" if rank == 0 else "1.f"
+            assert _probe(host, f"game_difficulty=={min(1., rank*.5):.1f}f && "
+                          f"abs(run_speed/_base_run_speed/p_speed_mult-{pace})<.001f && "
+                          f'abs(p_attack_speed_mult/params.GetFloat("Attack Speed")-{pace})<.001f', foe) == "true"
+
+    # Force an early settings read on an unassigned body, then inspect the
+    # installation synchronously, before the periodic pass can repair it.
+    _code(host, '''
+        int id = Online_PrepareSurvivalObject(actors[0], home);
+        MovementObject@ m = ReadCharacterID(id);
+        m.Execute("AIORefreshSettings();");
+        bool clean = !m.GetBoolVar("aio_on") && m.GetFloatVar("aio_skill_roll") < 0.f;
+        ReadObjectFromID(id).GetScriptParams().SetInt("Survival Team", 1);
+        DirectorInstallOrder(id, 0);
+        Online_FreezeSurvivalEnemy(id);
+        level.SendMessage("initial_archetype " + clean + "|" + m.GetIntVar("campaign_archetype")
+                          + "|" + m.GetFloatVar("game_difficulty") + "|" + m.GetBoolVar("aio_on"));
+        QueueDeleteObjectID(id);
+    ''', "level", "level_specific")
+    messages = host.bridge.call("level_messages", prefix="initial_archetype ")["messages"]
+    assert messages[-1] == "initial_archetype true|0|0|false", messages
+    assert not script_errors(host), script_errors(host)
+    return {"passed": True, "metrics": {"opening_rank": "Casual", "ceiling": "Insane"}, "notes": []}
 
 
 def dynamic_casual(ctx):

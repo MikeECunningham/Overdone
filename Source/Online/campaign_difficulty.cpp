@@ -139,8 +139,15 @@ bool DifficultyTarget(Online* online, SceneGraph* graph, MovementObject* actor) 
     if (online->IsSurvivalMode()) return params->HasParam("Survival Team");
     return OpposesMain(online, graph, actor);
 }
+constexpr const char* kScaleBody = "void SetCampaignScaling(float, float, float, float)";
+bool AcceptsDirector(MovementObject* actor) {
+    // A mod may replace the body while retaining the enemy controller.
+    // Its AI can still receive promotions without a health/damage hook.
+    return actor && (actor->HasFunction(kScaleBody) ||
+                     (actor->ASHasVar("campaign_archetype") && DifficultyDirector::SessionCeiling() >= 0));
+}
 bool Hostile(Online* online, SceneGraph* graph, MovementObject* actor) {
-    return actor && actor->HasFunction("void SetCampaignScaling(float, float, float, float)") &&
+    return AcceptsDirector(actor) &&
            (!online->IsPlayerCharacter(actor->GetID()) || LobbyBot(online, actor->GetID())) &&
            DifficultyTarget(online, graph, actor);
 }
@@ -1407,6 +1414,11 @@ void Online::CompetitiveScalingBoundary(bool death, ObjectID avatar) {
     }
 }
 
+static uint8_t ThrowRanks(DifficultyDirector::Plan plan) {
+    return DifficultyDirector::Rank(plan, DifficultyDirector::ThrowDistance) |
+           (DifficultyDirector::Rank(plan, DifficultyDirector::ThrowSpeed) << 4);
+}
+
 void Online::FreezeSurvivalEnemy(ObjectID id, bool allow_weapons) {
     if (!IsHosting() || !IsSurvivalMode() || !ModLoading::Instance().HasSessionFeature("scaling")) return;
     MovementObject* actor = Actor(Engine::Instance()->GetSceneGraph(), id);
@@ -1430,6 +1442,17 @@ void Online::FreezeSurvivalEnemy(ObjectID id, bool allow_weapons) {
     params->ASSetInt("Wave Difficulty Armor", unit.armor);
     params->ASSetInt("Wave Difficulty Weapons", unit.weapons && allow_weapons);
     params->ASSetFloat("Wave Difficulty Base", unit.base);
+
+    // The host can run this fighter's brain before the next 350 ms scaling
+    // pass. Install the quoted purchase now, including a zero-cost Casual
+    // order. The regular pass still publishes it to peers and equips armor.
+    if (DifficultyDirector::SessionCeiling() == DifficultyDirector::Fixed) return;
+    const auto plan = DirectorOrder(actor);
+    if (plan < 0) return;
+    const auto factors = DifficultyDirector::Factors(plan);
+    const int rank = DifficultyDirector::Rank(plan, DifficultyDirector::Archetype);
+    ReceiveCampaignScale(GetOriginalID(id), factors.vitality, factors.damage, factors.armor, factors.ai,
+                         -1, unit.base, ThrowRanks(plan), DifficultyDirector::Drills(plan), uint8_t(rank + 1));
 }
 
 CampaignDifficulty::Sample Online::EnemyDifficultyFor(ObjectID id) const {
@@ -1472,9 +1495,8 @@ void Online::ReceiveCampaignScale(CommonObjectID character, float vitality, floa
         archetype > 4 || !DifficultyDirector::ValidDrills(drills) || (throw_ranks & 15) > DifficultyDirector::limits[DifficultyDirector::ThrowDistance] ||
         (throw_ranks >> 4) > DifficultyDirector::limits[DifficultyDirector::ThrowSpeed]) return;
     MovementObject* actor = Actor(Engine::Instance()->GetSceneGraph(), GetObjectID(character));
-    if (!actor || !actor->HasFunction("void SetCampaignScaling(float, float, float, float)")) return;
+    if (!AcceptsDirector(actor)) return;
     if (IsPlayerCharacter(actor->GetID()) && !LobbyBot(this, actor->GetID()) && (vitality != 1 || damage != 1 || armor != 1 || ai != 0 || armor_regions > 0 || base >= 0 || throw_ranks || drills || archetype)) return;
-    ASArglist args;
     const int rank = std::min(int(archetype) - 1, DifficultyDirector::SessionCeiling());
     base = DifficultyDirector::BaseFor(base, rank);
     if (!config["insane_ai"].toBool() || (rank >= 0 && rank != DifficultyDirector::Insane)) drills = 0;
@@ -1485,8 +1507,14 @@ void Online::ReceiveCampaignScale(CommonObjectID character, float vitality, floa
     if (!refresh && actor->ASHasVar("aio_settings_next")) actor->ASSetFloatVar("aio_settings_next", 0.f);
     if (actor->ASHasVar("aio_drills")) actor->ASSetIntVar("aio_drills", drills);
     if (actor->ASHasVar("campaign_base_difficulty")) actor->ASSetFloatVar("campaign_base_difficulty", base);
-    args.Add(vitality); args.Add(damage); args.Add(armor); args.Add(ai);
-    actor->as_context->CallScriptFunction("void SetCampaignScaling(float, float, float, float)", &args);
+    if (actor->HasFunction(kScaleBody)) {
+        ASArglist args;
+        args.Add(vitality);
+        args.Add(damage);
+        args.Add(armor);
+        args.Add(ai);
+        actor->as_context->CallScriptFunction(kScaleBody, &args);
+    }
     if (refresh) actor->as_context->CallScriptFunction("void AIORefreshSettings()");
     if (actor->ASHasVar("scaling_throw_distance")) actor->ASSetFloatVar("scaling_throw_distance", ThrowRangeScale(throw_ranks));
     if (actor->ASHasVar("scaling_throw_speed")) actor->ASSetFloatVar("scaling_throw_speed", ThrowSpeedScale(throw_ranks));
@@ -1756,8 +1784,7 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         const bool scale_fighter = hostile && (IsCompetitive() || !LobbyBot(this, actor->GetID()));
         const auto plan = scale_fighter ? Loadout(this, actor, unit) : 0;
         const uint16_t drills = unit.ai ? DifficultyDirector::Drills(plan) : 0;
-        const uint8_t throws = DifficultyDirector::Rank(plan, DifficultyDirector::ThrowDistance) |
-                               (DifficultyDirector::Rank(plan, DifficultyDirector::ThrowSpeed) << 4);
+        const uint8_t throws = ThrowRanks(plan);
         const auto factors = scale_fighter ? DifficultyDirector::Factors(plan) : CampaignDifficulty::Factors();
         const int rank = scale_fighter && ceiling >= 0 && actor->ASHasVar("campaign_archetype")
                              ? std::min(ceiling, DifficultyDirector::Rank(plan, DifficultyDirector::Archetype))
@@ -1773,7 +1800,7 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         installed = installed && (!actor->ASHasVar("scaling_throw_distance") || actor->ASGetFloatVar("scaling_throw_distance") == ThrowRangeScale(throws)) &&
                     (!actor->ASHasVar("scaling_throw_speed") || actor->ASGetFloatVar("scaling_throw_speed") == ThrowSpeedScale(throws));
         for (int i = 0; i < 4; ++i)
-            installed = installed && actor->ASHasVar(names[i]) && std::fabs(actor->ASGetFloatVar(names[i]) - values[i]) < 0.00001f;
+            installed = installed && (!actor->ASHasVar(names[i]) || std::fabs(actor->ASGetFloatVar(names[i]) - values[i]) < 0.00001f);
         // Character ResetGlobals can run after the level's reset message. A
         // cached send does not prove the host's new script has installed it.
         if (old != state.applied.end() && old->second.factors == values && old->second.throw_ranks == throws && old->second.drills == drills && old->second.archetype == archetype && installed) return;
@@ -1801,7 +1828,7 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         // current fight's budget. Generated enemies retain a separate global
         // concurrency cap, including any still fighting a distant party member.
         if (hostile && ReadyForReinforcements(actor) && Awake(actor) && NearestMainParty(this, graph, actor->position) < 55.0f) ++active_hostiles;
-        if ((scaling || (orders && DirectorOrder(actor) >= 0)) && actor->HasFunction("void SetCampaignScaling(float, float, float, float)"))
+        if ((scaling || (orders && DirectorOrder(actor) >= 0)) && AcceptsDirector(actor))
             apply(actor, hostile);
     }
     if (scaling || orders) UpdateEquipment(this, graph, state, sample);
@@ -2160,7 +2187,7 @@ std::string Online::DifficultyHUDSnapshot() {
     if (scene) for (Object* object : graph->movement_objects_) {
         auto* actor = static_cast<MovementObject*>(object);
         if (actor->controlled || (IsPlayerCharacter(actor->GetID()) && !LobbyBot(this, actor->GetID())) ||
-            !actor->HasFunction("void SetCampaignScaling(float, float, float, float)")) continue;
+            !AcceptsDirector(actor)) continue;
         const bool hostile = IsActive() ? Hostile(this, graph, actor) : reference && !actor->ASOnSameTeam(reference);
         if (hostile) {
             eligible_npcs = true;

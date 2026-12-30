@@ -109,7 +109,7 @@ void CardPicture(IMContainer@ box, JSONValue &in data, float x, float y, float w
         IMContainer missing(w,w*0.5625f);
         CardRect(missing,"bg",vec2(0),vec2(w,w*0.5625f),vec4(0.10f,0.10f,0.10f,1));
         IMText note("No preview",save_small_font);
-        note.setZOrdering(6);
+        note.setZOrdering(box.getZOrdering()+6);
         missing.setElement(note);
         box.addFloatingElement(missing,"no_preview",vec2(x,y),3);
         return;
@@ -119,8 +119,8 @@ void CardPicture(IMContainer@ box, JSONValue &in data, float x, float y, float w
     box.addFloatingElement(picture,"preview",vec2(x,y),3);
 }
 
-void CardAction(IMContainer@ box, IMMessage@ message) {
-    if(!BrowsingSaves()) return;
+void CardAction(IMContainer@ box, IMMessage@ message, bool modal = false) {
+    if(!modal && !BrowsingSaves()) return;
     box.addLeftMouseClickBehavior(IMFixedMessageOnClick(message),"");
     box.addLeftMouseClickBehavior(button_press_sound,"");
     box.addMouseOverBehavior(button_hover_sound,"");
@@ -211,6 +211,36 @@ void ManualCard(IMDivider@ row, int slot, float width) {
     row.append(entry);
 }
 
+// The grid stays visible but CardAction and scrolling are disabled while
+// confirming. Only these two buttons participate in controller navigation.
+void SaveDeletePopup() {
+    JSONValue data = SaveCaption(deleting_slot);
+    IMContainer panel("delete_save_popup",1280,516);
+    // IMUI resolves each floating child's draw order when it is added.
+    CardRect(imGUI.getMain(),"delete_dim",vec2(0),imGUI.getMain().getSize(),vec4(0,0,0,.72f),40);
+    imGUI.getMain().addFloatingElement(panel,"delete_save_popup",vec2(UNDEFINEDSIZE),41);
+    CardRect(panel,"panel",vec2(0),vec2(1280,516),vec4(.055f,.043f,.037f,1));
+    CardRect(panel,"accent",vec2(0),vec2(1280,6),save_gold,2);
+    CardLabel(panel,"question","Delete " + CardTitle(deleting_slot) + "?",button_font,52,22,1176);
+    CardPicture(panel,data,52,132,420);
+    CardLabel(panel,"mode",data["mode"].asString(),save_number_font,512,126,710);
+    CardLabel(panel,"map",data["map"].asString(),card_info_font,512,200,710);
+    CardLabel(panel,"date",data["date"].asString(),card_date_font,512,255,710);
+    CardLabel(panel,"warning","This cannot be undone.",save_delete_font,512,326,710);
+    for(int i=0; i<2; ++i) {
+        string action = i == 0 ? "cancel_save" : "confirm_delete";
+        IMContainer button(576,84);
+        panel.addFloatingElement(button,action,vec2(52+i*600,398),8);
+        CardRect(button,"bg",vec2(0),vec2(576,84),i == 0 ? vec4(.10f,.22f,.19f,1) : vec4(.42f,.12f,.08f,1));
+        IMText label(i == 0 ? "Cancel" : "Delete",button_font_small);
+        label.setZOrdering(button.getZOrdering()+2);
+        button.setAlignment(CACenter,CACenter);
+        button.setElement(label);
+        CardAction(button,IMMessage(action),true);
+    }
+    SetCurrentControllerItem(0);
+}
+
 void BuildSaveCards() {
     ClearControllerItems();
     gui_elements.resize(0);
@@ -282,19 +312,18 @@ void BuildSaveCards() {
     }
     page.append(status);
     IMDivider actions(DOHorizontal);
-    if(deleting_slot >= 0) {
-        AddButton("Cancel",actions,"null",button_background_diamond,false,350,15,mouseover_scale_button,IMMessage("cancel_save"));
-        AddButton("Delete " + CardTitle(deleting_slot),actions,"null",button_background_diamond,false,800,15,mouseover_scale_button,IMMessage("confirm_delete"));
-    } else if(overwrite_slot >= 0) {
+    if(overwrite_slot >= 0) {
         AddButton("Cancel",actions,"null",button_background_diamond,false,350,15,mouseover_scale_button,IMMessage("cancel_save"));
         AddButton("Replace " + CardTitle(overwrite_slot),actions,"null",button_background_diamond,false,800,15,mouseover_scale_button,IMMessage("confirm_save"));
-    } else {
+    } else if(deleting_slot < 0) {
         if(save_extra != "") AddButton(save_extra,actions,"null",button_background_diamond,false,410,15,mouseover_scale_button,IMMessage("save_extra"));
         AddButton("Back",actions,"null",button_background_diamond,false,375,15,mouseover_scale_button,IMMessage("save_back"));
     }
-    page.append(actions);
+    if(deleting_slot < 0) page.append(actions);
+    else page.appendSpacer(85);
     imGUI.getMain().setAlignment(CACenter,CACenter);
     imGUI.getMain().setElement(page);
+    if(deleting_slot >= 0) SaveDeletePopup();
     for(uint i=0; i<save_labels.length(); ++i) save_labels[i].Fit();
     save_labels.resize(0);
     controller_wraparound = false;
@@ -398,7 +427,7 @@ void SaveCardMessage(IMMessage@ msg) {
         deleting_image = SaveCaption(slot)["image"].asString();
         if(deleting_image == "") return;
         deleting_slot = slot;
-        save_notice = "Permanently delete " + CardTitle(slot) + "?";
+        save_notice = "";
     } else if(msg.name == "confirm_save" && overwrite_slot >= 0) {
         int slot = overwrite_slot;
         overwrite_slot = -1;

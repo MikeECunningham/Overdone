@@ -1833,6 +1833,14 @@ def _survival_recall(ctx):
 SCENARIOS["survival_recall"] = _survival_recall
 
 
+def _survival_checkpoint(ctx):
+    from .survival_checkpoint_suite import survival_checkpoint
+    return survival_checkpoint(ctx)
+
+
+SCENARIOS["survival_checkpoint"] = _survival_checkpoint
+
+
 def _shared_party_upgrades(ctx):
     from .shared_party_upgrades_suite import shared_party_upgrades
     return shared_party_upgrades(ctx)
@@ -2218,7 +2226,8 @@ def _archetype_case(name):
     return run
 
 
-SUITES["archetypes"] = ["expert_director", "dynamic_expert", "dynamic_insane", "dynamic_casual", "dynamic_save", "dynamic_network"]
+SUITES["archetypes"] = ["expert_director", "dynamic_expert", "dynamic_insane", "dynamic_survivors", "dynamic_body",
+                       "dynamic_casual", "dynamic_save", "dynamic_network"]
 for _archetype in SUITES["archetypes"]:
     SCENARIOS[_archetype] = _archetype_case(_archetype)
 

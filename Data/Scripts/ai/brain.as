@@ -56,14 +56,66 @@ float AIOCfgFloat(const string &in key, float fallback) {
     return ConfigHasKey(key) ? min(2.0f, max(0.0f, GetConfigValueFloat(key))) : fallback;
 }
 
+// Some character mods replace aschar.as but keep this controller. Their
+// bodies can re-read the lobby preset before each call to UpdateBrain.
+bool aio_body_needs_rank = false;
+bool aio_casual_pace = false;
+vec3 aio_unscaled_speed;
+
+void AIOApplyBodyDifficulty() {
+    if(aio_body_needs_rank && campaign_archetype >= 0)
+        game_difficulty = min(1.0f, 0.5f * campaign_archetype);
+}
+
+void AIORefreshSpeed(const string &in name, int index, bool slow) {
+    if(!this_mo.HasVar(name)) return;
+    float value = this_mo.GetFloatVar(name);
+    if(aio_casual_pace && value == 0.8f * aio_unscaled_speed[index]) {
+        if(!slow) this_mo.SetFloatVar(name, aio_unscaled_speed[index]);
+    } else if(slow) {
+        aio_unscaled_speed[index] = value;
+        this_mo.SetFloatVar(name, 0.8f * value);
+    }
+}
+
+void AIORefreshArchetype() {
+    aio_body_needs_rank = campaign_archetype >= 0 && aio_bot_rank < 0 && !this_mo.controlled &&
+        !this_mo.HasFunction("void SetCampaignScaling(float, float, float, float)");
+    AIOApplyBodyDifficulty();
+
+    // The standard body already applies pace to its authored values. For
+    // other bodies, remember only the speeds we changed. A parameter edit
+    // replaces the baseline, and a promotion restores it exactly once.
+    bool slow = aio_body_needs_rank && campaign_archetype == 0;
+    if(!slow && !aio_casual_pace) return;
+    AIORefreshSpeed("run_speed", 0, slow);
+    AIORefreshSpeed("true_max_speed", 1, slow);
+    AIORefreshSpeed("p_attack_speed_mult", 2, slow);
+    aio_casual_pace = slow;
+}
+
 void AIORefreshSettings() {
     aio_settings_next = time + 0.5f;
     aio_log = AIOCfgBool("aio_debug_log", false);
+    AIORefreshArchetype();
     bool was_on = aio_on;
-    // Training refines the brain selected by the preset or promotion.
-    // Explicit companion ranks are independent of enemy difficulty.
-    bool insane = AIOCfgBool("insane_ai", false) && (campaign_archetype == -1 || campaign_archetype == 3);
+    // A staged actor or a remote copy can run before its order arrives.
+    // Under dynamic scaling the preset is only a ceiling. Never roll an
+    // Insane personality or prepare an attack while waiting for a rank.
+    bool insane = AIOCfgBool("insane_ai", false) && (campaign_archetype == 3 ||
+                  (campaign_archetype == -1 && Online_EnemyArchetypeCeiling() < 0));
     aio_on = !this_mo.controlled && p_aio_enabled && (aio_bot_rank >= 0 ? aio_bot_rank >= 3 : insane);
+    if(!aio_on && was_on) {
+        // Drop queued combat moves on demotion. Preserve ordinary path jumps.
+        if(aio_jk_active) has_jump_target = false;
+        aio_jk_active = false;
+        aio_jk_setup_until = 0.0f;
+        aio_hop_request = false;
+        aio_hop_in_air = false;
+        aio_hop_boost = false;
+        aio_npc_air_attacks = false;
+        aio_throw_target_id = -1;
+    }
     // Do not draw skills or personalities for classic AI. Also clear attack
     // observers once when a live bot is reassigned to a lower difficulty.
     if(!aio_on && !was_on && !aio_bind_active) return;

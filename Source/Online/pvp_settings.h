@@ -20,6 +20,8 @@ bool Save(const std::string& name);
 bool SaveWithDescription(const std::string& name, const std::string& description);
 std::string Description(const std::string& mode, const std::string& name);
 bool Delete(const std::string& name);
+bool DeleteModeVariant(const std::string& mode, const std::string& name);
+bool DeleteMapVariant(const std::string& path);
 std::string Selected();
 std::string MapParent(const std::string& path);
 std::string MapParentFile(const std::string& file);

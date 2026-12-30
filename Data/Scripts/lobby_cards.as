@@ -2,7 +2,7 @@
 // License: Apache-2.0.
 enum LobbyPage {
     lp_root, lp_games, lp_maps, lp_modes, lp_options, lp_host, lp_teams,
-    lp_difficulty, lp_save, lp_delete, lp_players, lp_last_match
+    lp_difficulty, lp_save, lp_players, lp_last_match
 }
 int lobby_page = lp_root;
 int lobby_archetype = -1;
@@ -21,6 +21,7 @@ array<LobbyOption>@ lobby_options;
 uint lobby_options_revision;
 
 void LobbyOpen(int page) {
+    @variant_removal = null;
     lobby_page = page;
     lobby_archetype = -1;
     lobby_reset_row = true;
@@ -44,7 +45,7 @@ bool LobbyBack() {
         int slash = lobby_path.findLast("/");
         lobby_path = slash < 0 ? "" : lobby_path.substr(0, slash);
         focus_lobby_form = true;
-    } else if(lobby_page == lp_difficulty || lobby_page == lp_teams || lobby_page == lp_save || lobby_page == lp_delete) {
+    } else if(lobby_page == lp_difficulty || lobby_page == lp_teams || lobby_page == lp_save) {
         LobbyOpen(lp_options);
     } else if(lobby_archetype >= 0) {
         lobby_restore_card = lobby_archetype;
@@ -476,6 +477,125 @@ void LobbyRowEnd() {
     ImGui_PopStyleVar(2);
 }
 
+// Keep the target stable across scrolling and confirmation. A lobby rebuild
+// (including host migration) cancels the request in LobbyOpen.
+class VariantRemoval {
+    string mode, title, path, detail;
+    bool opening = true;
+    bool cancel = false;
+    VariantRemoval(const string &in id, const string &in name, const string &in file = "") {
+        mode = id;
+        title = name;
+        path = file;
+        if(file != "") detail = "Map build  /  " + file.substr(12);
+        else {
+            detail = "Ruleset  /  " + id;
+            for(uint i=0; i<lobby_modes.length(); ++i)
+                if(lobby_modes[i].id == id) detail = "Ruleset  /  " + lobby_modes[i].title;
+        }
+    }
+}
+VariantRemoval@ variant_removal;
+
+// Separate native buttons keep click and controller activation unambiguous.
+bool LobbyTrash(int index, vec2 size) {
+    ImGui_SameLine(0,2);
+    ImGui_PushStyleColor(ImGuiCol_Button,vec4(.20f,.09f,.08f,.96f));
+    ImGui_PushStyleColor(ImGuiCol_ButtonHovered,vec4(.51f,.17f,.12f,1));
+    ImGui_PushStyleColor(ImGuiCol_ButtonActive,vec4(.69f,.23f,.15f,1));
+    bool pressed = ImGui_Button("##trash_variant"+index,size);
+    ImGui_PopStyleColor(3);
+    if(ImGui_IsItemVisible()) {
+        vec2 c = ImGui_GetItemRectMin()+size*.5f;
+        float u = min(size.x,size.y)/32.0f;
+        uint ink = ImGui_GetColorU32(LobbyHintTarget() ? vec4(1) : vec4(1,.78f,.69f,1));
+        ImDrawList_AddLine(c+vec2(-8,-6)*u,c+vec2(8,-6)*u,ink,2*u);
+        ImDrawList_AddLine(c+vec2(-3,-9)*u,c+vec2(3,-9)*u,ink,2*u);
+        for(int s=-1; s<=1; s+=2) {
+            ImDrawList_AddLine(c+vec2(6*s,-4)*u,c+vec2(5*s,8)*u,ink,2*u);
+            ImDrawList_AddLine(c+vec2(2*s,-2)*u,c+vec2(2*s,5)*u,ink,1.4f*u);
+        }
+        ImDrawList_AddLine(c+vec2(-6,8)*u,c+vec2(6,8)*u,ink,2*u);
+    }
+    return pressed;
+}
+
+bool RemoveLobbyVariant(VariantRemoval@ target) {
+    if(!LobbyEditing()) return false;
+    if(target.path == "") {
+        if(!LobbyDeleteModeVariant(target.mode,target.title)) return false;
+        if(lobby_page == lp_modes) @lobby_variants = LobbyVariants(target.mode);
+        return true;
+    }
+    int selected = LobbySelectedMode();
+    if(selected < 0 || lobby_modes[selected].id != target.mode || lobby_archetype < 0) return false;
+    LobbyModeChoice@ mode = lobby_modes[selected];
+    // The path may back several competitive modes. Rebuild all catalogues
+    // and move an affected selection to its parent (or an available map).
+    bool active = LobbyLevelPath(LobbyGetMap()) == target.path;
+    string parent = mode.families[lobby_archetype].path;
+    if(!LobbyDeleteMapVariant(target.path)) return false;
+    LobbyReadModes();
+    @mode = lobby_modes[selected];
+    mode.GroupMaps();
+    lobby_archetype = -1;
+    for(uint i=0; i<mode.families.length(); ++i)
+        if(mode.families[i].path == parent) lobby_archetype = int(i);
+    if(active) {
+        if(lobby_archetype < 0 || !LobbyChooseMap(selected,mode.families[lobby_archetype].variants[0]))
+            LobbyChooseMode(selected);
+    }
+    map_filter = "";
+    lobby_focus_choices = true;
+    return true;
+}
+
+void DrawVariantRemoval(float scale) {
+    if(variant_removal is null) return;
+    VariantRemoval@ target = variant_removal;
+    string popup = "Delete variant?";
+    if(target.opening) ImGui_OpenPopup(popup);
+    vec2 screen = ImGui_GetDisplaySize();
+    vec2 size(min(screen.x-24,max(400.0f,560*scale)),min(screen.y-24,max(178.0f,218*scale)));
+    ImGui_SetNextWindowPos((screen-size)*.5f,ImGuiSetCond_Always);
+    ImGui_SetNextWindowSize(size,ImGuiSetCond_Always);
+    if(ImGui_BeginPopupModal(popup,ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        MPWindowScale(scale);
+        MPPanelBackground();
+        float width = ImGui_GetContentRegionAvailWidth();
+        vec2 a = ImGui_GetCursorScreenPos();
+        vec2 label(width,58*scale);
+        LobbyCaption(target.title,a,a+label,vec4(1),true,true);
+        ImGui_Dummy(label);
+        a = ImGui_GetCursorScreenPos();
+        vec2 info(width,ImGui_GetTextLineHeight());
+        LobbyCaption(target.detail,a,a+info,kLobbyDim);
+        ImGui_Dummy(info);
+        ImGui_TextColored(kLobbyWarn,"This cannot be undone.");
+        ImGui_Separator();
+        vec2 button((width-lobby_gap)*.5f,38*scale);
+        bool cancel = ImGui_Button("Cancel",button);
+        if(target.opening) {
+            ImGui_SetItemDefaultFocus();
+            ImGui_SetKeyboardFocusHere(-1);
+            target.opening = false;
+        }
+        ImGui_SameLine(0,lobby_gap);
+        ImGui_PushStyleColor(ImGuiCol_Button,vec4(.52f,.15f,.11f,1));
+        bool confirm = ImGui_Button("Delete",button);
+        ImGui_PopStyleColor();
+        bool dismissed = cancel || target.cancel || !LobbyEditing() ||
+                         ImGui_IsKeyPressed(ImGui_GetKeyIndex(ImGuiKey_Escape),false);
+        if(dismissed || confirm) {
+            if(!dismissed)
+                notice = RemoveLobbyVariant(target) ? "" : "Could not delete this variant.";
+            ImGui_CloseCurrentPopup();
+            @variant_removal = null;
+        }
+        ImGui_EndPopup();
+    }
+}
+
 void LobbyBrowse(int selected, vec2 area) {
     LobbyModeChoice@ mode = lobby_modes[selected];
     bool maps = lobby_page == lp_maps;
@@ -598,7 +718,10 @@ void LobbyBrowse(int selected, vec2 area) {
         }
         bool built_in = maps ? mode.maps[group.variants[i]].builtin != "" : i < lobby_builtin_count;
         bool modded = maps && mode.maps[group.variants[i]].layout >= 2;
-        if(LobbyCard("variant"+i,"",title,art,vec2(width,height),active,LobbyEditing(),lobby_focus_choices,built_in,modded)) {
+        bool removable = LobbyEditing() && !built_in && (!maps || mode.maps[group.variants[i]].save_name != "");
+        float trash = removable ? min(width*.27f,max(27.0f,36*mp_window_scale)) : 0;
+        float card = removable ? width-trash-2 : width;
+        if(LobbyCard("variant"+i,"",title,art,vec2(card,height),active,LobbyEditing(),lobby_focus_choices,built_in,modded)) {
             LobbyRowEnd();
             bool applied = maps ? LobbyChooseMap(selected,group.variants[i]) :
                 ((selected == lobby_archetype || LobbyChooseMode(lobby_archetype)) && LobbyApplyVariant(title));
@@ -611,6 +734,13 @@ void LobbyBrowse(int selected, vec2 area) {
                                  LobbyVariantDescription(lobby_modes[lobby_archetype].id,title);
             if(hint == "") hint = LobbyModeSummary(lobby_modes[lobby_archetype].id);
             lobby_visible_hint = (modded ? "Mod · Competitive modes" : built_in ? "Built-in" : single_player ? "Saved" : "Host save") + "  /  " + title + "   /   " + hint;
+        }
+        if(removable) {
+            if(LobbyTrash(i,vec2(trash,height))) {
+                string file = maps ? mode.maps[group.variants[i]].path : "";
+                @variant_removal = VariantRemoval(maps ? mode.id : lobby_modes[lobby_archetype].id,title,file);
+            }
+            LobbyHint("Delete " + title + " from your saved variants.");
         }
     }
     LobbyRowEnd();

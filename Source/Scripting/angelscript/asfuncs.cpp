@@ -6538,6 +6538,7 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("void SessionArenaState(const string &in)", asFUNCTION(SessionSaves::ArenaState), asCALL_CDECL);
     context->RegisterGlobalFunction("string SessionArenaRestore()", asFUNCTION(SessionSaves::ArenaRestore), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_CaptureEnemyDifficulty(bool new_match = false)", asFUNCTION(AS_CaptureEnemyDifficulty), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_EnemyArchetypeCeiling()", asFUNCTION(DifficultyDirector::SessionCeiling), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_SurvivalDirectorOptions(int team, int &out credits)", asFUNCTION(AS_SurvivalDirectorOptions), asCALL_CDECL);
     context->RegisterGlobalFunction("int64 Online_BuyEnemyUpgrades(int credits, int options, uint seed, int prices = -1)", asFUNCTION(AS_BuyEnemyUpgrades), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int64 plan, int prices = -1)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);

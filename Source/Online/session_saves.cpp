@@ -27,6 +27,8 @@
 #include <Internal/datemodified.h>
 #include <Objects/hotspot.h>
 #include <Objects/movementobject.h>
+#include <Objects/riggedobject.h>
+#include <Physics/bulletobject.h>
 #include <JSON/json.h>
 #include <algorithm>
 #include <chrono>
@@ -251,11 +253,94 @@ bool ValidWorld(const Json::Value& world) {
     return WeaponInventory::ValidFloor(world["survival_floor"], weapon_paths, map_items);
 }
 vec3 Vec(const Json::Value& v) { return vec3(v[0].asFloat(), v[1].asFloat(), v[2].asFloat()); }
+// Ragdoll() links the existing physics skeleton. On a newly spawned actor
+// that skeleton has never been animated and may still be at the origin.
+bool ValidBone(const Json::Value& sample) {
+    if (!sample.isArray() || sample.size() != 14 || !sample[0].isUInt() || sample[0].asUInt() > 1023) return false;
+    float norm = 0.0f;
+    for (int j = 1; j < 14; ++j) {
+        if (!sample[j].isNumeric()) return false;
+        const float v = sample[j].asFloat();
+        if (!std::isfinite(v) || std::abs(v) > (j < 4 ? 64.0f : 1000.0f)) return false;
+        if (j >= 4 && j <= 7) norm += v * v;
+    }
+    return std::abs(norm - 1.0f) <= 0.01f;
+}
+
+void CapturePose(MovementObject* actor, Json::Value& row) {
+    auto* rig = actor->rigged_object();
+    if (!rig || rig->animated || row["ko"].asInt() == 0) return;
+    Json::Value pose(Json::arrayValue);
+    const auto& bones = rig->skeleton_.physics_bones;
+    for (unsigned i = 0; i < bones.size(); ++i) {
+        const auto* body = bones[i].bullet_object;
+        if (!body) continue;
+        const mat4 matrix = body->GetTransform();
+        const vec3 pos = matrix.GetTranslationPart() - actor->position;
+        const quaternion rot = QuaternionFromMat4(matrix);
+        const vec3 vel = body->GetLinearVelocity(), spin = body->GetAngularVelocity();
+        Json::Value sample(Json::arrayValue);
+        sample.append(i);
+        for (int j = 0; j < 3; ++j) sample.append(pos[j]);
+        for (int j = 0; j < 4; ++j) sample.append(rot[j]);
+        for (int j = 0; j < 3; ++j) sample.append(vel[j]);
+        for (int j = 0; j < 3; ++j) sample.append(spin[j]);
+        if (!ValidBone(sample)) return;
+        pose.append(sample);
+    }
+    if (pose.empty()) return;
+    row["skeleton"] = rig->network_skeleton_id;
+    row["pose"] = std::move(pose);
+}
+
+void RestorePose(MovementObject* actor, const Json::Value& row) {
+    auto* rig = actor->rigged_object();
+    if (!rig || rig->animated || row["ko"].asInt() == 0) return;
+    const auto& pose = row["pose"];
+    auto& bones = rig->skeleton_.physics_bones;
+    if (!pose.isArray() || pose.empty() || pose.size() > bones.size() ||
+        !row["skeleton"].isUInt() || row["skeleton"].asUInt() != rig->network_skeleton_id) return;
+    // Validate every physical bone before moving any part of a ragdoll.
+    unsigned at = 0;
+    for (unsigned i = 0; i < bones.size(); ++i) {
+        if (!bones[i].bullet_object) continue;
+        if (at >= pose.size() || !ValidBone(pose[at]) || pose[at][0].asUInt() != i) return;
+        ++at;
+    }
+    if (at != pose.size()) return;
+    const vec3 origin = Vec(row["pos"]);
+    for (const auto& sample : pose) {
+        auto* body = bones[sample[0].asUInt()].bullet_object;
+        quaternion q;
+        for (int j = 0; j < 4; ++j) q[j] = sample[4 + j].asFloat();
+        mat4 transform = Mat4FromQuaternion(normalize(q));
+        transform.SetTranslationPart(origin + vec3(sample[1].asFloat(), sample[2].asFloat(), sample[3].asFloat()));
+        body->SetTransform(transform);
+        body->SetLinearVelocity(vec3(sample[8].asFloat(), sample[9].asFloat(), sample[10].asFloat()));
+        body->SetAngularVelocity(vec3(sample[11].asFloat(), sample[12].asFloat(), sample[13].asFloat()));
+        body->FixDiscontinuity();
+    }
+    actor->position = origin;
+}
+
+// A mode can opt a runtime actor into the same state/inventory pass as
+// seats. Its ID belongs to the mode. Only the mode may choose what to spawn.
+bool SpawnField(const std::string& text, bool payload) {
+    if (text.empty() || text.size() > (payload ? 768u : 96u)) return false;
+    return std::all_of(text.begin(), text.end(), [payload](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '.' || c == '-' || c == '_' || (payload && (c == ' ' || c == '+'));
+    });
+}
 std::string ActorKey(MovementObject* actor) {
     auto* net = Online::Instance();
     PlayerState seat;
     if (net->IsActive() && net->TryGetPlayerState(seat, actor->GetID())) return "seat" + std::to_string(seat.player_id);
     if (!net->IsActive() && actor->controlled) return "solo" + std::to_string(actor->controller_id);
+    auto* params = actor->GetScriptParams();
+    if (params->IsParamString("Session Actor") && params->IsParamString("Session Spawn") &&
+        SpawnField(params->GetStringVal("Session Actor"), false) && SpawnField(params->GetStringVal("Session Spawn"), true))
+        return "spawn:" + params->GetStringVal("Session Actor");
     if (actor->exclude_from_save || actor->created_on_the_fly) return {};
     return "actor" + std::to_string(net->IsActive() ? net->GetOriginalID(actor->GetID()) : actor->GetID());
 }
@@ -276,6 +361,7 @@ Json::Value CaptureWorld(SceneGraph* graph) {
         if (!ValidVec(row["pos"]) || !ValidVec(row["facing"])) continue;
         row["enabled"] = actor->enabled_;
         auto* params = actor->GetScriptParams();
+        if (key.compare(0, 6, "spawn:") == 0) row["spawn"] = params->GetStringVal("Session Spawn");
         if (Online::Instance()->IsCompetitive() && params->HasParam("Competitive Spawn Pressure")) {
             auto& snapshot = row["spawn_scaling"];
             snapshot["pressure"] = params->ASGetFloat("Competitive Spawn Pressure");
@@ -285,7 +371,8 @@ Json::Value CaptureWorld(SceneGraph* graph) {
         int ko = actor->ASGetIntVar("knocked_out");
         // A remote defeat can reach the director ahead of its avatar update.
         row["ko"] = ko == 0 && MatchScore::ConfirmedDefeat(actor->GetID()) ? 2 : ko;
-        if ((key.compare(0, 4, "seat") == 0 || key.compare(0, 4, "solo") == 0) &&
+        CapturePose(actor, row);
+        if ((key.compare(0, 4, "seat") == 0 || key.compare(0, 4, "solo") == 0 || row.isMember("spawn")) &&
             actor->rigged_object() && actor->ASHasVar("weapon_slots")) {
             row["inventory"] = WeaponInventory(graph, actor).Save();
             int owed = Online::Instance()->PendingWeaponLoadout(*actor);
@@ -314,6 +401,18 @@ void RestoreWorld(const Json::Value& world) {
             const std::string value = saved.asString();
             if (value.find_first_not_of("0123456789 -") == std::string::npos)
                 h->ReceiveScriptMessage("session_restore " + value);
+        }
+    }
+    // Recreate tagged actors before walking the live list. Never instantiate
+    // an arbitrary file name from a card or pass a command from the save.
+    if (net->IsHosting() && graph->level) {
+        const auto& actors = world["actors"];
+        for (auto it = actors.begin(); it != actors.end(); ++it) {
+            const std::string key = it.name();
+            if (key.compare(0, 6, "spawn:") != 0 || !(*it)["spawn"].isString()) continue;
+            const std::string id = key.substr(6), data = (*it)["spawn"].asString();
+            if (SpawnField(id, false) && SpawnField(data, true))
+                graph->level->Message("session_spawn " + id + " " + data);
         }
     }
     for (auto* obj : graph->movement_objects_) {
@@ -347,8 +446,9 @@ void RestoreWorld(const Json::Value& world) {
         obj->SetEnabled(row["enabled"].asBool());
         if (net->IsHosting()) net->Send<OnlineMessages::SetObjectEnabledMessage>(actor->GetID(), actor->enabled_);
         const int ko = row["ko"].asInt();
-        if (ko > 0 && ko <= 2 && actor->HasFunction("void Ragdoll(RagdollType)")) actor->Execute("Ragdoll(_RGDL_LIMP);");
+        if (ko > 0 && ko <= 2 && actor->HasFunction("void Ragdoll(int)")) actor->Execute("Ragdoll(_RGDL_LIMP);");
         actor->ASSetIntVar("knocked_out", ko);
+        if (ko > 0) RestorePose(actor, row);
         for (const char* stat : {"temp_health", "blood_health", "permanent_health"})
             if (row[stat].isNumeric() && std::isfinite(row[stat].asDouble()) && actor->ASHasVar(stat))
                 actor->ASSetFloatVar(stat, row[stat].asFloat());
@@ -781,6 +881,9 @@ void Update() {
                 !FriendlyProgression::ShopOpen()) return;
         }
         if (!world["cinematic"].asBool() && !net->pending_revives.empty()) return;
+        // The owner may have just applied its queued avatar placement.
+        for (auto& entry : inventories)
+            if (entry.second["ko"].asInt() && net->IsPlayerCharacter(entry.first->GetID())) RestorePose(entry.first, entry.second);
         WeaponInventory::Restore(*graph, inventories);
         if (net->IsHosting()) {
             if (net->IsSurvivalMode()) WeaponInventory::RestoreSurvivalFloor(*graph, world["survival_floor"]);

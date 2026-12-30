@@ -160,8 +160,7 @@ void LobbyRulesList() {
         }
         if(mode && selected_launcher is null && LobbyEditing() && LobbyVariantIsCustom(LobbyVariant()) &&
            LobbyOptionRow("delete","Delete current variant",">","Delete this ruleset from your saved variants.")) {
-            lobby_rules_name = LobbyVariant();
-            LobbyOpen(lp_delete);
+            @variant_removal = VariantRemoval(LobbyGetMode(),LobbyVariant());
             return;
         }
     }
@@ -169,20 +168,18 @@ void LobbyRulesList() {
 }
 
 void LobbyVariantEditor() {
-    bool remove = lobby_page == lp_delete;
     ImGui_BeginDisabled(!LobbyEditing());
-    if(remove || lobby_overwrite) {
-        ImGui_TextWrapped((remove ? "Delete " : "Replace ") + lobby_rules_name + "?");
+    if(lobby_overwrite) {
+        ImGui_TextWrapped("Replace " + lobby_rules_name + "?");
         ImGui_TextColored(kLobbyWarn, "This changes the saved ruleset.");
         if(ImGui_Button("Cancel")) {
-            if(remove) LobbyBack();
-            else lobby_overwrite = false;
+            lobby_overwrite = false;
             ImGui_EndDisabled();
             return;
         }
         ImGui_SameLine();
-        if(ImGui_Button(remove ? "Delete" : "Replace")) {
-            if(remove ? LobbyDeleteVariant(lobby_rules_name) : LobbySaveVariant(lobby_rules_name,lobby_rules_description)) LobbyBack();
+        if(ImGui_Button("Replace")) {
+            if(LobbySaveVariant(lobby_rules_name,lobby_rules_description)) LobbyBack();
             else notice = "Could not change this variant.";
         }
     } else {
@@ -230,7 +227,7 @@ void LobbyVariantEditor() {
 }
 
 void LobbyRulesScreen(float scale) {
-    bool saving = lobby_page == lp_save || lobby_page == lp_delete;
+    bool saving = lobby_page == lp_save;
     bool save = lobby_page == lp_options && LobbyEditing() && LobbySelectedMode() >= 0 && !LobbyGetBuildMode();
     string title = lobby_page == lp_difficulty ? "Difficulty" : lobby_page == lp_host ? "Hosting options" :
                    lobby_page == lp_teams ? "Teams" : saving ? "Saved rulesets" :

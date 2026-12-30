@@ -112,6 +112,7 @@ class ItemObject : public Object {
     void SetAngularVelocity(vec3 vel);
     mat4 GetPhysicsTransform();
     mat4 GetPhysicsTransformIncludeOffset();
+    bool HasPhysicsBody() const { return bullet_object_ != nullptr; }
     void GetPhysicsVel(vec3& linear_vel, vec3& angular_vel);
     void SetLinearVelocity(vec3 vel);
     vec3 GetLinearVelocity();

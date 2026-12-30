@@ -302,12 +302,21 @@ bool DirectorTarget(int id) {
     if (id < 0 || !MovementObjectExists(id) || !Online_IsDifficultyEnemy(id)) return false;
     MovementObject@ actor = ReadCharacterID(id);
     return ReadObjectFromID(id).GetEnabled() && !actor.controlled && actor.HasVar("knocked_out") &&
-        actor.GetIntVar("knocked_out") == 0 && actor.HasVar("campaign_vitality_mult");
+        actor.GetIntVar("knocked_out") == 0 && (actor.HasVar("campaign_vitality_mult") ||
+        (actor.HasVar("campaign_archetype") && Online_EnemyArchetypeCeiling() >= 0));
 }
 
 int DirectorTargetOptions(int id) {
     int options = DirectorAllowedOptions();
     MovementObject@ actor = ReadCharacterID(id);
+    // A replacement body may keep just the controller. Only offer it
+    // promotions and drills it can use, never unsupported body upgrades.
+    if (!actor.HasVar("campaign_vitality_mult")) {
+        int supported = 1 << DirectorArchetype;
+        if (actor.HasVar("aio_drills"))
+            for (int i = DirectorJudgment; i < DirectorArchetype; ++i) supported |= 1 << i;
+        return options & supported;
+    }
     // Wolves cannot use the weapon catalog. Preserve existing equipment.
     if (!actor.HasVar("weapon_slots") || (actor.HasVar("species") && actor.GetIntVar("species") == 1))
         return options & ~(1 << DirectorArmament);

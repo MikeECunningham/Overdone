@@ -10,6 +10,11 @@
 #include <algorithm>
 #include <cstdio>
 #include <cctype>
+#ifdef _WIN32
+#include <Windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace PvPRules {
 namespace {
@@ -285,11 +290,52 @@ bool SaveWithDescription(const string& name, const string& description) {
     return true;
 }
 bool Delete(const string& name) {
-    if (!Editable() || !IsCustom(name)) return false;
+    return DeleteModeVariant(Mode(), name);
+}
+
+bool DeleteModeVariant(const string& mode, const string& name) {
+    if (!Editable() || !ValidName(name) || Reserved(Defaults(mode), name)) return false;
+    Load();
+    if (!library.isMember(mode) || !library[mode].isMember(name)) return false;
     auto next = library;
-    next[Mode()].removeMember(name);
+    next[mode].removeMember(name);
     if (!Store(std::move(next))) return false;
-    if (Selected() == name) Select("Custom");
+    // Browsing a different mode must not apply it or reset its options.
+    auto& variants = Net()->lobby_variants_;
+    auto it = variants.find(mode);
+    if (it != variants.end() && it->second.name == name) {
+        it->second = {"Custom", ""};
+        Net()->BroadcastLobby();
+    }
+    return true;
+}
+
+bool DeleteMapVariant(const string& path) {
+    if (!Editable() || path.compare(0, 12, "Data/Levels/") || MapName(path).empty() ||
+        path.find_first_of("\\:") != string::npos || path.find(char(0)) != string::npos) return false;
+    const auto root = GetWritePath(CoreGameModID);
+    if (root.empty()) return false;
+    // Never resolve a game/mod search path, follow a linked folder, or
+    // remove anything outside the host's local saved-level catalogue.
+    for (size_t start = 0; start < path.size();) {
+        const auto end = path.find('/', start);
+        const auto part = path.substr(start, end - start);
+        if (part.empty() || part == "." || part == "..") return false;
+        const auto file = root + path.substr(0, end);
+#ifdef _WIN32
+        const auto attrs = GetFileAttributesW(UTF16fromUTF8(file).c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            bool(attrs & FILE_ATTRIBUTE_DIRECTORY) != (end != string::npos)) return false;
+#else
+        struct stat info;
+        if (lstat(file.c_str(), &info) != 0 || (end == string::npos ? !S_ISREG(info.st_mode) : !S_ISDIR(info.st_mode))) return false;
+#endif
+        if (end == string::npos) break;
+        start = end + 1;
+    }
+    const auto levels = Online::SavedLevels();
+    if (!std::binary_search(levels.begin(), levels.end(), path) || deletefile((root + path).c_str()) != 0) return false;
+    ClearFileLookups();
     return true;
 }
 

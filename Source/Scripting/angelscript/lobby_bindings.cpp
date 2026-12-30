@@ -779,6 +779,8 @@ void AttachLobby(ASContext* context) {
     LOBBY_FN("bool LobbySaveVariant(const string &in, const string &in)", PvPRules::SaveWithDescription);
     LOBBY_FN("string LobbyVariantDescription(const string &in, const string &in)", PvPRules::Description);
     LOBBY_FN("bool LobbyDeleteVariant(const string &in)", PvPRules::Delete);
+    LOBBY_FN("bool LobbyDeleteModeVariant(const string &in, const string &in)", PvPRules::DeleteModeVariant);
+    LOBBY_FN("bool LobbyDeleteMapVariant(const string &in)", PvPRules::DeleteMapVariant);
     LOBBY_FN("string LobbyMapParent(const string &in)", PvPRules::MapParent);
     LOBBY_FN("string LobbyMapName(const string &in)", PvPRules::MapName);
     LOBBY_FN("bool PvPActive()", PvPRules::Active);

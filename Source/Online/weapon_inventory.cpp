@@ -164,16 +164,23 @@ Json::Value WeaponInventory::SaveSurvivalFloor(SceneGraph& scene) {
     Json::Value rows(Json::arrayValue);
     for (auto* object : scene.item_objects_) {
         auto& item = *static_cast<ItemObject*>(object);
-        const auto* params = item.GetScriptParams();
-        if (!item.enabled_ || !item.item_ref().valid() || item.item_ref()->GetItemType() != _weapon ||
-            item.HeldByWhom() >= 0 || item.StuckInWhom() >= 0 ||
-            (!params->HasParam("Survival Party Loot") && !params->HasParam("Survival Recall Slot") &&
-             !params->HasParam("Progression Issued To Slot") && !params->HasParam("Survival Loose Since"))) continue;
+        auto* params = item.GetScriptParams();
+        // Ownership and cleanup tags lag behind drops. Persist the actual
+        // scene, including loose authored weapons, but never a future spawn.
+        if (!item.enabled_ || !item.HasPhysicsBody() || !item.item_ref().valid() ||
+            item.item_ref()->GetItemType() != _weapon || item.HeldByWhom() >= 0 || item.StuckInWhom() >= 0 ||
+            (params->HasParam("Survival Staged") && params->ASGetInt("Survival Staged") != 0)) continue;
         auto row = SaveItem(item);
         const auto transform = item.GetPhysicsTransformIncludeOffset();
         const auto pos = transform.GetTranslationPart();
         const auto rotation = QuaternionFromMat4(transform);
-        for (int i = 0; i < 3; ++i) row["position"].append(pos[i]);
+        vec3 linear, angular;
+        item.GetPhysicsVel(linear, angular);
+        for (int i = 0; i < 3; ++i) {
+            row["position"].append(pos[i]);
+            row["velocity"].append(linear[i]);
+            row["spin"].append(angular[i]);
+        }
         for (int i = 0; i < 4; ++i) row["rotation"].append(rotation[i]);
         rows.append(row);
     }
@@ -185,7 +192,8 @@ bool WeaponInventory::ValidFloor(const Json::Value& rows, std::set<std::string>&
     if (!rows.isArray() || rows.size() > 8192) return false;
     for (const auto& row : rows) {
         if (!ValidItem(row, checked_paths) || (row.isMember("map_item") && !map_items.insert(row["map_item"].asInt()).second)) return false;
-        for (auto key : {"position", "rotation"}) {
+        for (auto key : {"position", "rotation", "velocity", "spin"}) {
+            if (!row.isMember(key) && (std::string(key) == "velocity" || std::string(key) == "spin")) continue;
             const bool rotation = std::string(key) == "rotation";
             const auto& vector = row[key];
             if (!vector.isArray() || vector.size() != (rotation ? 4u : 3u)) return false;
@@ -234,7 +242,16 @@ void WeaponInventory::RestoreSurvivalFloor(SceneGraph& scene, const Json::Value&
         for (int i = 0; i < 4; ++i) rot[i] = r[i].asFloat();
         item->SetTranslation(pos);
         item->SetRotation(rot);
-        item->SetPhysicsTransform(item->GetTransform());
+        // GetTransform() is the last rendered pose, often still at the
+        // origin here. Invert GetPhysicsTransformIncludeOffset directly.
+        mat4 saved = Mat4FromQuaternion(rot);
+        saved.SetTranslationPart(pos);
+        item->SetPhysicsTransform(saved);
+        auto speed = [&](const char* key) {
+            const auto& v = row[key];
+            return v.isNull() ? vec3(0.0f) : vec3(v[0].asFloat(), v[1].asFloat(), v[2].asFloat());
+        };
+        item->SetVelocities(speed("velocity"), speed("spin"));
         item->ActivatePhysics();
     }
 }

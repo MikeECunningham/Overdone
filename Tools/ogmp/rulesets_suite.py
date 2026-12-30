@@ -203,7 +203,7 @@ def variant_library(ctx):
     assert count == int(_probe(h, 'LobbyVariants().length()')) and count > 1
     # Save the first custom ruleset and its authored description through
     # the actual editor, then populate enough entries to force scrolling.
-    click(h, "##lobby_cards", .70, .5)
+    click(h, "##lobby_cards", .50, .5)
     click(h, "##lobby_browser", .91, .065)
     editor = next(w["name"] for w in h.bridge.call("ui_state")["windows"]
                   if w["name"].startswith("##lobby_browser/##rules/saved/"))
@@ -254,10 +254,36 @@ def variant_library(ctx):
     assert _probe(fresh, 'LobbyVariantDescription("deathmatch","Free for all")') in _probe(fresh, 'lobby_visible_hint')
     wheel("variants", 1)
     assert row("variants")["scroll_x"] == 0
+    # Wheel travel differs between the native and Rust GUI. Locate the
+    # first saved card by its content offset after scrolling.
+    variants = row("variants")
+    left, top, right, bottom = variants["rect"]
+    width = right-left
+    gap = float(_probe(fresh, "lobby_gap"))
+    step = (variants["max_scroll_x"]+width+gap)/(count+24)
     for _ in range(count):
+        if row("variants")["scroll_x"] >= (count-2)*step:
+            break
         wheel("variants", -1)
-    assert "Trial number 0" in _probe(fresh, "lobby_visible_hint")
+    card_x = count*step-row("variants")["scroll_x"]
+    fresh.bridge.call("pointer", x=int(left+card_x+.3*step), y=int((top+bottom)/2), buttons=0)
+    fresh.bridge.wait(lambda: "Trial number 0" in _probe(fresh, "lobby_visible_hint"), 5)
     ctx.shot(fresh, "host_variants")
+
+    # The trash control must target the clicked card, never the selected one.
+    def trash():
+        click(fresh, row("variants")["name"], (card_x+.85*step)/width, .43)
+        fresh.bridge.wait(lambda: _probe(fresh, 'variant_removal !is null') == "true", 5)
+
+    trash()
+    ctx.shot(fresh, "confirm_variant")
+    click(fresh, "Delete variant?", .23, .84)
+    assert _probe(fresh, 'variant_removal is null && LobbyVariantIsCustom("Season 100")') == "true"
+    trash()
+    click(fresh, "Delete variant?", .75, .84)
+    assert _probe(fresh, 'variant_removal is null && !LobbyVariantIsCustom("Season 100")'
+                         ' && LobbyVariant()=="Season 123" && lobby_variants[lobby_builtin_count]=="Season 101"') == "true"
+    assert _probe(fresh, '!LobbyDeleteModeVariant("deathmatch","Deathmatch")') == "true"
 
     # Drag the other row to its end. It must retain the expanded archetype
     # and the lower row's position even when its selected card is offscreen.
@@ -268,13 +294,46 @@ def variant_library(ctx):
         time.sleep(.10)
     assert row("archetypes")["scroll_x"] == row("archetypes")["max_scroll_x"] > 0
     assert row("variants")["scroll_x"] == before
-    click(fresh, "##lobby_browser", .09, .74)
+    click(fresh, row("variants")["name"], (card_x+.30*step)/width, .43)
     assert _probe(fresh, 'lobby_page == lp_root && LobbyVariantIsCustom(LobbyVariant())') == "true"
     click(fresh, "Session actions", .22, .23)
     assert _probe(fresh, 'lobby_players.length() == 2 && lobby_players[1].bot') == "true"
     click(fresh, "Session actions", .51, .23)
     click(fresh, "Session actions", .22, .23)
     assert _probe(fresh, 'lobby_players.length() == 3 && lobby_players[2].placeholder') == "true"
+    # A saved build belongs to several mode catalogues. Delete the selected
+    # one, falling back to its original without touching the source map.
+    child = "Data/Levels/Deletion fixture.xml"
+    build = Path(fresh.writedir, child)
+    build.parent.mkdir(parents=True, exist_ok=True)
+    build.write_text(f'<Type>saved</Type><VariantOf>{SANDBOX_MAP}</VariantOf>')
+    assert _probe(fresh, f'LobbySetSelection("deathmatch","","{child}",false)') == "true"
+    _code(fresh, 'LobbyReadModes();LobbyOpen(lp_maps);'
+                 'LobbyModeChoice@ m = lobby_modes[LobbySelectedMode()];'
+                 'int i=LobbySelectedMap(m);if(i>=0) lobby_archetype=m.family_of[i];')
+    assert _probe(fresh, 'lobby_archetype>=0') == "true"
+    total = int(_probe(fresh,'lobby_modes[LobbySelectedMode()].families[lobby_archetype].variants.length()'))
+    ctx.shot(fresh, "saved_build")
+    assert 1 < total <= 5
+    click(fresh, row("variants")["name"], .2*total-.025, .42)
+    assert _probe(fresh, 'variant_removal !is null') == "true"
+    assert build.is_file()
+    for down in (True, False):
+        fresh.bridge.call("key", key="Escape", down=down)
+        time.sleep(.10)
+    assert _probe(fresh, 'variant_removal is null && lobby_page == lp_maps && lobby_archetype >= 0') == "true", _probe(fresh, 'lobby_page+"|"+lobby_archetype+"|"+(variant_removal is null)')
+    assert build.is_file()
+    fresh.bridge.call("pointer", x=100, y=300, buttons=0)
+    time.sleep(.15)
+    click(fresh, row("variants")["name"], .2*total-.025, .42)
+    fresh.bridge.wait(lambda: _probe(fresh, "variant_removal !is null") == "true", 5)
+    ctx.shot(fresh, "confirm_build")
+    click(fresh, "Delete variant?", .75, .84)
+    assert not build.exists() and _probe(fresh, 'LobbyGetMap()') == SANDBOX_MAP
+    assert _probe(fresh, f'!LobbyDeleteMapVariant("{SANDBOX_MAP}")') == "true"
+    assert _probe(fresh, '!LobbyDeleteMapVariant("Data/Levels/../rulesets.json")') == "true"
+    assert _probe(fresh, 'LobbyDeleteModeVariant("juggernaut","Big Bad Wolf (custom)")'
+                         ' && LobbyGetMode()=="deathmatch"') == "true"
     assert not script_errors(fresh) and not script_errors(h)
     return {"passed": True, "metrics": {"custom": 24, "built_in": count}}
 

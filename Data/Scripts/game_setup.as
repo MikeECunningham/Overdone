@@ -71,6 +71,7 @@ bool CanGoBack() {
         return false;
     }
     if(seat_options >= 0) { close_seat_options = true; return false; }
+    if(variant_removal !is null) { variant_removal.cancel = true; return false; }
     if(LobbyBack()) return false;
     if(single_player || LobbyTryLeave()) return true;
     notice = "Use the lobby host's or local leader's controller to leave.";
@@ -149,7 +150,8 @@ void Update() {
     UpdateKeyboardMouse();
     imGUI.update();
     if(GetInputPressed(controller_player, "menu_cancel")) {
-        if(new_profile_seat >= 0) new_profile_seat = -1;
+        if(variant_removal !is null) variant_removal.cancel = true;
+        else if(new_profile_seat >= 0) new_profile_seat = -1;
         else if(editing_name >= 0) editing_name = -1;
         else if(seat_options >= 0) close_seat_options = true;
         else if(!ImGui_IsAnyPopupOpen()) this_ui.SendCallback("back");
@@ -254,7 +256,7 @@ void DrawLobbyHint(vec2 a, vec2 size, float scale) {
     if(description == "") {
         if(lobby_page == lp_maps || lobby_page == lp_modes)
             description = "Scroll a row with the mouse wheel, drag its scrollbar or move left and right.";
-        else if(lobby_page == lp_save || lobby_page == lp_delete)
+        else if(lobby_page == lp_save)
             description = "Saved rulesets appear after the built-in variants under Mode.";
         else if(!LobbyEditing()) description = "The host controls the match settings.";
         else if(lobby_page == lp_root || lobby_page == lp_games)
@@ -948,6 +950,7 @@ void DrawGUI() {
         else if(lobby_page == lp_root) LobbyPreview(lobby_modes[selected],area);
         else if(lobby_page == lp_maps || lobby_page == lp_modes) LobbyBrowse(selected,area);
         else LobbyRulesScreen(scale);
+        DrawVariantRemoval(scale);
         LobbyEndForm();
     }
     if(!single_player) {
