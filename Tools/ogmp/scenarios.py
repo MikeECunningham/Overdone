@@ -1957,6 +1957,14 @@ def _remote_choke(ctx):
 SCENARIOS["remote_choke"] = _remote_choke
 
 
+def _pvp_counter_throw(ctx):
+    from .combat_suite import pvp_counter_throw
+    return pvp_counter_throw(ctx)
+
+
+SCENARIOS["pvp_counter_throw"] = _pvp_counter_throw
+
+
 def _survival_downed_host(ctx):
     from .survival_shop_suite import survival_downed_host
     return survival_downed_host(ctx)

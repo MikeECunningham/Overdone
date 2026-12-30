@@ -90,7 +90,7 @@ Open **Main menu → Mods → Overhaul** to enable the optional scripts by [crxh
 ## Host and connect
 
 1. Choose **Play** for a private lobby. Pick **Game → Mode → Options → Map**. In Campaign, Arena and Survival, **Options → Difficulty** offers Traditional or Scaling when the Difficulty Scaling mod is enabled.
-2. For online play, select **Options → Hosting options → Open to online players**. Reserve seats or allow automatic slots. Other computers can now use **Join** on the main menu.
+2. For online play, select **Open to online players** below the roster. Reserve seats or allow automatic slots. Other computers can now use **Join** on the main menu.
 3. Add local players by pressing a button on their controllers. If a controller owns P1, **Enter** adds the keyboard and mouse as another player.
 4. Wait for friends to connect, then select **Start Game**. A stock solo game runs on the original offline path. Local parties and modes that need slots keep them without running a network worker. With a connected guest the host stays online. **End game** returns the party to setup.
 

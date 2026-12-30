@@ -2617,6 +2617,7 @@ void UpdateMouth(const Timestep &in ts) {
 bool was_controlled = false;
 bool was_editor_mode = false; 
 void Update(int num_frames) {   
+    if(tethered != _TETHERED_FREE && Online_IsActive() && !HasTetherPartner()) UnTether();
     UpdatePvPTraits(time_step * num_frames);
     if(score_wounds.length()>0) {
         ObserveScoreHealth(false, temp_health);
@@ -4005,8 +4006,22 @@ vec3 CheckTerminalVelocity(const vec3 &in velocity, const Timestep &in ts) {
     return velocity;
 }
 
+// A delayed network update may describe just one half of a hold. It must
+// never steer a proxy or release a new hold that belongs to someone else.
+bool HasTetherPartner() {
+    if(tether_id == -1 || tether_id == this_mo.GetID() || !MovementObjectExists(tether_id)) return false;
+    MovementObject@ other = ReadCharacterID(tether_id);
+    if(other.network_proxy || !other.HasVar("tether_id") || !other.HasVar("tethered") ||
+            other.GetIntVar("tether_id") != this_mo.GetID()) return false;
+    int kind = other.GetIntVar("tethered");
+    return (tethered == _TETHERED_REARCHOKE && kind == _TETHERED_REARCHOKED) ||
+           (tethered == _TETHERED_REARCHOKED && kind == _TETHERED_REARCHOKE) ||
+           (tethered == _TETHERED_DRAGBODY && kind == _TETHERED_DRAGGEDBODY) ||
+           (tethered == _TETHERED_DRAGGEDBODY && kind == _TETHERED_DRAGBODY);
+}
+
 void UnTether() {
-    if(tether_id != -1 && MovementObjectExists(tether_id)) {
+    if(HasTetherPartner()) {
         MovementObject @char = ReadCharacterID(tether_id);
         char.Execute("SetTetherID(-1); UnTether();");
     }
@@ -5383,8 +5398,18 @@ int WasHit(string type, string attack_path, vec3 dir, vec3 pos, int attacker_id,
         return _invalid;
     }
 
+    bool remote_throw = type == "grabbed" && this_mo.controlled && PvPActive() &&
+                        MovementObjectExists(attacker_id) && ReadCharacterID(attacker_id).network_proxy;
+    if(remote_throw) {
+        // Recheck on arrival, before changing the active reaction or its
+        // attacker. The normal melee reach limit also allows long weapons.
+        if(knocked_out != _awake || state == _ragdoll_state || tethered != _TETHERED_FREE ||
+                (state == _hit_reaction_state && hit_reaction_thrown) ||
+                distance_squared(this_mo.position, ReadCharacterID(attacker_id).position) > 9.0f) return _miss;
+    }
     attack_getter2.Load(attack_path);
-	attacked_by_id = attacker_id;
+    if(remote_throw && attack_getter2.IsThrow() == 0) return _miss;
+    attacked_by_id = attacker_id;
     if(knife_layer_id != -1) {
         this_mo.rigged_object().anim_client().RemoveLayer(knife_layer_id, 4.0f);
     }
@@ -9930,6 +9955,13 @@ void SetTetherDist() {
 
 // called when state equals _attack_state
 void UpdateAttacking(const Timestep &in ts) {
+    // A refused or released choke must not reacquire the target as a throw
+    // when its first animation frame runs on the next tick.
+    if(!attack_animation_set && attacking_with_throw == 2 &&
+            (tethered != _TETHERED_REARCHOKE || tether_id != target_id || !HasTetherPartner())) {
+        EndAttack();
+        return;
+    }
     flip_info.UpdateRoll(ts);
     combat_stance_time = time;
 
@@ -10003,8 +10035,10 @@ void UpdateAttacking(const Timestep &in ts) {
         } else {
             if(target_id != -1) {
                 MovementObject @char = ReadCharacterID(target_id);
-                char.velocity.x = this_mo.velocity.x;
-                char.velocity.z = this_mo.velocity.z;
+                if(!char.network_proxy) {
+                    char.velocity.x = this_mo.velocity.x;
+                    char.velocity.z = this_mo.velocity.z;
+                }
                 SetTetherDist();
             }
         }
@@ -10108,8 +10142,19 @@ void UpdateAttacking(const Timestep &in ts) {
             int hit = _miss;
 
             if(target_id != -1) {
-                hit = ReadCharacterID(target_id).WasHit(
-                    "grabbed", attack_getter.GetPath(), direction, this_mo.position, this_mo.getID(), p_attack_damage_mult, p_attack_knockback_mult);
+                MovementObject@ victim = ReadCharacterID(target_id);
+                // The thrower's animation and the victim's reaction can run
+                // independently. Keep the counter input, camera and ragdoll
+                // on the victim's machine. Chokes still need a shared driver.
+                if(attacking_with_throw == 1 && victim.network_proxy && victim.controlled && PvPActive()) {
+                    Online_SendHitRequest(target_id, "grabbed", attack_getter.GetPath(), direction,
+                        this_mo.position, this_mo.getID(), p_attack_damage_mult, p_attack_knockback_mult,
+                        distance(this_mo.position, victim.position));
+                    hit = _hit;
+                } else {
+                    hit = victim.WasHit("grabbed", attack_getter.GetPath(), direction,
+                        this_mo.position, this_mo.getID(), p_attack_damage_mult, p_attack_knockback_mult);
+                }
             } else {
                 // Print("Grabbing no target\n");
             }
@@ -10287,6 +10332,7 @@ void SetState(int _state) {
     }
 
     if(state == _attack_state && _state != _attack_state) {
+        attacking_with_throw = 0;
         aio_ground_prepared = false;
         if(aio_bind_active && aio_watch !is null) aio_watch.InterruptAttack(false);
     }
@@ -11303,7 +11349,8 @@ array<int> LocalPlayerCharacterIDs() {
     array<int> ids = GetPlayerCharacterIDs();
 
     for(int i = int(ids.length()) - 1; i >= 0; --i) {
-        if(ReadCharacterID(ids[i]).GetBoolVar("online_remote")) {
+        // A grab can lend simulation to a peer without moving the viewport.
+        if(ReadCharacterID(ids[i]).remote) {
             ids.removeAt(i);
         }
     }

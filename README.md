@@ -22,7 +22,7 @@ with friends or bots even if its author only lists single-player support.
 
 - **Play** — Set up **Game → Mode → Options → Map**, then choose **Start Game**. You can play alone, add bots or reserve seats for friends. A new lobby starts offline.
 - **Split-screen** — Press a button on an unused controller to join, even midway through a solo campaign. If P1 uses a controller, press **Enter** to join with keyboard and mouse.
-- **Host** — In **Play → Options → Hosting options**, choose **Open to online players**. Wait for friends to join before starting. When everyone is local, Overdone closes the listener and runs locally.
+- **Host** — Choose **Play**, then **Open to online players** below the roster. Wait for friends to join before starting. When everyone is local, Overdone closes the listener and runs locally.
 - **Join** — Enter the host’s name or IP address, or select a saved host. [Direct connections](FRIENDS.md#host-and-connect) use UDP port **25744** by default.
 
 ## Engine improvements

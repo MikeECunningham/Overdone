@@ -1418,11 +1418,9 @@ bool MovementObject::UpdateBeforePose(float timestep) {
         // DebugDraw::Instance()->AddWireSphere(si->GetPosition(attached_sounds[i]), 1.0f, vec4(1.0f), _delete_on_update);
     }
 
-    // Overgrowth Online: not for a character another machine runs (online every
-    // player's is controlled): with split screen on its virtual controller id
-    // became the active camera, one without a camera object, and the proxy
-    // branch below never sets 0 back -> null camera object, crash on a join
-    if (controlled && !network_proxy && (Engine::Instance()->GetSplitScreen() || controller_id == 0)) {
+    // A grab lends simulation, never the local controller or its viewport.
+    // Virtual controllers have no local camera even while we drive their body.
+    if (controlled && !remote && (Engine::Instance()->GetSplitScreen() || controller_id == 0)) {
         ActiveCameras::Set(camera_id);
         ActiveCameras::Get()->IncrementProgress();
     }
@@ -1509,14 +1507,13 @@ bool MovementObject::UpdateBeforePose(float timestep) {
 
     // Overgrowth Online: only the owner simulates a character; everyone else
     // shows its stream (above) and keeps its blood running
+    ActiveCameras::Set(0);
     if (network_proxy) {
         if (game_timer.game_time < rigged_object_->blood_surface.sleep_time) {
             rigged_object_->blood_surface.Update(Engine::Instance()->GetSceneGraph(), timestep);
         }
         return false;
     } else {
-        ActiveCameras::Set(0);
-
         if (rigged_object_->animated) {
             position += velocity * timestep;
         } else {

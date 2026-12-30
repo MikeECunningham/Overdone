@@ -41,7 +41,14 @@ void UpdatePvPMovement() {
 // The owner runs Update(). Proxies receive the same role layers but only
 // mirror the movement parameters. Healing stays with the simulation owner.
 void UpdateMultiplayer(int frames) {
-    if(this_mo.network_proxy && PvPActive()) UpdatePvPMovement();
+    if(!this_mo.network_proxy) return;
+    if(PvPActive()) UpdatePvPMovement();
+    // Chokes and drags can lend the body to another machine. Follow the
+    // received pose every physics tick, without running its controls twice.
+    if(this_mo.controlled && !this_mo.remote && (this_mo.controller_id == 0 || GetSplitscreen())) {
+        camera_shake *= 0.95f;
+        ApplyCameraControls(Timestep(time_step, 1));
+    }
 }
 
 void UpdatePvPTraits(float seconds) {

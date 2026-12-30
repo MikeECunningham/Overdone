@@ -498,7 +498,9 @@ void DrawSeatModal(float scale) {
 void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) {
 
     // ImGui snaps the next window's position to a pixel boundary.
-    float footer_height = ceil(76.0f*scale) + 30;
+    bool offer_online = LobbyIsHost() && LobbyIsLocalOnly();
+    float open_height = offer_online ? ceil(42.0f * scale) : 0.0f;
+    float footer_height = ceil(76.0f*scale) + 30 + (offer_online ? open_height + lobby_gap : 0.0f);
     bool fixed_footer = size.y >= footer_height + 120.0f * scale;
     float roster_height = fixed_footer ? size.y - footer_height : size.y;
     LobbyForm("Players", position, vec2(size.x, roster_height), scale);
@@ -590,7 +592,7 @@ void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) 
         MPWindowScale(scale);
         ImGui_Spacing();
     }
-    DrawLobbySessionActions();
+    DrawLobbySessionActions(open_height);
     LobbyEndForm();
 }
 
@@ -603,7 +605,7 @@ bool LobbyModeIsCampaign() {
            LobbyGetCampaign() != "com-wolfire-sandbox-levels" && LobbyGetMode() != "sandbox";
 }
 
-void DrawLobbySessionActions() {
+void DrawLobbySessionActions(float open_height) {
     ImGui_BeginDisabled(!LobbyEditing());
     float width = ImGui_GetContentRegionAvailWidth();
     if(ImGui_Button("Add slot", vec2(floor(width*.45f),0))) {
@@ -621,6 +623,12 @@ void DrawLobbySessionActions() {
     if(MPCombo("##slot_admission",admission,choices)) LobbySetAutoAdmission(admission == 0);
     ImGui_PopItemWidth();
     LobbyHint("Auto adds seats as players join. Designated requires an open slot for each network or split-screen player.");
+    if(open_height > 0.0f) {
+        if(MPButton("Open to online players", vec2(-1.0f,open_height),true)) {
+            notice = LobbyOpenToNetwork() ? "" : "Could not enable online hosting.";
+        }
+        LobbyHint("Start hosting online. Joining players follow the slot rule above.");
+    }
     ImGui_EndDisabled();
 }
 
@@ -720,10 +728,6 @@ void LobbyVisibility(float scale) {
     if(LobbyIsHost()) {
         if(LobbyIsLocalOnly()) {
             ImGui_TextWrapped("Local party. Online hosting is off.");
-            if(MPButton("Open to online players", vec2(-1.0f, 36.0f * scale))) {
-                if(!LobbyOpenToNetwork()) notice = "Could not enable online hosting.";
-            }
-            LobbyHint("Allow online players to join this party.");
         } else {
             bool is_public = !ConfigHasKey("oo_public_game") || GetConfigValueBool("oo_public_game");
             if(MPCheckbox("Public game", is_public)) {

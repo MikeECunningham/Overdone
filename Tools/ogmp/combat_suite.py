@@ -405,6 +405,68 @@ def weapons_session(ctx, profile="typical"):
     return {"passed": not fails, "metrics": m, "notes": fails + notes}
 
 
+def pvp_counter_throw(ctx):
+    """Throw each human once over a delayed link. Both keep their own camera and body."""
+    from .mode_settings_suite import RENDER_KEYS, SANDBOX_MAP, _code, _main_play, _probe, _ready, _rows
+
+    host, guest = peers = [
+        ctx.instance(name, keys={**RENDER_KEYS, "mp_port": str(29771 + i)})
+        for i, name in enumerate(("counter_host", "counter_guest"))
+    ]
+    _main_play(host)
+    assert _probe(host, "LobbyOpenToNetwork()") == "true"
+    guest.bridge.call("menu", script="multiplayer_connect.as")
+    _code(guest, 'address="127.0.0.1:29771";Connect(false);')
+    host.bridge.wait(lambda: len(_rows(host)) == len(_rows(guest)) == 2, 25, what="opponent joins")
+    visitor = next(p["id"] for p in _rows(host) if not p["host"])
+    _code(host, f'LobbySetSelection("deathmatch","","{SANDBOX_MAP}",false);'
+                f'LobbySetPlayerTeam({visitor},2);LobbySetModeSetting("og-online-deathmatch.ffa",1);LobbyStart();')
+    for p in peers:
+        _ready(p, SANDBOX_MAP)
+        p.bridge.call("net_sim", latency_ms=80, jitter_ms=15, loss=.01)
+    time.sleep(1)
+    x, y, z = host.bridge.me()["pos"]
+
+    def avatar(peer, owner):
+        return next(p["avatar_id"] for p in _rows(peer) if p["host"] == (owner is host))
+
+    for victim, thrower in (peers, peers[::-1]):
+        me = avatar(victim, victim)
+        other = avatar(victim, thrower)
+        for peer, side in ((victim, 1), (thrower, -1)):
+            _code(peer, f'this_mo.position=vec3({x + (0 if side == 1 else 1.1)},{y + .09},{z});'
+                        f'this_mo.velocity=vec3(0);this_mo.SetRotationFromFacing(vec3({side},0,0));'
+                        f'target_rotation={-90*side};cam_rotation=target_rotation;FixDiscontinuity();',
+                  avatar(peer, peer))
+        time.sleep(.7)
+        # Enter the actual grab input window after a blocked attack.
+        _code(victim, f'block_stunned=.55f;block_stunned_by_id={other};', me)
+        time.sleep(.075)
+        thrower.bridge.hold(steps=112, grab=1.0)
+        victim.bridge.wait(lambda: _probe(victim, 'state==_hit_reaction_state && hit_reaction_thrown', me)
+                           == "true", 5, step=.04, what="local thrown reaction")
+        assert not _char(victim, me)["proxy"] and not _online(thrower)["takeovers"]
+        camera = _probe(victim, "camera.GetPos()", me)
+        victim.bridge.wait(lambda: _probe(victim, "camera.GetPos()", me) != camera,
+                           1, step=.05, what="camera tracks the throw")
+        victim.bridge.wait(lambda: _probe(victim, "state==_movement_state && on_ground", me) == "true",
+                           12, step=.1, what="victim recovers")
+        thrower.bridge.release_all()
+        # A stale one-sided tether after a handoff must not move a remote rig.
+        _code(victim, f'SetTethered(_TETHERED_DRAGBODY);SetTetherID({other});', me)
+        victim.bridge.wait(lambda: _probe(victim, "tethered==_TETHERED_FREE && tether_id==-1", me)
+                           == "true", 1, what="orphaned attachment released")
+        victim.bridge.hold(steps=105, up=1.0)
+        time.sleep(1.2)
+        assert not _online(victim)["overrides"] and not _online(thrower)["overrides"]
+        for peer in peers:
+            for owner in peers:
+                assert _probe(peer, "tethered==_TETHERED_FREE && distance(this_mo.position,"
+                              "this_mo.rigged_object().GetAvgPosition()) < 2.0f", avatar(peer, owner)) == "true"
+    assert all(not script_errors(p) for p in peers)
+    return {"passed": True, "metrics": {"counter_throws": 2}, "notes": []}
+
+
 def remote_choke(ctx):
     """An observer gets the guard's real awareness; the host arbitrates stale grabs."""
     from .campaign_scaling_suite import RENDER_KEYS
