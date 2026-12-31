@@ -103,11 +103,11 @@
     <Category id="reaper_axe" label="Reaper axe" price="broadsword" rarity="4" hand="main">
         <Skin id="reaper_axe" label="Reaper axe" path="Data/Objects/therium/Weapons/reaperaxitem.xml" rarity="0" />
     </Category>
-    <Category id="dog_scabbard" label="Dog sword scabbard" price="stick" rarity="1" hand="main">
+    <Category id="dog_scabbard" shop="false" label="Dog sword scabbard" price="stick" rarity="1" hand="main">
         <Skin id="dog_scabbard" label="Dog sword scabbard" path="Data/Items/DogWeapons/DogSwordScabbard.xml" artwork="Data/UI/spawner/thumbs/Object/dog_sword_scabbard.png" rarity="0" legacy="30" />
         <Skin id="cinder_scabbard" label="Cinderbreathe scabbard" path="Data/Items/cinderbreathe_weapons/cinderbreatheswordscabbard.xml" artwork="Data/UI/spawner/thumbs/Object/dog_sword_scabbard.png" rarity="3" legacy="32" />
     </Category>
-    <Category id="cat_scabbard" label="Cat rapier scabbard" price="stick" rarity="1" hand="main">
+    <Category id="cat_scabbard" shop="false" label="Cat rapier scabbard" price="stick" rarity="1" hand="main">
         <Skin id="cat_scabbard" label="Cat rapier scabbard" path="Data/Items/cat_weapons/cat_rapier_scabbard.xml" artwork="Data/UI/spawner/thumbs/Object/cat_rapier_scabbard.png" rarity="0" legacy="31" />
     </Category>
     <Category id="tool_awl" label="Dog tool awl" price="tool" rarity="1" hand="main">

@@ -18,13 +18,14 @@ void campaign_test::test<10>() {
     for (int battery : {1, 2, 3, 4, 6, 11, 15, 16, 34, 64, 90}) {
         for (int wave = 1; wave <= Waves(battery); ++wave) {
             for (int rate = 0; rate <= 4; ++rate) {
-                int prices = DirectorRates::Pack(rate, rate, rate, rate, rate, rate);
-                for (int mask : {0, 31, 3968, AllOptions}) {
+                int prices = DirectorRates::Pack(rate, rate, rate, rate, rate, rate, 0, rate);
+                for (int mask : {0, 31, 3968, AllowedOptions(true), AllOptions}) {
+                    const int ceiling = mask == AllOptions ? Insane : Fixed;
                     for (int credit : {-4, 0, 7}) {
                         int seed = -257 * wave + battery * rate + credit;
                         int total = Waves(battery) + (credit > 0);
                         int left = Points(int64_t(Budget(battery, wave, total)) + credit);
-                        auto units = Shop(seed, battery, wave, left, mask, prices);
+                        auto units = Shop(seed, battery, wave, left, mask, prices, ceiling);
                         word(left);
                         word(int(units.size()));
                         ensure(!units.empty());
@@ -39,7 +40,7 @@ void campaign_test::test<10>() {
                             left -= UnitPrice(u.kind, u.weapon, prices) + Cost(u.upgrades, prices) + Crowding(i++, rate, battery);
                             word(u.kind);
                             word(u.weapon);
-                            word(int(u.upgrades & 0x0fffffff));
+                            word(int(u.upgrades & BaseMask));
                             word(u.squad);
                             word(Drills(u.upgrades));
                         }
@@ -49,7 +50,7 @@ void campaign_test::test<10>() {
             }
         }
     }
-    ensure_equals(digest, uint64_t(14609690834043637064ULL));
+    ensure_equals(digest, uint64_t(14660062245134947124ULL));
 }
 
 template <>
@@ -248,11 +249,11 @@ void campaign_test::test<12>() {
     const int quote = Policy(0, 2).rates;
     const int promotions = 1 << Archetype;
     const int drills = (1 << Archetype) - (1 << Judgment);
-    const int totals[] = {0, 2, 5, 9};
+    const int totals[] = {0, 4, 13, 36};
     const int gentle = DirectorRates::Pack(2, 2, 2, 2, 2, 2, 0, 1);
-    const auto options = Stock(12, 18, AllOptions, 23, gentle, Insane);
+    const auto options = Stock(12, 73, AllOptions, 23, gentle, Insane);
     ensure(std::any_of(options.begin(), options.end(), [](const Offer& o) {
-        return o.price == 18 && Rank(o.unit.upgrades, Archetype) == Insane;
+        return o.price == 73 && Rank(o.unit.upgrades, Archetype) == Insane;
     }));
     for (int ceiling = Casual; ceiling <= Insane; ++ceiling) {
         Plan plan = Buy(100, promotions | drills, 17, quote, ceiling);
@@ -270,8 +271,8 @@ void campaign_test::test<12>() {
     ensure_equals(BaseFor(.7f, Fixed), .7f);
     ensure_equals(Buy(100, promotions, 17, quote, Fixed), Plan(0));
     ensure_equals(Buy(100, promotions | drills, 17, Policy(0, 0).rates, Insane), Plan(0));
-    ensure_equals(Cost(WithRank(0, Archetype, 3), Policy(0, 4).rates), 5);
-    ensure_equals(Cost(WithRank(0, Archetype, 3), Policy(0, 1).rates), 17);
+    ensure_equals(Cost(WithRank(0, Archetype, 3), Policy(0, 4).rates), 18);
+    ensure_equals(Cost(WithRank(0, Archetype, 3), Policy(0, 1).rates), 72);
 }
 
 template<> template<> void campaign_test::test<9>() {

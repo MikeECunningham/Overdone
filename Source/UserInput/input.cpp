@@ -29,6 +29,7 @@
 #include <UserInput/keyTranslator.h>
 #include <UserInput/keycommands.h>
 #include <Online/friendly_progression.h>
+#include <GUI/progression_ui.h>
 
 #include <Internal/config.h>
 #include <Internal/timer.h>
@@ -489,7 +490,7 @@ void Input::HandleEvent(const SDL_Event& event) {
             if (event.key.repeat == false) {
                 keyboard_.handleKeyDownFirst(keysym);
             }
-            keyboard_.handleKeyDown(keysym, FriendlyProgression::ShopOpen());
+            keyboard_.handleKeyDown(keysym, FriendlyProgression::ShopOpen() || ProgressionUI::KeyboardShopping());
             KeyCommand::HandleKeyDownEvent(keyboard_, keysym);
             // printf("Keydown: %s\n", SDLKeyToString(sdl_key));
             break;
@@ -838,6 +839,10 @@ void Input::ProcessController(int controller_id, float timestep) {
         // the keyboard's one-frame pressed flag has already been cleared.
         if (catch_kbmouse && keyboard_.isScancodeDown(SDL_SCANCODE_P, KIMF_PLAYING))
             PlayerInputKeyDown(&control.key_down["menu_pause_shortcut"]);
+        if (catch_kbmouse && !(SDL_GetModState() & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)) &&
+            (keyboard_.isScancodeDown(SDL_SCANCODE_G, KIMF_ANY) ||
+             keyboard_.wasScancodePressed(SDL_SCANCODE_G, KIMF_ANY)))
+            PlayerInputKeyDown(&control.key_down["menu_shop_toggle"]);
         if (controller_id == 0) keyboard_.Update(timestep);
 
         if (catch_kbmouse && in_focus_) {
@@ -848,7 +853,7 @@ void Input::ProcessController(int controller_id, float timestep) {
         }
     }
     ApplyInjectedInput(control, controller_id);
-    const bool shopping = FriendlyProgression::ShopOpen();
+    const bool shopping = FriendlyProgression::ShopOpen() || ProgressionUI::InShop(controller_id);
     // Zero all negative keydown counts
     for (auto& iter : kd) {
         if (iter.second.count < 0) {
@@ -1012,6 +1017,7 @@ void Input::ProcessBindings() {
             js->joystick.ProcessBinding(ControllerInput::L_TRIGGER, "menu_shop_heal");
             js->joystick.ProcessBinding(ControllerInput::R_TRIGGER, "menu_shop_ready");
             js->joystick.ProcessBinding(ControllerInput::X, "menu_shop_sell_floor");
+            js->joystick.ProcessBinding(ControllerInput::Y, "menu_shop_toggle");
             js->joystick.ProcessBinding(ControllerInput::L_TRIGGER, "menu_profile_category_prev");
             js->joystick.ProcessBinding(ControllerInput::R_TRIGGER, "menu_profile_category_next");
             js->joystick.ProcessBinding(ControllerInput::LB, "menu_profile_skin_prev");

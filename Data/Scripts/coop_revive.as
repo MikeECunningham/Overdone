@@ -126,7 +126,7 @@ bool ReviveWindowOpen() {
     if(ProgressionShopOpen() || SessionResumingGameplay()) return false;
     if(PvPActive()) return CompetitiveRoundLive();
     string mode = LobbyGetMode();
-    return (mode != "survival" && mode != "com-wolfire-arena") || revival_window;
+    return (mode != "survival" && mode != "wolfire_survivors" && mode != "com-wolfire-arena") || revival_window;
 }
 
 // Check live combat, not simple proximity. A guard unaware of a stealth

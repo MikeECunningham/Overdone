@@ -7438,7 +7438,7 @@ void HandleAnimationMiscEvent(const string &in event, const vec3 &in world_pos) 
             hand_pos = this_mo.rigged_object().GetIKTargetTransform("leftarm").GetTranslationPart();
         }
 
-        int nearest_weapon = GetNearestPickupableWeapon(hand_pos, 0.9f);
+        int nearest_weapon = PickupInReach(hand_pos, 0.9f);
 
         if(nearest_weapon != -1) {
             ItemObject@ item_obj = ReadItemID(nearest_weapon);
@@ -10847,6 +10847,12 @@ int GetNumHandsFree() {
 }
 
 bool IsItemPickupable(ItemObject@ item_obj) {
+    return item_obj.GetNumHands() <= GetNumHandsFree() && AvailableForPickup(item_obj);
+}
+
+// A companion can plan a pickup before making room. The hand check above
+// still applies to the actual grab, including its animation event.
+bool AvailableForPickup(ItemObject@ item_obj) {
     int item_obj_id = item_obj.GetID();
     if(!PvPCanPickUp(item_obj_id)) return false;
 
@@ -10855,10 +10861,6 @@ bool IsItemPickupable(ItemObject@ item_obj) {
     }
 
     if(item_obj.GetType() == _misc) {
-        return false;
-    }
-
-    if(item_obj.GetNumHands() > GetNumHandsFree()) {
         return false;
     }
 
@@ -10877,6 +10879,19 @@ bool IsItemPickupable(ItemObject@ item_obj) {
     }
 
     return true;
+}
+
+// Walking to a claimed weapon must not pick up a nearby, lower-ranked
+// item (or another companion's claim) as the hand passes over it.
+int companion_pickup_target = -1;
+int PickupInReach(vec3 point, float reach) {
+    if(companion_pickup_target < 0 || this_mo.controlled)
+        return GetNearestPickupableWeapon(point, reach);
+    if(sheathe_layer_id != -1 || !ItemExists(companion_pickup_target)) return -1;
+    ItemObject@ target = ReadItemID(companion_pickup_target);
+    return !target.IsHeld() && length_squared(target.GetLinearVelocity()) <= 4.0f &&
+           IsItemPickupable(target) && distance_squared(point,target.GetPhysicsPosition()) < reach*reach
+        ? companion_pickup_target : -1;
 }
 
 int GetNearestPickupableWeapon(vec3 point, float max_range) {
@@ -11220,7 +11235,7 @@ void HandlePickUp() {
                     hand_pos = this_mo.rigged_object().GetIKTargetTransform("leftarm").GetTranslationPart();
                 }
 
-                int nearest_weapon = GetNearestPickupableWeapon(hand_pos, 0.9f);
+                int nearest_weapon = PickupInReach(hand_pos, 0.9f);
 
                 if(nearest_weapon != -1) {
                     ItemObject@ item_obj = ReadItemID(nearest_weapon);
@@ -11250,7 +11265,7 @@ void HandlePickUp() {
             }
 
             if(weapon_slots[primary_weapon_slot] == -1 || weapon_slots[secondary_weapon_slot] == -1) {
-                int nearest_weapon = GetNearestPickupableWeapon(this_mo.position, _pick_up_range);
+                int nearest_weapon = PickupInReach(this_mo.position, _pick_up_range);
 
                 if(nearest_weapon != -1) {
                     ItemObject@ item_obj = ReadItemID(nearest_weapon);

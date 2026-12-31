@@ -1085,7 +1085,8 @@ class Online {
     bool IsDeathmatch() const { return lobby_mode_ == "deathmatch" || lobby_mode_ == "team_deathmatch"; }
     bool IsCTF() const { return lobby_mode_ == "ctf"; }
     bool IsCompetitive() const;
-    bool IsSurvivalMode() const { return lobby_mode_ == "survival"; }
+    static bool IsSurvival(const std::string& mode) { return mode == "survival" || mode == "wolfire_survivors"; }
+    bool IsSurvivalMode() const { return IsSurvival(lobby_mode_); }
     const std::string& LobbyCampaign() const { return lobby_campaign_; }
     enum MapLayout { Original, Bare, PvP, PvPWeapons };
     MapLayout LobbyLayout() const { return lobby_layout_; }

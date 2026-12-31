@@ -162,7 +162,7 @@ const string kLobbyArt = "Data/UI/mainmenu/images/";
 
 string LobbyGame(LobbyModeChoice@ mode) {
     if(mode.id == "com-wolfire-arena") return "Arena";
-    if(mode.id == "survival") return "Survival";
+    if(mode.id == "survival" || mode.id == "wolfire_survivors") return "Survival";
     if(mode.id == "freeplay" || mode.id == "sandbox" || mode.build) return "Workshop";
     if(mode.campaign != "") return "Campaign";
     return "PvP";
@@ -381,6 +381,13 @@ void LobbyReadModes() {
         survival.thumbnail = "Data/Images/og-online-survival.jpg";
         survival.maps = freeplay.maps;
         lobby_modes.insertLast(survival);
+
+        LobbyModeChoice@ survivors = LobbyModeChoice();
+        survivors.id = "wolfire_survivors";
+        survivors.title = "Wolfire Survivors";
+        survivors.thumbnail = kLobbyArt + "dusk.png";
+        survivors.maps = freeplay.maps;
+        lobby_modes.insertLast(survivors);
     }
     array<string> ids = {"deathmatch", "ctf", "blade", "hill", "juggernaut", "infection", "vip", "territories", "assault"};
     array<string> labels = {"Deathmatch", "Capture the Flag", "Heavenly Blade", "King of the Hill",

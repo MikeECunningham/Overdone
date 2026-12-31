@@ -998,6 +998,7 @@ void Engine::HandleRabbotToggleControls() {
                 Online::Instance()->IsActive() && Online::Instance()->HasMultipleLobbyHumans() &&
                 !input->HasKeyboardBinding(SDL_SCANCODE_P, input->debug_keys && current_engine_state_.type == kEngineEditorLevelState);
             if (shortcut || (pressed != controller->key_down.end() && pressed->second.count == 1)) {
+                if (ProgressionUI::CloseShop(actual)) continue;
                 if (!player_menus_->Toggle(actual, shortcut)) personal_menus = false;
                 Graphics::Instance()->SetMediaMode(false);
             }
@@ -4588,7 +4589,7 @@ void Engine::Draw() {
     // Free menus share the desktop pointer. Its hotspot and visibility remain
     // under the window system's control during captured drags across an edge.
     const bool menu_pointer = !g_draw_vr && !Input::Instance()->GetGrabMouse() &&
-        (scriptable_menu_ || HasPlayerMenus() || FriendlyProgression::ShopOpen() || check_save_level_changes_dialog_is_showing);
+                              (scriptable_menu_ || HasPlayerMenus() || FriendlyProgression::ShopOpen() || ProgressionUI::KeyboardShopping() || check_save_level_changes_dialog_is_showing);
     const bool desktop_pointer = (cursor.visible && menu_pointer) || graphics->media_mode();
     if (UICursorVisible() != desktop_pointer) UIShowCursor(desktop_pointer);
     DrawImGui(graphics, scenegraph_, &gui, GetAssetManager(), Engine::Instance(), cursor.visible && !menu_pointer);
@@ -6529,7 +6530,7 @@ bool Engine::ExecutePlayerMenuCode(int local_index, const std::string& code) {
 }
 
 bool Engine::PlayerHasMenu(int input_id) const {
-    return MatchScore::Results() || (FriendlyProgression::ShopOpen() && Input::Instance()->LocalPlayerIndexForInputID(input_id) >= 0) ||
+    return ProgressionUI::InShop(input_id) || MatchScore::Results() || (FriendlyProgression::ShopOpen() && Input::Instance()->LocalPlayerIndexForInputID(input_id) >= 0) ||
            (player_menus_ && player_menus_->IsOpen(input_id));
 }
 
@@ -6542,7 +6543,7 @@ bool Engine::GameplayOwnsMouse() const {
         current_engine_state_.type == kEngineScriptableUIState ||
         (Online::Instance()->IsActive() && Online::Instance()->LobbyWaiting()) ||
         !scenegraph_ || !scenegraph_->map_editor || scenegraph_->map_editor->state_ != MapEditor::kInGame ||
-        FriendlyProgression::ShopOpen()) return false;
+        FriendlyProgression::ShopOpen() || ProgressionUI::KeyboardShopping()) return false;
 
     Input* input = Input::Instance();
     const int keyboard = input->LocalKeyboardPlayerIndex();

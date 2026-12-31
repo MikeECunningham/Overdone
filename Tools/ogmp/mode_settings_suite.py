@@ -146,7 +146,7 @@ def lobby_defaults(ctx):
         game.bridge.call("menu", script=name + ".as")
         assert _probe(game, "single_player") == str(solo).lower()
         assert _probe(game, "int(card_options) == 2 && int(card_map) == 3") == "true"
-        modes = ["survival", "freeplay"]
+        modes = ["survival", "wolfire_survivors", "freeplay"]
         if not solo:
             modes.extend(["sandbox", "deathmatch", "ctf"])
         for mode in modes:

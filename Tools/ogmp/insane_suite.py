@@ -111,8 +111,8 @@ def _archetypes(ctx, preset, dynamic, remote=False, resume=False):
         # to the actual stock optimizer as well as the one-off native call.
         for rate, highest in [(0,0), (1,1), (2,2), (4,3)]:
             assert survival(f'LobbySetModeSetting("challenge_archetype",{rate})') == 'true'
-            q = 'DirectorWaveQuote(mod_id,100,6,1,1,1,1)'
-            plan = f'DirectorStock(78,6,1,6,4096,DirectorPrices({q}))[0]["upgrades"].asInt64()'
+            q = 'DirectorWaveQuote(mod_id,100,20,1,1,1,1)'
+            plan = f'DirectorStock(78,20,1,20,4096,DirectorPrices({q}))[0]["upgrades"].asInt64()'
             rank = int(survival(f'DirectorRank({plan},12)'))
             assert rank == min(highest, ceiling), (rate, rank, ceiling)
         assert survival('LobbySetModeSetting("challenge_archetype",2)') == 'true'
@@ -146,11 +146,11 @@ def _archetypes(ctx, preset, dynamic, remote=False, resume=False):
 
     expect(0 if dynamic else -1)
     if dynamic:
-        for points, rank in [(2,1),(5,2),(9,3)]:
+        for points, rank in [(3,0),(4,1),(12,1),(13,2),(35,2),(36,3)]:
             refit(points,4096)
             expect(min(ceiling,rank))
         if ceiling == 3:
-            refit(15,4096|3968)
+            refit(42,4096|3968)
             expect(3,drills=True)
         if resume:
             import json
@@ -242,8 +242,8 @@ def _opening_fighter(ctx, mods=None):
     host = ctx.instance("dynamic_body" if mods else "dynamic_survivors", mods=mods, width=848, height=477, keys={
         **RENDER_KEYS, "mp_port": "28966", "player_invincible": "true"})
     _main_play(host)
-    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
-    assert _probe(host, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    _code(host, f'LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);')
+    assert _probe(host, 'LobbyApplyVariant("Standard")') == "true"
     _code(host, 'SetConfigValueString("difficulty_preset","Insane");SetConfigValueBool("difficulty_scaling",true);'
           'LobbySetModeSetting("challenge_dynamic_archetype",1);LobbySetModeSetting("survival_seed",6102);'
           'StartSelectedLobbyMap();')
@@ -269,7 +269,7 @@ def _opening_fighter(ctx, mods=None):
 
     if mods:
         assert survival(f'DirectorTargetOptions({foe}) & (1 << DirectorEndurance)') == "0"
-        for credits, rank in [(2, 1), (5, 2), (9, 3), (0, 0), (2, 1)]:
+        for credits, rank in [(4, 1), (13, 2), (36, 3), (0, 0), (4, 1)]:
             assert survival(f'DirectorRefit("training", {{{foe}}}, {credits}, 1 << DirectorArchetype, 131)') == "true"
             host.bridge.wait(lambda: _probe(host, f"campaign_archetype=={rank} && "
                                             f"aio_on=={str(rank == 3).lower()}", foe) == "true",

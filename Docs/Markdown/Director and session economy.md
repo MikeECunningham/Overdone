@@ -251,7 +251,9 @@ ordinary training on every difficulty and reserve tactical drills for Insane.
 With Dynamic archetype on, promotion ranks 0–3 mean Casual, Hardcore,
 Expert and Insane. Only an Insane lobby can grant rank 3 and only that
 rank can use drills. The promotion price curve applies to cumulative
-totals of 2, 5 and 9 credits at Standard.
+totals of 3.5, 12.5 and 36 credits at Standard. Internally the Director uses
+120 units per credit to retain fractional costs. It rounds up the combined
+quote once, so the minimum whole budgets are 4, 13 and 36 credits.
 
 `Online_EnemyArchetypeCeiling()` returns the highest purchasable rank,
 or `-1` for a fixed preset. The character's `campaign_archetype` is its
@@ -363,3 +365,25 @@ the result with `SessionStatRank(slot, stat)`. Available keys are
 `bone_health`, `flesh_health`, `damage`, `speed`, `fall_resistance`,
 `throw_distance`, `throw_speed`, `stealth_passive`, `stealth_active`
 and `luck`. Luck affects the number and weighting of cards offered on each level-up.
+
+## Add a reward wallet
+
+An active session mod can add its own checkbox to an event in **Currency rewards**.
+Declare the option under the mod's own ID inside its session manifest.
+For example, a mod named `my-guild` can opt in to a token payment on a weapon sale.
+
+```xml
+<LobbySetting key="my-guild.income.sale.tokens" path="Currency rewards"
+              label="Tokens" description="Earn guild tokens when selling weapons."
+              default="0" modes="campaign,arena,survival">
+    <Choice>Off</Choice>
+    <Choice>On</Choice>
+</LobbySetting>
+```
+
+Each checked option pays the ordinary event amount into its provider's wallet
+for the recipient's decimal seat ID. A split sale divides the price once before
+crediting those accounts. The source keys are `damage`, `kill`, `sale`,
+`checkpoint`, `round` and `match`. The latter two cover waves and batteries.
+Choose `survival_waves` for the wave mode alone, `wolfire_survivors` for
+continuous play or `survival` for both.

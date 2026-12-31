@@ -19,8 +19,8 @@ def survivors_opening(ctx):
     """The first real defeat pays for a choice even without any damage credit."""
     host = ctx.instance("first_defeat", width=848, height=477, keys={
         **RENDER_KEYS, "player_invincible": "true", "mp_port": "29761", "difficulty_scaling": "false"})
-    _code(host, f'LobbyBeginHost();LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
-    assert _probe(host, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    _code(host, f'LobbyBeginHost();LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);')
+    assert _probe(host, 'LobbyApplyVariant("Standard")') == "true"
     _code(host, 'LobbySetModeSetting("survival_seed",6102);LobbySetModeSetting("progression_gain_damage",0);LobbyStart();')
     _ready(host, SANDBOX_MAP)
 
@@ -46,6 +46,126 @@ def survivors_opening(ctx):
     assert len(result["reward_cards"]) == 2 and result["level_queue"] == 0
     assert not script_errors(host), script_errors(host)
     return {"passed": True, "metrics": {"level": result["level"], "xp": _total_xp(result)}, "notes": []}
+
+
+def survivors_wallets(ctx):
+    """Exercise host rules, a third wallet, pending levels and a nonblocking shop."""
+    from tempfile import TemporaryDirectory
+    import time
+    from .director_suite import _bundle
+    from .mode_settings_suite import _main_play
+
+    with TemporaryDirectory() as path:
+        custom = "session-rules.income.sale.tokens"
+        mod = _bundle(path, (), f"""
+            <LobbySetting key="{custom}" path="Currency rewards" label="Tokens"
+                          modes="survival" description="Pay the seller in tokens." default="0">
+                <Choice>Off</Choice><Choice>On</Choice>
+            </LobbySetting>""")
+        host = ctx.instance("wallets", width=1280, height=720, mods=[mod], keys={
+            **RENDER_KEYS, "mp_port": "29764", "player_invincible": "true", "tutorials": "false"})
+        bridge = host.bridge
+        _main_play(host)
+
+        def panel():
+            return next((w for w in bridge.call("ui_state")["windows"]
+                         if "##currency_sources_" in w["name"]), None)
+
+        # The regular game has more sources than fit on one row at 720p.
+        _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
+        assert _probe(host, 'LobbyApplyVariant("Standard")') == "true"
+        _code(host, 'LobbyOpen(lp_options);lobby_path=currency_path;')
+        bridge.wait(lambda: panel() and panel()["max_scroll_x"] > 0, 10, what="wave reward columns")
+        for source in ("round", "match"):
+            for suffix in ("", "_coins"):
+                assert _probe(host, f'LobbyGetModeSetting("progression_gain_{source}{suffix}")') == "1"
+        left, top, right, bottom = panel()["rect"]
+        x, y = int((left + right) / 2), int((top + bottom) / 2)
+        bridge.call("pointer", x=x, y=y, buttons=0)
+        time.sleep(.13)
+        bridge.call("pointer", x=x, y=y, wheel=-1)
+        bridge.wait(lambda: panel()["scroll_x"] > 0, 5, what="scroll to battery rewards")
+        host.capture(str(Path(host.dir, "wave-rewards.png")))
+        bridge.call("pointer", enabled=False)
+        _code(host, f'LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);')
+        assert _probe(host, 'LobbyApplyVariant("Standard")') == "true"
+        for key, expected in {
+            "progression": 1, "progression_shop": 1, "progression_levels": 1, "progression_shop_anytime": 1,
+            "progression_gain_damage": 1, "progression_gain_damage_coins": 0, "progression_gain_kill": 1,
+            "progression_gain_kill_coins": 0, "progression_gain_sale": 0, "progression_gain_sale_coins": 1,
+            custom: 0,
+        }.items():
+            assert _probe(host, f'LobbyGetModeSetting("{key}")') == str(expected), key
+        _code(host, 'LobbyOpen(lp_options);lobby_path=currency_path;')
+        bridge.wait(lambda: panel() and panel()["max_scroll_x"] == 0, 10, what="continuous reward columns")
+        # Use the visible checkbox, including its actual ImGui input path.
+        # Find the mod's own help text rather than relying on a font metric.
+        assert panel()["max_scroll_y"] == 0, "three wallets must fit beneath the headings"
+        left, top, right, bottom = panel()["rect"]
+        for fraction in (.64, .59, .69):
+            y = int(top + fraction * (bottom - top))
+            for x in range(int(left + .53 * (right - left)), int(right), 17):
+                bridge.call("pointer", x=x, y=y, buttons=0)
+                time.sleep(.08)
+                if "Pay the seller in tokens" in _probe(host, "lobby_visible_hint"):
+                    break
+            else:
+                continue
+            break
+        else:
+            raise AssertionError("missing mod wallet checkbox")
+        for buttons in (1, 0):
+            bridge.call("pointer", x=x, y=y, buttons=buttons)
+            time.sleep(.12)
+        bridge.call("pointer", enabled=False)
+        assert _probe(host, f'LobbyGetModeSetting("{custom}")') == "1"
+        host.capture(str(Path(host.dir, "wallet-options.png")))
+        assert _probe(host, 'LobbySaveVariant("Token sales") && LobbyApplyVariant("Standard")') == "true"
+        assert _probe(host, f'LobbyGetModeSetting("{custom}")') == "0"
+        assert _probe(host, 'LobbyApplyVariant("Token sales")') == "true"
+        assert _probe(host, f'LobbyGetModeSetting("{custom}")') == "1"
+        _code(host, 'LobbySetModeSetting("survival_seed",6102);LobbyStart();')
+        _ready(host, SANDBOX_MAP)
+        seat = _rows(host)[0]
+        player, actor = seat["id"], seat["avatar_id"]
+
+        def view():
+            return bridge.call("progression", actor=player)["view"]
+
+        def check(expr):
+            return _probe(host, expr, "level", "level_specific") == "true"
+
+        def shop():
+            panels = bridge.status().get("progression_ui") or []
+            return panels and panels[0]["shop"]
+
+        bridge.wait(lambda: check("host_ready && continuous && phase==fighting && waves.length()>0 && "
+                                  "waves[0].remaining.length()>0 && waves[0].remaining[0].id>=0"), 50)
+        _code(host, f'ProgressionReportHit(waves[0].remaining[0].id,{actor},0.f,true);'
+                    'int id=CreateObject(weapons[0],true);ScriptParams@ p=ReadObjectFromID(id).GetScriptParams();'
+                    'p.SetInt("Survival Weapon",1);p.SetInt("Survival Weapon Team",1);'
+                    'p.SetInt("Survival Loose Since",int(1000.f*RunSeconds())-30001);'
+                    'RecycleWeapons();RecycleWeapons();', "level", "level_specific")
+        bridge.wait(lambda: view()["reward_pending"] and view()["held"] == 100, 8, what="distinct wallets")
+        before = view()
+        assert before["level"] == 2 and before["level_xp"] == 0
+        assert check(f'SessionWalletBalance("session-rules","tokens","{player}")==100')
+        bridge.call("key", key="G", down=True)
+        bridge.wait(shop, 6, what="G opens the shop")
+        time.sleep(.12)
+        bridge.call("key", key="G", down=False)
+        assert shop() and check("!ProgressionShopOpen()")
+        assert not bridge.call("progression", actor=player, action="force_finish")["submitted"]
+        host.capture(str(Path(host.dir, "field-shop.png")))
+        bridge.call("key", key="Space")
+        bridge.wait(lambda: not shop(), 6, what="Space closes only this shop")
+        assert view()["reward_generation"] == before["reward_generation"]
+        bridge.call("input", controller=0, hold={"menu_shop_toggle": 1}, steps=8)
+        bridge.wait(shop, 6, what="controller toggle")
+        bridge.call("input", controller=0, hold={"menu_shop_ready": 1}, steps=8)
+        bridge.wait(lambda: not shop(), 6, what="controller dismiss")
+        assert not script_errors(host), script_errors(host)
+        return {"passed": True, "metrics": {"coins": before["held"], "level": before["level"]}, "notes": []}
 
 
 def wolfire_survivors(ctx):
@@ -81,11 +201,12 @@ def _play(ctx, shared):
     guest.bridge.call("connect", ip="127.0.0.1:29741")
     wait(lambda: len(_rows(host)) == 2, "guest connects")
     owner, visitor = [p["id"] for p in sorted(_rows(host), key=lambda p: not p["host"])]
-    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
+    _code(host, f'LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);'
                 f'LobbySetPlayerTeam({owner},1);LobbySetPlayerTeam({visitor},1);')
-    assert _probe(host, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    assert _probe(host, 'LobbyApplyVariant("Standard")') == "true"
     _code(host, 'LobbySetModeSetting("survival_seed", 6102);'
                 f'LobbySetModeSetting("progression_shared_choices",{int(shared)});'
+                'LobbySetModeSetting("progression_gain_kill_coins",1);'
                 'LobbySetModeSetting("progression_loss_damage",1);LobbyStart();')
     for peer in host, guest:
         _ready(peer, SANDBOX_MAP)
@@ -93,7 +214,7 @@ def _play(ctx, shared):
                        "waves[0].remaining.length()>0 && waves[0].remaining[0].id>=0"), "first enemy")
     hero = next(p["avatar_id"] for p in _rows(host) if p["id"] == owner)
     assert view(host, owner)["level_target"] == (20 if shared else 40)
-    assert not view(host, owner)["shop_enabled"]
+    assert view(host, owner)["shop_enabled"] and not view(host, owner)["shop_open"]
     assert 270 < state()["boss_in"] <= 300
     # Fixed input seeds must give different speed/strength trade-offs. A
     # regular arrival spends the same 24 points either way. Bosses can't
@@ -143,6 +264,7 @@ def _play(ctx, shared):
     opening = view(host, owner)
     assert opening["level"] == 2 and opening["level_target"] == (40 if shared else 80), opening
     assert opening["level_xp"] == 10, opening
+    assert opening["held"] > 0 and opening["pooled"] == 0, "combat coins must be spendable without a battery"
     # Force the timed event without running a five-minute real-time test.
     script("stream_start=the_time-boss_interval;boss_due=the_time;")
     wait(lambda: check("waves[0].remaining.length()>1 && waves[0].remaining[waves[0].remaining.length()-1].boss && "
@@ -180,9 +302,11 @@ def _play(ctx, shared):
     wait(lambda: check(f"ReadItemID({item}).HeldByWhom()=={hero}"), "friendly holds the enemy weapon")
     party = 1 if shared else 2
     before = _total_xp(view(host, owner), party)
+    coins = view(host, owner)["held"]
     script(f'ReadObjectFromID({item}).GetScriptParams().SetInt("Survival Loose Since",int(1000.f*RunSeconds())-30001);RecycleWeapons();')
     wait(lambda: check(f"!ObjectExists({item})"), "expired weapon removed")
-    assert _total_xp(view(host, owner), party) == before + 100
+    assert _total_xp(view(host, owner), party) == before
+    assert view(host, owner)["held"] == coins + 100
     # A milestone records its kill and releases the waiting order. It must
     # never open the battery intermission or stretch the next boss deadline.
     boss = int(_probe(host, "waves[0].remaining[waves[0].remaining.length()-1].id", "level", "level_specific"))
@@ -240,8 +364,10 @@ def survivors_save(ctx):
     def view():
         return bridge.call("progression", actor=owner)["view"]
 
-    _code(host, f'LobbyBeginHost();LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
-    assert _probe(host, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    _code(host, f'LobbyBeginHost();LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);')
+    assert _probe(host, 'LobbyApplyVariant("Standard")') == "true"
+    # Explicit dual payout must survive the save and its resumed timer.
+    assert _probe(host, 'LobbySetModeSetting("progression_gain_sale",1)') == "true"
     _code(host, 'LobbySetModeSetting("survival_seed",6102);LobbyStart();')
     _ready(host, SANDBOX_MAP)
     wait(lambda: check('phase==fighting && continuous && waves.length()>0 && waves[0].remaining.length()>0 && '
@@ -299,6 +425,7 @@ def survivors_save(ctx):
          "dropped blade credited once")
     end = view()
     assert _total_xp(end) == _total_xp(after) + 100
+    assert end["held"] == after["held"] + 100
     assert not script_errors(host), script_errors(host)
     return {"passed": True, "metrics": {"queued": after["level_queue"], "choices_after_luck": 3}, "notes": []}
 
@@ -326,9 +453,9 @@ def survivors_teams(ctx):
     bridge.wait(lambda: len(_rows(host)) == 2, 15, what="two local teams")
     seats = sorted(_rows(host), key=lambda p: p["local_index"])
     first, second = [p["id"] for p in seats]
-    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
+    _code(host, f'LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);'
                 f'LobbySetPlayerTeam({first},1);LobbySetPlayerTeam({second},2);')
-    assert _probe(host, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    assert _probe(host, 'LobbyApplyVariant("Standard")') == "true"
     for k, v in {"survival_seed": 6102, "challenge_time": 0, "challenge_round": 2,
                  "challenge_performance": 1, "challenge_performance_rate": 2}.items():
         assert _probe(host, f'LobbySetModeSetting("{k}",{v})') == "true"
@@ -377,25 +504,29 @@ def survivors_bots(ctx):
     def view():
         return bridge.call("progression", actor=owner)["view"]
 
-    _code(host, f'LobbyBeginHost();LobbyAddBot();LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
+    _code(host, f'LobbyBeginHost();LobbyAddBot();LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);')
     wait(lambda: len(_rows(host)) == 2, "one companion")
     owner, bot = [r["id"] for r in sorted(_rows(host), key=lambda p: not p["host"])]
     _code(host, f'LobbySetPlayerTeam({owner},1);LobbySetPlayerTeam({bot},1);')
-    assert _probe(host, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    assert _probe(host, 'LobbyApplyVariant("Standard")') == "true"
     rules = {"progression_shop": 1, "progression_shared_choices": 0, "progression_shared_xp": 1,
              "og-online-survival.arrival_delay": 4, "og-online-survival.acceleration": 0,
-             "og-online-survival.boss_frequency": 1, "og-online-survival.wave_delay": 3}
+             "og-online-survival.boss_frequency": 1}
     for k, value in rules.items():
         assert _probe(host, f'LobbySetModeSetting("{k}",{value})') == "true", k
-    # Continuous and batteries are ordinary settings of the same mode.
-    assert _probe(host, 'LobbySetModeSetting("og-online-survival.continuous",0) && '
-                        'LobbySaveVariant("Breaks") && LobbyApplyVariant("Wolfire Survivors") && '
-                        'LobbyGetModeSetting("og-online-survival.continuous")==1 && '
-                        'LobbyApplyVariant("Breaks") && LobbyGetModeSetting("og-online-survival.continuous")==0') == "true"
+    # The two modes retain independent settings, variants and seed choices.
+    assert _probe(host, '!LobbySetModeSetting("og-online-survival.wave_delay",3) && '
+                        '!LobbySetModeSetting("og-online-survival.continuous",0) && '
+                        'LobbySaveVariant("Endurance")') == "true"
+    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
+    assert _probe(host, 'LobbySetModeSetting("og-online-survival.wave_delay",3) && '
+                        '!LobbySetModeSetting("og-online-survival.arrival_delay",2) && '
+                        '!LobbyApplyVariant("Endurance")') == "true"
+    _code(host, f'LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);')
+    assert _probe(host, 'LobbyApplyVariant("Endurance")') == "true"
     for k, value in rules.items():
         assert _probe(host, f'LobbyGetModeSetting("{k}")=={value}') == "true", k
-    _code(host, 'LobbySetModeSetting("og-online-survival.continuous",1);'
-                'LobbySetModeSetting("survival_seed",6102);LobbyStart();')
+    _code(host, 'LobbySetModeSetting("survival_seed",6102);LobbyStart();')
     _ready(host, SANDBOX_MAP)
     wait(lambda: check("host_ready && continuous && phase==fighting && waves.length()>0 && "
                        "waves[0].remaining.length()>0 && waves[0].remaining[0].id>=0"), "first enemy")

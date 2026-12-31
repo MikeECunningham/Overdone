@@ -1887,7 +1887,7 @@ void UpdateStatusText() {
     if (stage == resting) line += ProgressionShopOpen() && ProgressionSurvivalShopSeconds() < 0 ?
         "   Choose upgrades" : "   Next battery in " + (secs + deployment_seconds) + "s";
     if (stage == victory) {
-        bool shop = ProgressionEnabled() && LobbyGetModeSetting("progression_shop") != 0;
+        bool shop = ProgressionEnabled() && LobbyGetModeSetting("progression_shop") != 0 && LobbyGetModeSetting("progression_shop_anytime") == 0;
         line += " complete\n" + (shop ? "Shop opens in " : "Intermission in ") + secs + "s";
     }
     if (stage == defeated) line += "   Team eliminated";

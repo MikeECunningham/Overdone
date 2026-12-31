@@ -53,6 +53,7 @@ Presets Defaults(const string& mode) {
         {"vip", "Protect your team's VIP while hunting the enemy VIP."},
         {"territories", "Stand in a zone to claim it. Keep enemy teams out and hold territories to earn points."},
         {"assault", "Carry your team's blade to an enemy pedestal, plant it and defend it until it detonates."},
+        {"wolfire_survivors", "Survive continuous arrivals and timed bosses while upgrading on the move."},
         {"survival", "Fight off waves of enemies with a break between batteries."},
         {"build", "Edit the chosen map and save a new build under its original map."},
         {"freeplay", "Explore the level together without a competitive objective."},
@@ -72,9 +73,7 @@ Presets Defaults(const string& mode) {
         }
         result.push_back({name, description, std::move(raw)});
     };
-    if (mode == "survival") {
-        result.push_back({"Wolfire Survivors", "Level up on your first kill. Fight a steady stream of enemies, choose upgrades on the move and face a boss every five minutes.", {{"og-online-survival.continuous", 1}, {"progression", 1}, {"progression_shop", 0}, {"progression_levels", 1}, {"progression_shared_xp", 1}}});
-    } else if (mode == "deathmatch") {
+    if (mode == "deathmatch") {
         offer("Free for all", "Everyone fights alone. The first player to reach the score limit wins.", {{"teams", 1}});
         offer("Blades only", "Everyone starts with a sword. Weapon pickups are disabled.", {{"base.weapon1", Category("sword")}, {"base.pickup", 0}});
         offer("Last life", "One life per round with extra bone health. Make it count.", {{"og-online-deathmatch.lives", 1}, {"og-online-deathmatch.rounds", 1}, {"base.bone", 150}});
@@ -161,6 +160,21 @@ void Load() {
             writable = false;
             return;
         }
+    // Preserve custom continuous presets, including descriptions, seed
+    // policy and difficulty. Do not write the library until the user edits it.
+    if (value.isMember("survival")) {
+        auto& waves = value["survival"];
+        for (const auto& name : waves.getMemberNames()) {
+            if (!waves[name].isObject() || waves[name].removeMember("og-online-survival.continuous") != 1) continue;
+            auto& stream = value["wolfire_survivors"];
+            auto dest = name;
+            for (int n = 1; stream.isMember(dest) || Reserved(Defaults("wolfire_survivors"), dest); ++n) {
+                dest = name + " (import " + std::to_string(n) + ")";
+                if (dest.size() > 64) dest = "Imported Survivors " + std::to_string(n);
+            }
+            stream[dest] = waves.removeMember(name);
+        }
+    }
     // A user preset could already have one of the new built-in names.
     for (const auto* mode : {"deathmatch", "team_deathmatch", "juggernaut"}) {
         if (!value.isMember(mode)) continue;

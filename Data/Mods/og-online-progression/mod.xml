@@ -3,10 +3,10 @@
     <Id>og-online-progression</Id>
     <Name>Friendly Progression</Name>
     <Author>Overgrowth Online</Author>
-    <Description>Earn XP to level up during play, spend coins in the shop between stages, or use both systems together. A level improves basic stats a little and banks a choice of upgrades. Luck improves the selection. The next choice rolls only after you pick the current one. Teams can pool XP, share choices under host control or play independently. Campaign checkpoints preserve earned progress. Optional profile progression awards tokens for cosmetic and gameplay unlocks.</Description>
+    <Description>Earn XP to level up during play, spend coins at breaks or open the shop as you play, or use both systems together. A level improves basic stats a little and banks a choice of upgrades. Luck improves the selection. The next choice rolls only after you pick the current one. Teams can pool XP, share choices under host control or play independently. Campaign checkpoints preserve earned progress. Optional profile progression awards tokens for cosmetic and gameplay unlocks.</Description>
     <Category>Gameplay</Category>
     <Thumbnail>Data/Images/og-online-progression.jpg</Thumbnail>
-    <Version>1.21.1</Version>
+    <Version>1.22.0</Version>
     <SupportedVersion>0.41.36</SupportedVersion>
     <EnabledByDefault>true</EnabledByDefault>
     <SupportsOnline>true</SupportsOnline>
@@ -19,7 +19,7 @@
         <SubProfile id="collection" active_when="meta_progression"/>
         <SubProfile id="upgrades"/>
     </ProfileLayers>
-    <Session feature="progression" network_version="28" save_version="12">
+    <Session feature="progression" network_version="29" save_version="12">
         <Rule key="stat_base" value="16"/>
         <Rule key="stat_linear" value="5"/>
         <Rule key="stat_quadratic" value="2"/>
@@ -52,11 +52,11 @@
         <Rule key="ai_nightmare" value="15000"/>
         <Rule key="recruit_base" value="2400"/>
         <Rule key="recruit_growth" value="2.25"/>
-        <LobbySetting key="progression" label="Progression" description="Enable level rewards and, in modes with breaks, a coin shop. Each system has its own balance." default="0" modes="campaign,arena,survival,pvp,sandbox">
+        <LobbySetting key="progression" label="Progression" description="Choose level rewards, a coin shop in cooperative play, or both. Set how each reward is paid in Currency rewards." default="1" modes="campaign,arena,survival,pvp,sandbox">
             <Choice>Off</Choice>
             <Choice>On</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_levels" label="Levels" description="Earn XP for level-ups during play. Each level improves basic stats. Choose for yourself and your companion bots. Luck starts at 6 for two cards. Reach 20 and 40 for three and four cards." default="0" modes="campaign,arena,survival,pvp,sandbox" depends_on="progression">
+        <LobbySetting key="progression_levels" label="Levels" description="Earn XP for level-ups during play. Each level improves basic stats. Choose for yourself and your companion bots. Luck starts at 6 for two cards. Reach 20 and 40 for three and four cards." default="1" modes="campaign,arena,survival,pvp,sandbox" depends_on="progression">
             <Choice>Off</Choice>
             <Choice>On</Choice>
         </LobbySetting>
@@ -71,19 +71,22 @@
             <Choice>Off</Choice>
             <Choice>On</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_shop" label="Coin shop" description="Spend coins between levels, matches or batteries. Continuous spawns have no shop breaks. Purchases never spend level XP." default="1" modes="campaign,arena,survival" depends_on="progression">
+        <LobbySetting key="progression_shop" label="Coin shop" description="Spend coins without using level XP. In Wolfire Survivors, press G or controller Y to shop while the game continues." default="1" modes="campaign,arena,survival" depends_on="progression">
             <Choice>Off</Choice>
             <Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_shop_anytime" label="Shop access" description="At breaks opens the shop automatically between stages. Anytime lets each shopper press G or controller Y to open or close it. Combat coins are immediately spendable. Play continues for everyone. The host shops for shared teams." default="0" modes="campaign,arena,survival_waves" depends_on="progression_shop">
+            <Choice>At breaks</Choice><Choice>Anytime (G / Y)</Choice>
         </LobbySetting>
         <LobbySetting key="progression_shared" label="Shop purchases" description="Share coins and let the host shop for the team, or let everyone manage their own coins. Level rewards are separate." default="1" modes="campaign,arena,survival" depends_on="progression_shop">
             <Choice>Independent</Choice>
             <Choice>Shared by team</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_shop_heal" label="Shop healing" description="Buy recovery between stages. Otherwise the team heals automatically after each stage." default="0" modes="campaign,arena,survival" depends_on="progression_shop">
+        <LobbySetting key="progression_shop_heal" label="Shop healing" description="Buy recovery in the shop. Otherwise the team heals automatically after each stage." default="0" modes="campaign,arena,survival" depends_on="progression_shop">
             <Choice>Off</Choice>
             <Choice>On</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_timer" label="Shop timer" description="Choose how long the shop waits before play continues." default="0" modes="campaign,arena,survival" depends_on="progression_shop">
+        <LobbySetting key="progression_timer" label="Shop timer" description="Choose how long the shop waits before play continues." default="0" modes="campaign,arena,survival_waves" depends_on="progression_shop">
             <Choice>Infinite</Choice>
             <Choice>10 seconds</Choice>
             <Choice>15 seconds</Choice>
@@ -92,25 +95,41 @@
             <Choice>120 seconds</Choice>
             <Choice modes="survival">0 seconds</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_gain_damage" label="Earn for dealing damage" description="Earn XP and coins in proportion to damage dealt and the difficulty of the target." default="1" modes="campaign,arena,survival,pvp,sandbox" depends_on="progression">
-            <Choice>Off</Choice>
-            <Choice>On</Choice>
+        <LobbySetting key="progression_gain_damage_coins" path="Currency rewards" label="Coins" description="Damage dealt pays in proportion to the damage and the cost of the enemy." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_gain_kill" label="Earn for kills" description="Kill rewards scale with enemy cost. Continuous Survival doubles kill XP and guarantees a first upgrade on your first credited kill." default="1" modes="campaign,arena,survival,pvp,sandbox" depends_on="progression">
-            <Choice>Off</Choice>
-            <Choice>On</Choice>
+        <LobbySetting key="progression_gain_damage" path="Currency rewards" label="XP" description="Damage dealt pays in proportion to the damage and the cost of the enemy." default="1" modes="campaign,arena,survival,pvp,sandbox" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_gain_checkpoint" label="Earn at checkpoints" description="Earn a bonus when the party reaches a new campaign checkpoint." default="0" modes="campaign" depends_on="progression">
-            <Choice>Off</Choice>
-            <Choice>On</Choice>
+        <LobbySetting key="progression_gain_kill_coins" path="Currency rewards" label="Coins" description="Kill rewards reflect the strength of the enemy. Wolfire Survivors grants a level on the first credited kill if XP is enabled." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_gain_round" label="Earn for winning a round" description="Earn a bonus for a round win or a cleared Survival wave. More expensive encounters pay more." default="1" modes="arena,survival,pvp" depends_on="progression">
-            <Choice>Off</Choice>
-            <Choice>On</Choice>
+        <LobbySetting key="progression_gain_kill" path="Currency rewards" label="XP" description="Kill rewards reflect the strength of the enemy. Wolfire Survivors grants a level on the first credited kill if XP is enabled." default="1" modes="campaign,arena,survival,pvp,sandbox" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_gain_match" label="Earn for winning a match" description="Earn a bonus for a match win or a cleared Survival battery. More expensive encounters pay more." default="1" modes="arena,survival,pvp" depends_on="progression">
-            <Choice>Off</Choice>
-            <Choice>On</Choice>
+        <LobbySetting key="progression_gain_sale_coins" path="Currency rewards" label="Coins" description="Receive the sale price of held weapons, floor sales and automatically recycled enemy weapons." default="1" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_sale" path="Currency rewards" label="XP" description="Receive the sale price of held weapons, floor sales and automatically recycled enemy weapons." default="0" modes="campaign,arena,survival" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_checkpoint_coins" path="Currency rewards" label="Coins" description="Receive a bonus once for each new campaign checkpoint." default="1" modes="campaign" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_checkpoint" path="Currency rewards" label="XP" description="Receive a bonus once for each new campaign checkpoint." default="1" modes="campaign" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_round_coins" path="Currency rewards" label="Coins" description="Receive a bonus after each round win or cleared wave. Harder encounters pay more." default="1" modes="arena,survival_waves" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_round" path="Currency rewards" label="XP" description="Receive a bonus after each round win or cleared wave. Harder encounters pay more." default="1" modes="arena,survival_waves,pvp" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_match_coins" path="Currency rewards" label="Coins" description="Receive a bonus for winning a match or finishing a battery." default="1" modes="arena,survival_waves" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="progression_gain_match" path="Currency rewards" label="XP" description="Receive a bonus for winning a match or finishing a battery." default="1" modes="arena,survival_waves,pvp" depends_on="progression">
+            <Choice>Off</Choice><Choice>On</Choice>
         </LobbySetting>
         <LobbySetting key="progression_loss_damage" label="Lose on taking damage" description="Deduct unbanked coins and XP toward the next level. Earned levels and choices are safe." default="0" modes="campaign,arena,survival,pvp,sandbox" depends_on="progression">
             <Choice>Off</Choice>

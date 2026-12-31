@@ -29,7 +29,7 @@ amount, **Brisk** gives 1.5× and **Nightmare** gives twice the amount.
 | Performance on loss | 0.5 credits per wipe |
 | Performance Forced-50 | 0.8 credits per win. Each wipe deducts 0.25 credits from retries of that encounter, up to 2.5. |
 
-Time pauses during loading, menus that pause play, shopping and cinematics.
+Time pauses during loading, menus that pause play, shop intermissions and cinematics.
 Fractional earnings accumulate before the Director rounds the budget. Time,
 completion and results can contribute up to 15 credits together. Party size
 is calculated separately. A fresh run starts a new ledger. Changing rates
@@ -47,8 +47,9 @@ selected difficulty a ceiling. Each enemy begins on Casual, moving and
 attacking at 80% of its usual speed. Players, companions and the game clock
 keep their normal speed. The first promotion restores normal speed.
 
-**Archetype promotions** sets the price curve. At Standard the cumulative
-prices for Hardcore, Expert and Insane are 2, 5 and 9 credits per fighter.
+**Archetype promotions** sets the price curve. On Standard, the Director
+needs a budget of 4 credits for Hardcore, 13 for Expert and 36 for Insane.
+These are the minimum whole-credit budgets for promoting a single enemy.
 Off keeps enemies on Casual. The Director can only buy Insane tactics
 when the host selects Insane and the fighter has reached that rank. With
 Dynamic archetype off, the preset applies immediately as usual.
@@ -100,18 +101,33 @@ The readout lists actual equipment separately.
 
 ## Player progression
 
-Turn on **Progression** in the lobby, then choose **Levels**, **Coin shop** or both.
-The two use separate balances. The same hit can earn XP and coins, and buying
-equipment leaves every level and queued choice intact. Levels also work in
-Sandbox and PvP, where there are no shop intermissions.
+Cooperative play starts with both **Levels** and **Coin shop** enabled.
+Spending coins leaves your XP and queued choices intact. Levels can also
+be enabled in PvP and Sandbox.
+
+In **Options → Currency rewards**, scroll sideways to see the available
+events. Check one or more wallets to pay them, or clear the column to skip
+that reward. Mods can add their own wallets to individual events.
+
+| Event | Default payout |
+| --- | --- |
+| Damage dealt, enemies defeated | XP |
+| Held weapons, floor sales and expired enemy weapons | Coins |
+| Checkpoints, waves, batteries, round wins and match wins | Coins and XP |
+
+Choose **Shop access → At breaks** for automatic shop intermissions.
+**Anytime** lets you press **G** or controller **Y** to open or close the
+shop during a fight. Your character is vulnerable while shopping. With
+shared purchases the host shops for the team. Individual shoppers can
+open and dismiss their own panels. Combat coins go straight into the wallet
+with **Anytime**, even in a match with no checkpoints or rounds.
 
 ### Wolfire Survivors
 
-Choose **Survival → Wolfire Survivors** for continuous arrivals with Levels
-and a shared XP pool. The preset uses the same options as classic Survival.
-Switch **Spawn pattern** to **Batteries** to bring back waves, breaks and the
-chance to shop. Switching to **Continuous** leaves the coin shop setting
-intact. There is no break in which to open it.
+Under **Survival**, choose the **Wolfire Survivors** mode for continuous
+arrivals. It uses **Anytime** shopping. Choose the **Survival** mode for
+waves and battery breaks. Each mode has its own pacing options and saved
+variants.
 
 The first fighter arrives at deployment. The Director then has **20 seconds**
 between orders by default. It can spend points to cut the delay in half-second
@@ -130,8 +146,8 @@ Other teams get their own rewards without increasing the difficulty again.
 By default, enemy weapons in continuous play last 30 seconds outside enemy possession. In battery play the default is no time limit. Picking it up,
 throwing it or putting it on a belt keeps the same clock. Another enemy taking
 it resets the clock. At expiry it disappears and pays a quarter of its shop
-price in XP to its wielder or, for loose weapons, to the team it spawned against.
-A team without shared XP splits that loose weapon award. Equipment
+price to its wielder or, for loose weapons, to the team it spawned against.
+The **Weapon sales** column controls the payout. It defaults to coins. Equipment
 from the map and player purchases are exempt.
 
 If there is no shop, the level-up cards only offer weapons that have room
@@ -206,16 +222,16 @@ unbanked coins. Both losses respect the XP floor.
 
 **Campaign.** Checkpoints bank pending coins and can pay 31.25 extra. A retry
 restores the checkpoint, including the level bar and upgrade choices. Living
-allies share kill credit. The shop opens between chapters. At the end of a
+allies share kill credit. With **At breaks**, the shop opens between chapters. At the end of a
 campaign the host can loop with the party's upgrades, balances and difficulty.
 
-**Arena.** Earned levels survive a defeat. If either loss setting is enabled,
+**Arena.** Earned levels survive a defeat. With **At breaks** and either loss setting enabled,
 combat coins bank at round end. Otherwise they go straight into the wallet.
-The deciding round can pay both a round bonus and a match bonus. The shop
+The deciding round can pay both a round bonus and a match bonus. With **At breaks**, the shop
 opens after the match camera.
 
-**Survival.** Teams bank combat coins as they finish each wave. By default,
-every fifth battery ends with one boss per team. The shop follows the ten-second victory
+**Survival.** Teams bank any pending coins as they finish each wave. By default,
+every fifth battery ends with one boss per team. With **At breaks**, the shop follows the ten-second victory
 camera. A finite shop timer extends the next deployment countdown. Zero leaves
 the ordinary break and Infinite waits for readiness. An outstanding level
 choice waits behind the shop and never holds up the next battery. A full
@@ -297,7 +313,7 @@ Fighters recover at each new level, match or battery by default. Equipment lists
 
 With **Shop healing** enabled, the button beside a teammate spends the shopper’s coins, or that team’s shared coins. **Heal All** spends available coins on the lowest health first and raises equally injured teammates together. **H** or **L2** heals the shopper in individual mode and activates Heal All in shared mode. A downed Survival teammate counts as fully injured and revives with the health paid for. With shop healing unavailable, downed members of surviving teams revive after shopping ends.
 
-Companions and enemy AI hold position while the party shops. Shop shortcuts require a fresh press to perform a gameplay action after the shop closes.
+During a shop intermission, companions and enemy AI hold position. Shop shortcuts require a fresh press to perform a gameplay action after the shop closes.
 **Space** or **R2** toggles Ready. Chat suppresses both keyboard shortcuts.
 **E** or the controller’s confirm button activates the focused control. Stats, armor,
 one-handed weapons, two-handed weapons and character upgrades each start their
@@ -325,7 +341,7 @@ Throw speed starts at +2.5% and tapers to +0.75% per rank. Both use the regular 
 | Dog armor | 240–900 | Upgrades any Chitin slot |
 | Therium grey | 400–1,500 | Upgrades any Dog armor slot |
 | Daggers and throwing knives | 400 | Hands or belt sockets |
-| Sticks, torches and scabbards | 800 | Assign to a compatible hand or belt socket |
+| Sticks and torches | 800 | Assign to a compatible hand or belt socket |
 | Tools, machetes and hatchets, staves | 1,000, 1,300, 1,900 | Assign to a compatible hand or belt socket |
 | Hammers | 2,000 | Assign to a compatible hand or belt socket |
 | Swords, rapiers and broadswords | 2,300 | Assign to a compatible hand or belt socket |
@@ -380,8 +396,8 @@ sale or the combined floor sale before splitting it. Individual mode divides the
 including local split-screen players. Shared mode credits the host team’s pool.
 Existing saves merge variant purchases and pending reward cards into the same
 categories. Painted flint knives share the plain flint knife's category.
-The Cinderbreathe knife, spear, sword, broadsword and sword scabbard share
-their dog equivalents. The two glaives retain separate entries because their
+The Cinderbreathe knife, spear, sword and broadsword share their dog
+equivalents. Scabbards are excluded from purchases and level rewards. The two glaives retain separate entries because their
 reach differs. The shop excludes props without weapon attacks and the arrow, whose melee attacks are unarmed strikes. Wolves cannot receive shop weapon assignments.
 
 An active mod can put a `weapon_categories.xml` file beside its `mod.xml`.

@@ -1864,7 +1864,7 @@ def _survivors_case(name):
     return run
 
 
-SUITES["survivors"] = ["survivors_opening", "wolfire_survivors", "shared_survivors", "survivors_teams", "survivors_save", "survivors_bots"]
+SUITES["survivors"] = ["survivors_opening", "survivors_wallets", "wolfire_survivors", "shared_survivors", "survivors_teams", "survivors_save", "survivors_bots"]
 for _survivors_name in SUITES["survivors"]:
     SCENARIOS[_survivors_name] = _survivors_case(_survivors_name)
 
@@ -1875,6 +1875,20 @@ def _survival_shop(ctx):
 
 
 SCENARIOS["survival_shop"] = _survival_shop
+
+
+def _companion_gear(ctx):
+    from .survival_shop_suite import companion_gear
+    return companion_gear(ctx)
+
+
+def _companion_dual(ctx):
+    from .survival_shop_suite import companion_gear
+    return companion_gear(ctx, dual=True)
+
+
+SCENARIOS["companion_gear"] = _companion_gear
+SCENARIOS["companion_dual"] = _companion_dual
 
 
 def _campaign_race_equipment(ctx):

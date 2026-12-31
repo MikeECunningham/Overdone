@@ -1,7 +1,7 @@
 // Rules share one navigation stack. A slash in an option path creates a submenu.
 // License: Apache-2.0.
 bool LobbyHasDifficulty() {
-    return LobbyModeIsCampaign() || LobbyModeIsArena() || LobbyGetMode() == "survival";
+    return LobbyModeIsCampaign() || LobbyModeIsArena() || LobbyGetMode() == "survival" || LobbyGetMode() == "wolfire_survivors";
 }
 
 // A script-driven campaign owns its map choice but can still use the
@@ -48,18 +48,15 @@ bool LobbyOptionRow(const string &in id, const string &in label, const string &i
 }
 
 void LobbyOptionControl(const LobbyOption &in option) {
+    if(option.key == "progression_timer" && LobbyGetModeSetting("progression_shop_anytime") != 0) return;
     if(option.key == "progression_shared_xp" && LobbyGetModeSetting("progression_shared_choices") != 0) return;
-    bool stream = LobbyGetMode() == "survival" && LobbyGetModeSetting("og-online-survival.continuous") != 0;
-    if(stream && (option.key == "og-online-survival.waves" || option.key == "og-online-survival.wave_delay" ||
-                  option.key == "og-online-survival.wave_extra")) return;
+    bool stream = LobbyGetMode() == "wolfire_survivors";
     array<string>@ choices = option.Choices();
     int value = LobbyGetModeSetting(option.key);
     string help = option.description == "" ? option.label : option.description;
     string caption = option.label;
     if(option.key == "og-online-survival.boss_frequency")
         caption = stream ? "Boss interval (minutes)" : "Boss interval (batteries)";
-    if(stream && (option.key == "progression_gain_round" || option.key == "progression_gain_match"))
-        help += " Continuous spawns have no waves or batteries to clear.";
     ImGui_PushID(option.key);
     if(choices.length() == 2 && choices[0] == "Off" && choices[1] == "On") {
         if(LobbyOptionRow("toggle", caption, value != 0 ? "On" : "Off",help))
@@ -93,6 +90,85 @@ void LobbyOptionControl(const LobbyOption &in option) {
     ImGui_PopID();
 }
 
+// A column is an earning event. The built-in destinations and any mod
+// wallets for that event use ordinary lobby settings, so each checkbox
+// travels with the host's ruleset and saved variants.
+const string currency_path = "Currency rewards";
+const array<string> reward_events = {"damage","kill","sale","checkpoint","round","match"};
+
+string RewardHeading(uint index) {
+    bool survival = LobbyGetMode()=="survival";
+    if(index==0) return "Damage dealt";
+    if(index==1) return "Kills";
+    if(index==2) return "Weapon sales";
+    if(index==3) return "Checkpoints";
+    if(index==4) return survival ? "Waves cleared" : "Round wins";
+    return survival ? "Batteries cleared" : "Match wins";
+}
+
+bool RewardSetting(const LobbyOption &in option, const string &in source) {
+    if(option.path != currency_path) return false;
+    string base = "progression_gain_" + source;
+    return option.key == base || option.key == base + "_coins" ||
+           option.key.findFirst(".income." + source + ".") > 0;
+}
+
+void LobbyCurrencies() {
+    float line = ImGui_GetFrameHeight() + 6*mp_window_scale;
+    float gap = max(8.0f,lobby_gap);
+    float column = max(174.0f*mp_window_scale,ImGui_CalcTextSize("Batteries cleared").x+gap*3);
+    int rows = 1;
+    array<array<uint>> columns(reward_events.length());
+    for(uint i=0; i<reward_events.length(); ++i) {
+        string base = "progression_gain_" + reward_events[i];
+        uint builtins = 0;
+        for(uint j=0; j<lobby_options.length(); ++j) {
+            LobbyOption option = lobby_options[j];
+            if(!RewardSetting(option,reward_events[i])) continue;
+            // Keep coins and XP aligned even when a mod that loads first
+            // supplies a wallet for only one source.
+            if(option.key == base+"_coins") {
+                columns[i].insertAt(0,j);
+                ++builtins;
+            } else if(option.key == base) columns[i].insertAt(builtins++,j);
+            else columns[i].insertLast(j);
+            column = max(column,ImGui_CalcTextSize(option.label).x + gap*3 + line);
+        }
+        rows = max(rows,int(columns[i].length()));
+    }
+    ImGui_TextWrapped("Check every wallet that should receive each reward.");
+    ImGui_Spacing();
+    LobbyRowBegin("currency_sources",line*(rows+2),column+gap,max(11.0f,14*mp_window_scale),lobby_focus_rule);
+    ImGui_PushStyleColor(ImGuiCol_FrameBg,vec4(.13f,.19f,.24f,.95f));
+    ImGui_PushStyleColor(ImGuiCol_FrameBgHovered,vec4(.23f,.39f,.47f,1));
+    ImGui_PushStyleColor(ImGuiCol_FrameBgActive,vec4(.17f,.47f,.58f,1));
+    int visible = 0;
+    for(uint i=0; i<columns.length(); ++i) {
+        if(columns[i].length()==0) continue;
+        if(visible++>0) ImGui_SameLine(0,gap);
+        ImGui_BeginGroup();
+        vec2 a=ImGui_GetCursorScreenPos();
+        ImGui_Dummy(vec2(column,line));
+        ImDrawList_AddRectFilled(a,a+vec2(column,line),ImGui_GetColorU32(vec4(.10f,.20f,.23f,.89f)));
+        LobbyCaption(RewardHeading(i),a+vec2(gap,0),a+vec2(column-gap,line),kLobbyTitle);
+        string base = "progression_gain_" + reward_events[i];
+        for(uint j=0; j<columns[i].length(); ++j) {
+            LobbyOption option = lobby_options[columns[i][j]];
+            ImGui_PushID(option.key);
+            bool on = LobbyGetModeSetting(option.key)!=0;
+            bool active = (option.key!=base || LobbyGetModeSetting("progression_levels")!=0) &&
+                          (option.key!=base+"_coins" || LobbyGetModeSetting("progression_shop")!=0);
+            if(ImGui_Checkbox(option.label,on)) LobbyEditOption(option.key,on?1:0);
+            LobbyFocusRule();
+            LobbyHint(option.description + (active ? "" : " This wallet is disabled. Your selection will apply when enabled."));
+            ImGui_PopID();
+        }
+        ImGui_EndGroup();
+    }
+    ImGui_PopStyleColor(3);
+    LobbyRowEnd();
+}
+
 void LobbyRulesList() {
     bool root = lobby_path == "";
     bool mode = LobbyHasRules();
@@ -120,7 +196,8 @@ void LobbyRulesList() {
             if(slash >= 0) child = child.substr(0,slash);
             if(child == "" || folders.find(child) >= 0) continue;
             folders.insertLast(child);
-            string hint = "Configure " + child + ".";
+            if(child == currency_path && LobbyGetModeSetting("progression")==0) continue;
+            string hint = child == currency_path ? "Choose which events grant XP, coins and other currencies." : "Configure " + child + ".";
             if(ToLowerCase(child).findFirst("traits") >= 0 && ToLowerCase(child) != "player traits")
                 hint = "Choose overrides for " + child + ". Unchanged values inherit from the previous layer.";
             if(LobbyOptionRow("sub/"+child,child,">",hint)) {
@@ -130,7 +207,8 @@ void LobbyRulesList() {
             }
         }
         ImGui_BeginDisabled(!LobbyEditing());
-        for(uint i=0; i<lobby_options.length(); ++i) {
+        if(lobby_path == currency_path) LobbyCurrencies();
+        else for(uint i=0; i<lobby_options.length(); ++i) {
             if(lobby_options[i].path == lobby_path) LobbyOptionControl(lobby_options[i]);
         }
         if(root && LobbyModeIsArena() && (!single_player || LobbyGetModeSetting("progression") != 0)) {

@@ -252,8 +252,8 @@ def gl_autosave(ctx, dlss=False):
     assert bridge.status()["renderer"] == "gl", "OpenGL test launched a different renderer"
     if dlss:
         assert _probe(game, "UpscalerSupport(1)") == "2", "Requires the local DLSS build and GL interop"
-    _code(game, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
-    assert _probe(game, 'LobbyApplyVariant("Wolfire Survivors")') == "true"
+    _code(game, f'LobbySetSelection("wolfire_survivors","","{SANDBOX_MAP}",false);')
+    assert _probe(game, 'LobbyApplyVariant("Standard")') == "true"
     _code(game, "StartSelectedLobbyMap();")
     _deployed(game)
     data = Path(game.writedir, "Data")

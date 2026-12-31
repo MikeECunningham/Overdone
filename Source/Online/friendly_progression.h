@@ -52,9 +52,10 @@ void ResetAttempt();
 void CampaignComplete();
 bool BeginShop(bool campaign_final = false);
 bool ShopOpen();
+bool CanBrowseShop(uint32_t actor);
 bool ShopHealingEnabled();
 bool LoopChosen();
-Json::Value View(uint32_t actor, uint32_t target);
+Json::Value View(uint32_t actor, uint32_t target, bool browsing = false);
 bool Act(uint32_t actor, uint32_t target, const std::string& action, const std::string& key,
          unsigned expected_reward_generation = 0);
 

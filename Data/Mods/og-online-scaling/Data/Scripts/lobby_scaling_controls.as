@@ -116,7 +116,7 @@ void DrawLobbyPerformanceScaling() {
 }
 
 void DrawLobbyScalingControls() {
-    bool survival = LobbyGetMode() == "survival";
+    bool survival = LobbyGetMode() == "survival" || LobbyGetMode() == "wolfire_survivors";
     bool stream = survival && LobbyGetModeSetting("og-online-survival.continuous") != 0;
     if(!LobbyScalingDifficulty()) {
         ImGui_TextWrapped(stream ? "The Director spends more as the clock runs. It can buy a faster arrival or a tougher enemy. The boss clock is set separately under Spawns." :

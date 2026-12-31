@@ -1,7 +1,7 @@
 # Publishing Overdone
 
 The source repository is [MikeECunningham/Overdone](https://github.com/MikeECunningham/Overdone).
-The current release is **0.46.2**. See [VERSION](VERSION)
+The current release is **0.47.0**. See [VERSION](VERSION)
 for the authoritative version, [FRIENDS.md](FRIENDS.md) for building and playing,
 and [COMPILING.md](COMPILING.md) for dependency details.
 
@@ -102,6 +102,12 @@ In 0.46.2, the host can open the lobby to online players from below the
 roster. A failed connection returns you to Join. PvP counter-throws keep
 the camera with the player being thrown and release stale attachments.
 The network protocol remains **23**.
+
+In 0.47.0, Survival and Wolfire Survivors have separate mode cards and
+rulesets. Choose which rewards pay coins or XP and whether you can shop
+during a fight. Co-op companions seek better weapons and sheathe what
+they can carry. The network protocol stays at **23**. The bundled gameplay
+mods have new network versions, so update the whole party together.
 
 ## Versioning
 

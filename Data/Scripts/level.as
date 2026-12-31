@@ -59,7 +59,7 @@ void DebugKillAllBots() {
 }
 
 void OnlineRetry() {
-    if (LobbyGetMode() == "survival") {
+    if (LobbyGetMode() == "survival" || LobbyGetMode() == "wolfire_survivors") {
         Online_RetrySurvivalRun();
         return;
     }

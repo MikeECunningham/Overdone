@@ -1801,7 +1801,7 @@ bool Online::SetLobbySelection(const std::string& mode, const std::string& campa
     if (SinglePlayerSetup() && PvPRules::IsMode(mode)) return false;
     if (PvPRules::IsMode(mode) && mode != "ctf" && (build || !campaign.empty() || !ModLoading::Instance().HasSessionFeature("deathmatch"))) return false;
     if (mode == "ctf" && (build || !campaign.empty() || !ModLoading::Instance().HasSessionFeature("ctf"))) return false;
-    if (mode == "survival" && (build || !campaign.empty() || !ModLoading::Instance().HasSessionFeature("survival"))) return false;
+    if (IsSurvival(mode) && (build || !campaign.empty() || !ModLoading::Instance().HasSessionFeature("survival"))) return false;
     if (IsClient()) {
         Json::Value request; request["action"] = "selection"; request["actor"] = actor;
         request["mode"] = mode; request["campaign"] = campaign; request["map"] = map; request["layout"] = layout; request["build"] = build;

@@ -204,8 +204,14 @@ they can use them to choose a target. Their normal
 engagement radius is 28 metres. Capture the Flag can shorten that range and
 leash a defender to its base. After brief loss of sight, the bot returns to its
 assignment. Authored campaign enemies and Survival wave enemies keep their individual
-perception. In a quiet interval, unarmed Survival companions search for a
-reachable floor weapon up to 24 metres away.
+perception.
+
+During a lull, Survival companions look for reachable weapons up to 24 metres
+away. A quiet campaign escort stays within 10 metres of its leader when
+choosing a weapon. Companions weigh weapon type, distance and the gear they
+already carry. They can sheathe a knife to take a sword or put two one-handed weapons
+on their hips to take a spear. They leave their gear intact when the new
+weapon won't fit. Protecting their leader takes priority over collecting gear.
 
 ## Other campaigns and author overrides
 
@@ -230,6 +236,7 @@ python3 -I Tools/ogmp.py run difficulty_hud campaign_equipment
 python3 -I Tools/ogmp.py run campaign_scaling
 python3 -I Tools/ogmp.py run campaign_teams
 python3 -I Tools/ogmp.py run bot_escort_stealth
+python3 -I Tools/ogmp.py run companion_gear companion_dual
 ```
 
 The native unit suite also checks solo neutrality, exact preset identity,

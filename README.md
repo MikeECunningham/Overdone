@@ -42,8 +42,10 @@ All three support two optional mods. [Difficulty Scaling](Docs/Markdown/Mode%20C
 lets you choose what adds to the enemy budget and how much the Director
 pays for reinforcements, gear and training.
 [Friendly Progression](Docs/Markdown/Mode%20Challenge.md#player-progression)
-lets you earn upgrades as you level up, spend coins on gear and companions between stages, or use both.
-**Wolfire Survivors** is a Survival preset with continuous arrivals.
+lets you earn level upgrades and spend coins on gear and companions. Choose
+which events pay into each wallet and whether to shop during play or at breaks.
+Press **G** or controller **Y** when **Anytime** shopping is enabled.
+**Wolfire Survivors** is a separate mode under Survival with continuous arrivals.
 Pick upgrades on the move and defeat bosses for a chance at a chest of five upgrades.
 
 ### PvP

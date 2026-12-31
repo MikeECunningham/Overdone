@@ -61,7 +61,8 @@ def survival_lobby(ctx):
     owner = host.bridge.status()["online"]["players"][0]["id"]
     saved_rules = 'LobbyGetModeSetting("survival_seed")==48003 && LobbyGetModeSetting("survival_starting_race")==2'
     assert _probe(host, 'LobbySetModeSetting("progression",1)') == "true"
-    for setting in ("shared", "gain_damage", "gain_round", "gain_match"):
+    for setting in ("shared", "shop", "levels", "gain_damage", "gain_kill", "gain_round", "gain_match",
+                    "gain_round_coins", "gain_match_coins", "gain_sale_coins"):
         assert _probe(host, f'LobbyGetModeSetting("progression_{setting}")') == "1"
     assert _probe(host, 'LobbySetModeSetting("progression_shop",0) && LobbySetModeSetting("survival_seed",48003) '
                         '&& LobbySetModeSetting("survival_starting_race",2)') == "true"
@@ -82,7 +83,8 @@ def survival_lobby(ctx):
     target = wait(live_opponents, "solo opening opponent")[0]
     _code(host, "SetKnockedOut(_dead); Ragdoll(_RGDL_LIMP);", target["id"])
     wait(lambda: state().get("phase") == 2, "solo battery intermission")
-    assert host.bridge.call("progression", actor=owner)["view"]["held"] >= 25
+    reward = host.bridge.call("progression", actor=owner)["view"]
+    assert reward["held"] == 0 and reward["level"] >= 2, reward
     _code(host, "due=the_time;", "level", "level_specific")
     wait(lambda: state().get("battery") == 2 and live_opponents(), "solo second battery")
     save = Path(host.writedir, "Data/SessionSaves/slot0.json")

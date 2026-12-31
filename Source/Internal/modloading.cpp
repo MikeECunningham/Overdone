@@ -749,7 +749,7 @@ bool ParseSession(const TiXmlElement* element, const std::string& id, const std:
             std::istringstream modes(setting.modes);
             std::string mode;
             while (std::getline(modes, mode, ','))
-                if (mode != "campaign" && mode != "arena" && mode != "sandbox" && mode != "survival" && mode != "pvp" && !PvPRules::IsMode(mode)) return false;
+                if (mode != "campaign" && mode != "arena" && mode != "sandbox" && mode != "survival" && mode != "survival_waves" && mode != "wolfire_survivors" && mode != "pvp" && !PvPRules::IsMode(mode)) return false;
         }
         const std::string live = SessionAttribute(row, "live");
         if (!live.empty() && live != "true" && live != "false") return false;

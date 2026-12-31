@@ -52,7 +52,7 @@ int InitialChoice(const std::string& key, int fallback) {
     return fallback;
 }
 bool ValidChoice(const ModInstance::LobbySetting* setting, int value, const std::string& mode) {
-    return setting && value >= 0 && (setting->IsSeed() || static_cast<size_t>(value) < setting->ChoiceCount(mode == "survival"));
+    return setting && value >= 0 && (setting->IsSeed() || static_cast<size_t>(value) < setting->ChoiceCount(Online::IsSurvival(mode)));
 }
 }
 
@@ -92,8 +92,15 @@ bool Online::ModeSettingAvailable(const std::string& modes) const {
         const auto list = "," + modes + ",";
         return list.find(",pvp,") != std::string::npos || list.find("," + lobby_mode_ + ",") != std::string::npos;
     }
-    const char* type = IsCTF() ? "ctf" : IsDeathmatch() ? "deathmatch" : IsSurvivalMode() ? "survival" : lobby_mode_ == "com-wolfire-arena" ? "arena" :
-                       IsCampaignPlayMode() ? "campaign" : "sandbox";
+    if (IsSurvivalMode()) {
+        const auto list = "," + modes + ",";
+        return list.find(",survival,") != std::string::npos ||
+               list.find(lobby_mode_ == "survival" ? ",survival_waves," : ",wolfire_survivors,") != std::string::npos;
+    }
+    const char* type = IsCTF() ? "ctf" : IsDeathmatch()                   ? "deathmatch"
+                                     : lobby_mode_ == "com-wolfire-arena" ? "arena"
+                                     : IsCampaignPlayMode()               ? "campaign"
+                                                                          : "sandbox";
     // Compare whole comma-separated tokens, also for custom campaign IDs.
     return ("," + modes + ",").find("," + std::string(type) + ",") != std::string::npos;
 }
@@ -139,11 +146,17 @@ bool Online::ReceiveLobbyModeSettings(const Json::Value& modes, bool validate_on
     return true;
 }
 int Online::ModeSetting(const std::string& key) const {
+    // Derived for scripts. A variant cannot turn a wave match into a stream.
+    if (key == "og-online-survival.continuous") return lobby_mode_ == "wolfire_survivors";
     if (BlockCoopSetting(*this, key)) return 0;
     int team = 0;
     const auto* option = FindModeSetting(key, &team);
     if (!option) return 0;
-    const int fallback = team && !(team % 2) && option->even_team_default >= 0 ? option->even_team_default : InitialChoice(key, option->default_value);
+    if (key == "progression" && (lobby_mode_.empty() || lobby_build_)) return 0;
+    if (key == "progression_shop_anytime" && lobby_mode_ == "wolfire_survivors") return 1;
+    const bool optional = key == "progression" && !IsCampaignPlayMode() && !IsSurvivalMode() && lobby_mode_ != "com-wolfire-arena";
+    const int fallback = optional ? 0 : team && !(team % 2) && option->even_team_default >= 0 ? option->even_team_default
+                                                                                              : InitialChoice(key, option->default_value);
     const auto mode = mode_settings_.find(ModeSettingsKey());
     if (mode == mode_settings_.end()) return fallback;
     const auto setting = mode->second.find(key);

@@ -236,6 +236,7 @@ string LobbyGameArt(const string &in game) {
 }
 
 string LobbyModeSummary(const string &in id) {
+    if(id == "wolfire_survivors") return "Fight a continuous stream of enemies. Choose upgrades on the move and survive timed bosses.";
     if(single_player) {
         if(id == "survival") return "Survive waves of enemies and regroup between batteries.";
         if(id == "build") return "Open the level in the editor. Save your build as a map variant.";

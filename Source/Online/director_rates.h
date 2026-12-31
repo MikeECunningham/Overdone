@@ -45,9 +45,9 @@ inline int Tier(int base, int rate) {
 // Cumulative surcharge on repeated purchases in one category for one
 // fighter. Counting the category as a whole makes cost independent of
 // training order, including when a mod quotes a prebuilt loadout.
-inline int Premium(int ranks, int rate) {
+inline int Premium(int ranks, int rate, int units = 1) {
     constexpr int span[] = {1, 2, 6, 12, 24};
-    return ranks * (ranks - 1) / span[rate];
+    return units * ranks * (ranks - 1) / span[rate];
 }
 
 // Interpolate between powers of two. Saturate before shifting so

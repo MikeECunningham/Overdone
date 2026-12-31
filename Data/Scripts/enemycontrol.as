@@ -28,6 +28,7 @@
 #include "navigation_gap.as"
 #include "situationawareness.as"
 #include "ai/brain.as"
+#include "ai/companion_gear.as"
 #include "ai/skill.as"
 #include "ai/mind.as"
 #include "ai/combat.as"
@@ -192,7 +193,7 @@ bool LobbyEscortRecentDamage(MovementObject@ character) {
 // Survival PvP companions actively hunt wave enemies. A campaign guard's
 // standing escort order remains defensive even with PvP team perception.
 bool DefensiveEscortOrder() {
-    return lobby_escort_bot && (!lobby_pvp_ai || LobbyGetMode() != "survival");
+    return lobby_escort_bot && (!lobby_pvp_ai || (LobbyGetMode() != "survival" && LobbyGetMode() != "wolfire_survivors"));
 }
 
 int lobby_escort_aggressor = -1;
@@ -475,6 +476,7 @@ void ResetMind() {
     has_roam_target = false;
     ResetPvPSight();
     roam_retry = 0;
+    companion_pickup_target = -1;
     next_idle_weapon_check = 0;
     failed_scavenge = -1;
     scavenging = false;
@@ -918,6 +920,11 @@ void ReactToNoticedCharacter(int character_id) {
 
                 SetGoal(_attack);
                 break;
+            case _get_weapon:
+                // A quiet search yields immediately to a real threat. The
+                // combat AI's own decision to fetch a weapon still stands.
+                if(scavenging) SetGoal(_attack);
+                break;
             case _escort:
                 SetGoal(_attack);
                 break;
@@ -1193,6 +1200,10 @@ void SetGoal(AIGoal new_goal) {
     }
 
     if(goal != new_goal) {
+        if(goal == _get_weapon && scavenging) {
+            companion_pickup_target = -1;
+            scavenging = false;
+        }
         bool send_new_goal_level_notification = false;
         string new_goal_notification_message;
 
@@ -1560,40 +1571,107 @@ bool ReachableFloorWeapon(vec3 at, bool has_nav) {
     return true;
 }
 
-int NearbyScavengeWeapon() {
+bool CompanionDowntime() {
+    if(this_mo.controlled || knocked_out != _awake || species == _wolf ||
+       tethered != _TETHERED_FREE || startled || LobbyEscortRecentDamage(this_mo) ||
+       time < lobby_escort_combat_until || (lobby_pvp_ai && PvPEnemy(pvp_focus))) return false;
+    // Survival owns the break / combat / shop policy. Never bypass a
+    // closed window by treating a Survival bot as a campaign escort.
+    if(survival_intermission) return true;
+    if(!lobby_escort_bot || !LobbyEscortHoldFire()) return false;
+    string mode = LobbyGetMode();
+    return mode != "survival" && mode != "wolfire_survivors" && !ProgressionShopOpen();
+}
+
+bool IdleCompanion() {
+    return (goal == _patrol || goal == _escort ||
+           (goal == _investigate && sub_goal != _investigate_attack && investigate_target_id < 0)) &&
+           pickup_layer == -1 && sheathe_layer_id == -1 && throw_knife_layer_id == -1 &&
+           state == _movement_state && CompanionDowntime();
+}
+
+void InspectCompanionHands(CompanionHands &out load) {
+    load.Read(primary_weapon_slot, weapon_slots[primary_weapon_slot], weapon_slots[secondary_weapon_slot],
+        weapon_slots[_sheathed_left] == -1 && weapon_slots[_sheathed_left_sheathe] == -1,
+        weapon_slots[_sheathed_right] == -1 && weapon_slots[_sheathed_right_sheathe] == -1);
+}
+
+bool GearAvailable(int id) {
+    if(!ItemExists(id)) return false;
+    ItemObject@ item = ReadItemID(id);
+    if(item.GetType() != _weapon || item.IsHeld() || !AvailableForPickup(item) ||
+       length_squared(item.GetLinearVelocity()) > 4.0f) return false;
+    int stuck = item.StuckInWhom();
+    return !MovementObjectExists(stuck) || ReadCharacterID(stuck).GetIntVar("knocked_out") != _awake;
+}
+
+void StartScavenging(int id) {
+    companion_pickup_target = weapon_target_id = id;
+    scavenging = true;
+    get_weapon_time = 0.0f;
+    old_goal = goal;
+    old_sub_goal = sub_goal;
+    SetGoal(_get_weapon);
+}
+
+bool PrepareScavenge() {
+    if(!CompanionDowntime() || !GearAvailable(weapon_target_id)) return false;
+    if(sheathe_layer_id != -1 || pickup_layer != -1) return true;
+    CompanionHands load;
+    InspectCompanionHands(load);
+    ItemObject@ item = ReadItemID(weapon_target_id);
+    int action = load.Plan(item.GetNumHands(), CompanionWeaponGrade(item));
+    if(action == kGearSkip) return false;
+    if(action >= 0 && state == _movement_state && distance_squared(item.GetPhysicsPosition(),this_mo.position)<16.0f)
+        StartSheathing(action);
+    return true;
+}
+
+void NearbyScavengeWeapon() {
+    CompanionHands load;
+    InspectCompanionHands(load);
+    if(load.otherGrade > load.grade && load.grade > 0) {
+        SwapWeaponHands();
+        return;
+    }
+    if(load.freeHands <= 0 && !load.storeMain && !load.storeOther) return;
+    float radius = survival_intermission ? kScavengeRadius : 10.0f;
+    MovementObject@ leader = survival_intermission ? null : LobbyEscortPlayer();
     array<int> nearby, claimed;
     GetCharactersInSphere(this_mo.position, kScavengeRadius * 2.0f, nearby);
     for(uint i = 0; i < nearby.length(); ++i) {
         MovementObject@ ally = ReadCharacterID(nearby[i]);
         if(ally.GetID() != this_mo.GetID() && ReadObjectFromID(ally.GetID()).GetEnabled() && ally.HasVar("weapon_target_id") &&
-           ally.GetIntVar("goal") == _get_weapon && ally.GetIntVar("knocked_out") == _awake && this_mo.OnSameTeam(ally))
+           ally.HasVar("goal") && ally.GetIntVar("goal") == _get_weapon && ally.GetIntVar("knocked_out") == _awake && this_mo.OnSameTeam(ally))
             claimed.insertLast(ally.GetIntVar("weapon_target_id"));
     }
     int best = -1;
-    float nearest = kScavengeRadius * kScavengeRadius;
+    float lowest = 1e9f;
     NavPoint start = GetNavPoint(this_mo.position);
     bool has_nav = start.IsSuccess() && distance_squared(start.GetPoint(), this_mo.position) < 4.0f;
     for(int i = 0, count = GetNumItems(); i < count; ++i) {
         ItemObject@ weapon = ReadItem(i);
         int id = weapon.GetID();
-        if(weapon.GetType() != _weapon || length_squared(weapon.GetLinearVelocity()) > 4.0f || claimed.find(id) >= 0 ||
-           (id == failed_scavenge && time < retry_scavenge_at) || !IsItemPickupable(weapon)) continue;
-        int stuck = weapon.StuckInWhom();
-        if(MovementObjectExists(stuck) && ReadCharacterID(stuck).GetIntVar("knocked_out") == _awake) continue;
+        if(claimed.find(id) >= 0 || (id == failed_scavenge && time < retry_scavenge_at) || !GearAvailable(id)) continue;
         vec3 at = weapon.GetPhysicsPosition();
         float d = distance_squared(this_mo.position, at);
-        if(d < nearest && ReachableFloorWeapon(at, has_nav)) { nearest = d; best = id; }
+        if(d > radius*radius || (leader !is null && distance_squared(leader.position,at) > radius*radius)) continue;
+        int strength = CompanionWeaponGrade(weapon);
+        if(load.Plan(weapon.GetNumHands(),strength) == kGearSkip) continue;
+        float bid = load.Bid(d,strength);
+        if(bid > lowest || (bid == lowest && id >= best) || !ReachableFloorWeapon(at,has_nav)) continue;
+        best = id;
+        lowest = bid;
     }
-    return best;
+    if(best >= 0) StartScavenging(best);
 }
 
-void CheckForNearbyWeapons(const Timestep &in ts, bool idle_survival = false) {
+void CheckForNearbyWeapons(const Timestep &in ts) {
     if(species == _wolf || weapon_slots[primary_weapon_slot] != -1 ||
-       (!idle_survival && (!hostile || get_weapon_time >= kMaxGetWeaponTime))) return;
-    int weapon = idle_survival ? NearbyScavengeWeapon() :
-                 (aio_on && aio_weapon_sense) ? AIOPickWeapon(18.0f) :
+       !hostile || get_weapon_time >= kMaxGetWeaponTime) return;
+    int weapon = (aio_on && aio_weapon_sense) ? AIOPickWeapon(18.0f) :
                  GetNearestPickupableWeapon(this_mo.position, aio_on ? 14.0f : 10.0f);
-    if(weapon >= 0 && !idle_survival) {
+    if(weapon >= 0) {
         ItemObject@ io = ReadItemID(weapon);
         int stuck = io.StuckInWhom();
         if(MovementObjectExists(stuck) && ReadCharacterID(stuck).GetIntVar("knocked_out") == _awake) weapon = -1;
@@ -1601,10 +1679,9 @@ void CheckForNearbyWeapons(const Timestep &in ts, bool idle_survival = false) {
                 !GetPath(this_mo.position, io.GetPhysicsPosition(), inclusive_flags, exclusive_flags).success) weapon = -1;
     }
     if(weapon < 0) { get_weapon_delay = kGetWeaponDelay; return; }
-    if(!idle_survival && get_weapon_delay >= 0.0f) { get_weapon_delay -= aio_blade_judge ? ts.step() : time_step; return; }
+    if(get_weapon_delay >= 0.0f) { get_weapon_delay -= aio_blade_judge ? ts.step() : time_step; return; }
     weapon_target_id = weapon;
-    scavenging = idle_survival;
-    if(scavenging) get_weapon_time = 0.0f;
+    scavenging = false;
     old_goal = goal;
     old_sub_goal = sub_goal;
     SetGoal(_get_weapon);
@@ -1955,10 +2032,9 @@ void UpdateBrain(const Timestep &in ts) {
         ai_attacking = false;
         SetGoal(_patrol);
     }
-    if(survival_intermission && (goal == _patrol || goal == _escort || goal == _investigate) &&
-       weapon_slots[primary_weapon_slot] == -1 && time >= next_idle_weapon_check) {
+    if((survival_intermission || lobby_escort_bot) && time >= next_idle_weapon_check && IdleCompanion()) {
         next_idle_weapon_check = time + RangedRandomFloat(0.8f, 1.2f);
-        CheckForNearbyWeapons(ts, true);
+        NearbyScavengeWeapon();
     }
     switch(goal) {
     case _patrol:
@@ -2417,19 +2493,19 @@ void UpdateBrain(const Timestep &in ts) {
     }
     case _get_weapon: {
         float radius = scavenging ? kScavengeRadius + 3.0f : 15.0f;
-        if(weapon_slots[primary_weapon_slot] != -1 ||
-                !ItemExists(weapon_target_id) ||
-                !IsItemPickupable(ReadItemID(weapon_target_id)) ||
+        if(!ItemExists(weapon_target_id) ||
                 distance_squared(ReadItemID(weapon_target_id).GetPhysicsPosition(), this_mo.position) > radius * radius ||
                 get_weapon_time > kMaxGetWeaponTime ||
-                (!scavenging && old_goal == _attack && !AIOFetchSafe(ReadItemID(weapon_target_id).GetPhysicsPosition(), true))) {
+                (scavenging ? !PrepareScavenge() :
+                    (weapon_slots[primary_weapon_slot] != -1 || !IsItemPickupable(ReadItemID(weapon_target_id)) ||
+                     (old_goal == _attack && !AIOFetchSafe(ReadItemID(weapon_target_id).GetPhysicsPosition(), true))))) {
             if(scavenging && get_weapon_time > kMaxGetWeaponTime) {
                 failed_scavenge = weapon_target_id; retry_scavenge_at = time + 8.0f;
             }
-            scavenging = false;
             if(old_goal == _escort && !MovementObjectExists(escort_id)) old_goal = _patrol;
             SetGoal(old_goal);
             SetSubGoal(old_sub_goal);
+            break;
         }
         get_weapon_time += ts.step();
         if(length_squared(this_mo.velocity) < 1.0f) get_weapon_time += ts.step() * (scavenging ? 3.0f : 10.0f);
@@ -2539,6 +2615,20 @@ bool WantsToUnSheatheItem(int &out src) {
     }
 
     src = -1;
+    if(lobby_escort_bot || survival_intermission) {
+        // A fight can interrupt a search between stowing the old blade
+        // and grabbing its replacement. Draw the best usable backup.
+        int best = 0, available = GetNumHandsFree();
+        for(int slot = _sheathed_left; slot <= _sheathed_right; ++slot) {
+            int id = weapon_slots[slot];
+            int strength = CompanionSlotGrade(id);
+            if(strength > best && ReadItemID(id).GetNumHands() <= available) {
+                best = strength;
+                src = slot;
+            }
+        }
+        return src >= 0;
+    }
 
     if(weapon_slots[_sheathed_right] != -1 && ItemExists(weapon_slots[_sheathed_right]) && ReadItemID(weapon_slots[_sheathed_right]).GetType() == _weapon && ReadItemID(weapon_slots[_sheathed_right]).GetLabel() != "scabbard") {
         src = _sheathed_right;
@@ -2579,7 +2669,7 @@ bool WantsToCrouch() {
 }
 
 bool WantsToPickUpItem() {
-    return goal == _get_weapon;
+    return goal == _get_weapon && (!scavenging || sheathe_layer_id == -1);
 }
 
 bool WantsToDropItem() {

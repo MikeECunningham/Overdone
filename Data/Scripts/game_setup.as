@@ -709,6 +709,8 @@ void LobbyHostingItems(float scale, bool show_mode_settings) {
         string team_hint = "This mode uses lobby teams.";
         if(LobbyGetMode() == "survival")
             team_hint = "Each team faces its own enemy waves.";
+        else if(LobbyGetMode() == "wolfire_survivors")
+            team_hint = "Each team faces a continuous stream of enemies.";
         else if(LobbyModeIsCampaign())
             team_hint = force_teams ? "Campaign teams ally with NPC factions; extras are hostile." : "The campaign keeps players allied.";
         else if(LobbyModeIsArena())

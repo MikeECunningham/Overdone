@@ -155,6 +155,8 @@ enum class Page { Shop, Loadout };
 struct Seat {
     Wallet wallet;
     bool shopping = false, dropdown = false;
+    int input_id = -1;
+    bool browsing = false, keyboard = false, toggle_down = false;
     Page page = Page::Shop;
     unsigned target = UINT32_MAX;
     std::string focus, notice, socket_menu;
@@ -294,7 +296,7 @@ void draw_card_art(ImDrawList* draw, const Box& area, const Artwork& art, ImU32 
     label(draw,{area.x+(area.w-text_size.x)/2,area.y+(area.h-text_size.y)/2,area.w,area.h},
           art.abbreviation,size,accent,true);
 }
-void balance(ImDrawList* draw, const Wallet& wallet, Box box, double now, float scale) {
+void balance(ImDrawList* draw, const Wallet& wallet, Box box, double now, float scale, const char* caption_coins = "Coins") {
     draw->AddRectFilled(box.min(), box.max(), IM_COL32(24,21,19,225), 3);
     const float inset = 6*scale, gap = 9*scale;
     float w = (box.w-2*inset-gap)*0.5f;
@@ -305,7 +307,7 @@ void balance(ImDrawList* draw, const Wallet& wallet, Box box, double now, float 
         double amount = i ? wallet.pool : wallet.held;
         const double fill = i ? wallet.pooled_fraction() : wallet.held_fraction();
         ImU32 color = i ? purple : green;
-        const char* caption = i ? "Unbanked" : "Coins";
+        const char* caption = i ? "Unbanked" : caption_coins;
         const std::string total = std::to_string(std::llround(amount));
         const float text_units = font(false)->CalcTextSizeA(1,10000,0,caption).x +
                                  font(true)->CalcTextSizeA(1,10000,0,total.c_str()).x*wallet.pulse(now);
@@ -470,7 +472,8 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
     const int footer_count = 1 + int(loop) + int(force_finish);
     const float footer_width = (w - gap*(footer_count-1))/footer_count;
     const float ready_x = loop ? x+footer_width+gap : x;
-    std::string ready_label = ready ? "Ready  [x]" : "Ready";
+    std::string ready_label = v["browsing"].asBool() ? "Close" : ready ? "Ready  [x]"
+                                                                       : "Ready";
     ready_label += keyboard_owner ? "   [Space]" : "   [R2]";
     if (!v["spectating"].asBool()) p.buttons.push_back({"ready",ready_label, "", "", Action::Ready,
                          {ready_x,bottom-primary,footer_width,primary},paid || loop || !ready});
@@ -611,7 +614,7 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
     if (p.columns || seat.page == Page::Loadout) {
         if (v["can_sell_floor"].asBool()) {
             const double price = v["floor_sale_price"].asDouble();
-            row(c, Action::SellFloor, "sell_floor", "Sell floor trash   " + number(price, price == std::floor(price) ? 0 : 1) + " coins" + (keyboard_owner ? "   [F]" : "   [Square / X]"),
+            row(c, Action::SellFloor, "sell_floor", "Sell floor trash   " + number(price, price == std::floor(price) ? 0 : 1) + v["sale_units"].asString() + (keyboard_owner ? "   [F]" : "   [Square / X]"),
                 v["floor_sale_count"].asInt() > 0, UINT32_MAX,
                 "Sell loose weapons across the map for 10% of their base price.");
         }
@@ -643,15 +646,15 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
                 p.buttons.back().box.w = split;
                 p.total[c] -= line+gap;
                 std::string title = item.get("label","Empty").asString();
-                if (item.isMember("price")) {
+                if (v["sales_enabled"].asBool() && item.isMember("price")) {
                     const double price = item["price"].asDouble();
-                    title += "   " + number(price, price == std::floor(price) ? 0 : 1) + " coins";
+                    title += "   " + number(price, price == std::floor(price) ? 0 : 1) + v["sale_units"].asString();
                 }
                 const int physical = item.get("support_item", item["item"]).asInt();
-                row(c,Action::Sell,item.get("sell_key","carried_"+socket).asString(),title,
-                    edit && item.isMember("sell_key"),id,
-                    item.isMember("price") ? "Sell this carried weapon for 25% of its base price. Right-click to drop it." :
-                    edit && physical != -1 ? "Right-click to drop this weapon without changing its assignment." : "");
+                row(c, Action::Sell, item.get("sell_key", "carried_" + socket).asString(), title,
+                    edit && v["sales_enabled"].asBool() && item.isMember("sell_key"), id,
+                    v["sales_enabled"].asBool() && item.isMember("price") ? "Sell this carried weapon for 25% of its base price. Right-click to drop it." : edit && physical != -1 ? "Right-click to drop this weapon without changing its assignment."
+                                                                                                                                                                                   : "");
                 // Physical item buttons use the secondary action even when a sale is unavailable.
                 if (edit && physical != -1) p.buttons.back().badge = socket + ":" + std::to_string(physical);
                 p.buttons.back().box.x += split+gap;
@@ -708,7 +711,14 @@ void dispatch(const Button& btn, Seat& s, uint32_t actor, const Json::Value& v, 
             action = "equip_slot"; key = key.substr(6);
             s.focus = s.socket_menu; s.socket_menu.clear(); break;
         case Action::EquipRace: action = "equip_race"; key = key.substr(5); break;
-        case Action::Ready: action = "ready"; key.clear(); break;
+        case Action::Ready:
+            if (s.browsing) {
+                s.browsing = false;
+                return;
+            }
+            action = "ready";
+            key.clear();
+            break;
         case Action::ForceFinish: action = "force_finish"; key.clear(); break;
         case Action::Loop: action = "loop"; key = v["loop"].asBool() ? "no" : "yes"; break;
         default: return;
@@ -1195,6 +1205,26 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
     } else if (chosen) dispatch(*chosen,seat,player.player_id,view,now);
 }
 }
+bool InShop(int input) {
+    for (const auto& entry : seats)
+        if (entry.second.browsing && entry.second.input_id == input) return true;
+    return false;
+}
+bool KeyboardShopping() {
+    for (const auto& entry : seats)
+        if (entry.second.browsing && entry.second.keyboard) return true;
+    return false;
+}
+bool CloseShop(int input) {
+    for (auto& entry : seats) {
+        auto& s = entry.second;
+        if (s.input_id == input && s.browsing) {
+            s.browsing = false;
+            return true;
+        }
+    }
+    return false;
+}
 void Clear() {
     seats.clear();
     brush.clear();
@@ -1314,12 +1344,20 @@ void Draw(Engine& engine) {
     Online* online = Online::Instance();
     if (!FriendlyProgression::Enabled() || !online->IsActive() || online->LobbyWaiting()) { Clear(); return; }
     if (!engine.IsLevelLoaded() || !ImGui::GetCurrentContext() || Graphics::Instance()->media_mode()) {
-        for (auto& entry : seats) entry.second.reward_generation = 0;
+        for (auto& entry : seats) {
+            entry.second.browsing = false;
+            entry.second.reward_generation = 0;
+        }
         return;
     }
     const auto* scene = engine.GetSceneGraph();
-    if (scene->level->showing_results) return;
-    if (FriendlyProgression::ShopOpen()) {
+    if (scene->level->showing_results) {
+        seats.clear();
+        return;
+    }
+    if (FriendlyProgression::ShopOpen())
+        for (auto& entry : seats) entry.second.browsing = false;
+    if (FriendlyProgression::ShopOpen() || std::any_of(seats.begin(), seats.end(), [](const auto& pair) { return pair.second.browsing; })) {
         if (!brush.valid() && FindFilePath("Data/Textures/ui/menus/main/brushStroke.png", kAnyPath, false).isValid())
             brush = engine.GetAssetManager()->LoadSync<TextureAsset>("Data/Textures/ui/menus/main/brushStroke.png", PX_NOMIPMAP|PX_NOCONVERT|PX_NOREDUCE, 0);
         if (brush.valid()) Textures::Instance()->EnsureInVRAM(brush);
@@ -1337,7 +1375,25 @@ void Draw(Engine& engine) {
         present.insert(player.player_id);
         Seat& seat = seats[player.player_id];
         if (seat.target == UINT32_MAX) seat.target = player.player_id;
-        auto view = FriendlyProgression::View(player.player_id,online->ModeSetting("progression_shared") ? player.player_id : seat.target);
+        const int actual = devices->GetLocalPlayerInputID(player.local_index);
+        const PlayerInput* input = devices->GetController(actual);
+        const bool keyboard_owner = int(player.local_index) == devices->LocalKeyboardPlayerIndex();
+        seat.input_id = actual;
+        seat.keyboard = keyboard_owner;
+        const bool anytime = FriendlyProgression::CanBrowseShop(player.player_id);
+        const bool toggle = input_depth(input, "menu_shop_toggle") > .5f;
+        const bool playing = anytime && !engine.waiting_for_input_ && !engine.paused &&
+                             !online->TimeFrozen() && !online->CoopCutscene() && !online->RemoteCutsceneActive() &&
+                             scene->map_editor->state_ == MapEditor::kInGame && !scene->level->DialogueCameraControl();
+        if (!playing)
+            seat.browsing = false;
+        else if (toggle && !seat.toggle_down && !IsWritingOnlineChat() && !ImGui::GetIO().WantTextInput &&
+                 (seat.browsing || (!engine.PlayerHasMenu(actual) && !scene->level->HasScriptFocus()))) {
+            seat.browsing = !seat.browsing;
+            if (seat.browsing && keyboard_owner) devices->SetGrabMouse(false);
+        }
+        seat.toggle_down = toggle;
+        auto view = FriendlyProgression::View(player.player_id, online->ModeSetting("progression_shared") ? player.player_id : seat.target, seat.browsing);
         if (!view["enabled"].asBool()) continue;
         const bool spectator = online->IsClient() && FriendlyProgression::ShopOpen() &&
                                view["shared"].asBool() && view["shop_enabled"].asBool();
@@ -1347,15 +1403,12 @@ void Draw(Engine& engine) {
             view["can_force_finish"] = view["can_loop"] = view["reward_pending"] = false;
         }
         const bool open = view["shop_open"].asBool();
-        const bool full_shop = open && (!spectator || count == 1) && view["shared"].asBool() && view["shop_enabled"].asBool();
+        const bool full_shop = open && ((!spectator && !seat.browsing) || count == 1) && view["shared"].asBool() && view["shop_enabled"].asBool();
         Box area = full_shop ? Box{0,0,display.x,display.y} : gameplay_viewport(std::max(0,player.screen-1),count,display);
         const vec2 inset = DifficultyHUD::ShopInset(player.player_id);
         if (!full_shop) area.w -= inset.x();
         if (!full_shop) area.h -= inset.y();
         if (area.w < 1 || area.h < 1) continue;
-        const int actual = devices->GetLocalPlayerInputID(player.local_index);
-        const PlayerInput* input = devices->GetController(actual);
-        const bool keyboard_owner = int(player.local_index) == devices->LocalKeyboardPlayerIndex();
         const bool personal_menu = engine.PlayerHasMenu(actual);
         const bool display_reward = !open && view["reward_pending"].asBool() &&
             !engine.waiting_for_input_ && !engine.paused && !personal_menu &&
@@ -1411,7 +1464,7 @@ void Draw(Engine& engine) {
                 const float width = std::min(214 * s, right - area.x - 12 * s);
                 level_meter(draw, {right - width, wallet.y, width, wallet.h}, view, s);
             }
-            if (coins) balance(draw, seat.wallet, wallet, now, s);
+            if (coins) balance(draw, seat.wallet, wallet, now, s, anytime ? (keyboard_owner ? "Shop [G]" : "Shop [Y]") : "Coins");
             const Box stats = gameplay_stats(area, s, stats_rows(view["stats"]));
             if (config["show_stats_readout"].toBool()) stats_column(draw,stats,view["stats"],s,false);
             if (view.isMember("boss_chest")) chest_receipt(draw, area, view, s, audit);

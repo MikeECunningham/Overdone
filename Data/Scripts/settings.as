@@ -745,7 +745,7 @@ void AddDifficultyScreen() {
     AddDropDown("Armor protection", settings_content, DropdownConfiguration(armor_values, armor_labels, "armor_localized"));
     if(ModSessionFeature("scaling") && GetConfigValueBool("difficulty_scaling")) {
         string mode = LobbyGetMode();
-        bool survival = mode == "survival";
+        bool survival = mode == "survival" || mode == "wolfire_survivors";
         bool campaign = LobbyGetCampaign() != "" && LobbyGetCampaign() != "com-wolfire-sandbox-levels" && mode != "com-wolfire-arena" && mode != "sandbox";
         if(Online_IsActive() && (survival || campaign || mode == "com-wolfire-arena")) {
             AddNote("Budget growth - higher adds more credits", settings_content);

@@ -10,6 +10,71 @@ from .newcampaign_local_suite import _ready, _rows
 from .scenarios import script_errors
 
 
+def companion_gear(ctx, dual=False):
+    """An idle escort should fill both hips without discarding a weapon."""
+    host = ctx.instance("companion_dual" if dual else "companion_gear", keys={**RENDER_KEYS, "mp_port": "29861"})
+    _code(host, "LobbyBeginHost();")
+    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);LobbyAddBot();')
+    if not dual:
+        _code(host, "LobbySetAIStyle(2);")
+    for seat in _rows(host):
+        _code(host, f'LobbySetPlayerTeam({seat["id"]},1);')
+    _code(host, "LobbyStart();")
+    _ready(host, SANDBOX_MAP)
+    _code(host, "due=the_time+240;", "level", "level_specific")
+    bot = next(p["avatar_id"] for p in _rows(host) if p["bot"])
+    if not dual:
+        # Remove normal sight and hearing cues. The leader's pursuer
+        # alone should interrupt an already accepted trip to the sword.
+        hero = host.bridge.me()
+        x, y, z = hero["pos"]
+        npc = host.bridge.call("spawn", path="Data/Objects/IGF_Characters/IGF_GuardActor.xml",
+                               pos=[x+4, y+.2, z-3], teams="escort_enemy")["object_id"]
+        _code(host, "combat_allowed=false;chase_allowed=false;always_unaware=true;invincible=true;SetGoal(_patrol);", npc)
+        _code(host, "invincible=true;next_vision_check_time=time+120;listening=false;", bot)
+
+    def add(name, distance=.6):
+        item = int(_probe(host, f'CreateObject("Data/Items/{name}.xml",true)', "level"))
+        assert item >= 0
+        _code(host, f"ReadObjectFromID({item}).SetTranslation(ReadCharacterID({bot}).position+vec3(0,.15f,{distance}f));", "level")
+        return item
+
+    def slots():
+        text = _probe(host, '""+weapon_slots[primary_weapon_slot]+" "+weapon_slots[secondary_weapon_slot]+'
+                            '" "+weapon_slots[2]+" "+weapon_slots[3]', bot)
+        return list(map(int, text.split()))
+
+    inert = add("DogWeapons/DogHammer")
+    time.sleep(1.6)
+    assert inert not in slots()
+    weapons = (("flint_knife", "rabbit_weapons/rabbit_knife", "DogWeapons/DogSword", "Rapier")
+               if dual else ("flint_knife", "DogWeapons/DogSword", "DogWeapons/DogSpear"))
+    acquired = []
+    for weapon in weapons:
+        item = add(weapon, 7.0 if weapon.endswith("Sword") else .6)
+        if not dual and weapon.endswith("Sword"):
+            host.bridge.wait(lambda: _probe(host, f"scavenging && weapon_target_id=={item}", bot) == "true",
+                             8, step=.03, what="escort leaves for an upgrade")
+            _code(host, 'always_unaware=false;chase_allowed=true;SetGoal(_attack);'
+                  f'SetChaseTarget({hero["id"]});', npc)
+            _code(host, "lobby_escort_threat_check_time=-1;UpdateLobbyEscortCombat();", bot)
+            cue = f"goal==_attack && chase_target_id=={npc} && !scavenging && companion_pickup_target<0"
+            assert _probe(host, cue, bot) == "true" and slots()[0] == acquired[0]
+            _code(host, f"ReadObjectFromID({npc}).SetEnabled(false);", "level")
+        host.bridge.wait(lambda: item in slots(), 14, step=.12, what=weapon)
+        held = slots()
+        acquired.append(item)
+        assert sorted(i for i in held if i >= 0) == sorted(acquired), held
+        if not dual:
+            assert held[:2] == [item, -1], held
+    if dual:
+        assert set(held[:2]) == set(acquired[2:]) and set(held[2:]) == set(acquired[:2]), held
+    extra = add("flint_knife")
+    time.sleep(2.6)
+    assert slots() == held and extra not in held
+    assert not script_errors(host), script_errors(host)[:4]
+
+
 def survival_shop(ctx):
     host = ctx.instance("survival_shop_host", keys={**RENDER_KEYS, "mp_port": "29861"})
     guest = ctx.instance("survival_shop_guest", keys={**RENDER_KEYS, "mp_port": "29862"})

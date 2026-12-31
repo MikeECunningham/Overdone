@@ -6,6 +6,9 @@ class Engine;
 namespace ProgressionUI {
 void Draw(Engine& engine);
 void Clear();
+bool InShop(int input);
+bool KeyboardShopping();
+bool CloseShop(int input);
 vec2 PerformanceHudPosition(float line_height);
 vec2 LayoutArenaScore(float left, float top, float width, float height);
 vec2 LayoutArenaAnnouncement(float top, float width, float height);

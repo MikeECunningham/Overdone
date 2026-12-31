@@ -381,6 +381,21 @@ static void MigrateLegacySave(Json::Value& save) {
 void MigrateSave(Json::Value& save) {
     if (save["version"] == 1) MigrateLegacySave(save);
     auto& mode_options = save["rules"]["mode_settings"];
+    // Old lobby snapshots also include choices from modes that were not
+    // started. Retire the switch in all snapshots, but only rename the
+    // match itself if these were its active rules.
+    if (mode_options.isObject() && mode_options.isMember("survival") && mode_options["survival"].isObject()) {
+        auto& rules = mode_options["survival"];
+        if (rules.removeMember("og-online-survival.continuous") == 1) {
+            if (rules.get("@variant", "") == "Wolfire Survivors") rules["@variant"] = "Standard";
+            if (!mode_options.isMember("wolfire_survivors"))
+                mode_options["wolfire_survivors"] = mode_options.removeMember("survival");
+            if (save["mode"] == "survival") {
+                save["mode"] = "wolfire_survivors";
+                save["mode_name"] = "Wolfire Survivors";
+            }
+        }
+    }
     if ((save["mode"] == "team_deathmatch" || save["mode"] == "deathmatch") && (mode_options.isObject() || mode_options.isNull()) &&
         (mode_options["deathmatch"].isObject() || mode_options["deathmatch"].isNull())) {
         if (save["mode"] == "team_deathmatch") {

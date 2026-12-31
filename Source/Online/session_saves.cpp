@@ -547,7 +547,7 @@ std::string Card(int slot, const std::string& field) {
     const bool pvp = PvPRules::IsMode(mode);
     auto name = pvp ? PvPRules::Title(mode) : r["mode_name"].isString() ? r["mode_name"].asString()
                                                                         : mode;
-    if (mode == "survival" && r["finished"] == true) name += " (game over)";
+    if (Online::IsSurvival(mode) && r["finished"] == true) name += " (game over)";
     Json::Value summary;
     summary["image"] = Image(slot, r);
     summary["mode"] = name;
@@ -959,8 +959,10 @@ void CaptureFrame() {
     record["lobby"] = !solo && net->IsHosting() && (!net->IsLocalOnlySession() || !net->LobbyMap().empty() || net->GetLobbySlots().size() > 1);
     record["local_only"] = net->IsLocalOnlySession();
     record["map_name"] = graph->level_name_.empty() ? SplitPathFileName(CurrentMap()).second : graph->level_name_;
-    record["mode_name"] = net->IsSurvivalMode() ? "Survival" : net->LobbyMode() == "freeplay" ? "Freeplay" :
-                          net->LobbyBuild() ? "Build" : "Sandbox";
+    record["mode_name"] = net->LobbyMode() == "wolfire_survivors" ? "Wolfire Survivors" : net->IsSurvivalMode()        ? "Survival"
+                                                                                      : net->LobbyMode() == "freeplay" ? "Freeplay"
+                                                                                      : net->LobbyBuild()              ? "Build"
+                                                                                                                       : "Sandbox";
     if (net->IsCompetitive()) record["mode_name"] = PvPRules::Title(net->LobbyMode());
     if (net->IsHosting() && net->IsCTF()) record["mode_name"] = "Capture the Flag";
     if (!camp.empty()) {

@@ -145,6 +145,7 @@ bool Campaign() { return Net()->IsCampaignPlayMode() && !Net()->IsSurvivalMode()
 
 bool ShopMode() { return Campaign() || Arena() || Net()->IsSurvivalMode(); }
 bool PaidShop() { return Enabled() && ShopMode() && Net()->ModeSetting("progression_shop") != 0; }
+bool Anytime() { return PaidShop() && Net()->ModeSetting("progression_shop_anytime"); }
 // The wallet's owner survives temporarily disabling the coin shop.
 bool Shared() { return Net()->ModeSetting("progression_shared") != 0; }
 
@@ -330,8 +331,8 @@ double Bounty(MovementObject* victim, double gear) {
 }
 void SampleXPScales(SceneGraph* graph) {
     if (!PaidShop()) return;
-    const int kills = Net()->ModeSetting("progression_gain_kill");
-    const int damage = Net()->ModeSetting("progression_gain_damage");
+    const int kills = Net()->ModeSetting("progression_gain_kill_coins");
+    const int damage = Net()->ModeSetting("progression_gain_damage_coins");
     const bool survival = Net()->IsSurvivalMode();
     const auto sample = Net()->EnemyDifficulty();
     for (const auto& row : Net()->online_session->player_states) {
@@ -483,7 +484,10 @@ Json::Value PlayerStats(const PlayerState& player) {
     return stats;
 }
 bool BankCombatCoinsImmediately() {
-    return (Arena() || Net()->IsSurvivalMode() || Net()->IsCompetitive()) && !Net()->ModeSetting("progression_loss_damage") && !Net()->ModeSetting("progression_loss_death");
+    // Live shops have no guaranteed checkpoint for cashing in earnings.
+    if (Anytime()) return true;
+    return (Arena() || Net()->IsSurvivalMode() || Net()->IsCompetitive()) &&
+           !Net()->ModeSetting("progression_loss_damage") && !Net()->ModeSetting("progression_loss_death");
 }
 void CommitPooledCoins() {
     for (auto& entry : run.players) entry.second.wallet.Commit();
@@ -500,17 +504,67 @@ void ForEachSeatWallet(const PlayerState& seat, Action apply) {
     if (Shared()) apply(run.teams[ShopTeam(seat)].wallet);
     if (Wallet* wallet = PersonalCoinWallet(seat)) apply(*wallet);
 }
-void RewardRecipients(const std::vector<const PlayerState*>& recipients, double reward, bool bank, bool kill = false) {
+// One earning event, independent destinations. Mods declare opt-in routes
+// in their own lobby namespace. They own and persist those personal wallets
+// through SessionMods, never through Progression's private account format.
+struct Income {
+    bool xp, coins, kill;
+    std::vector<std::pair<std::string, std::string>> extra;
+
+    explicit Income(const std::string& source) {
+        const auto base = "progression_gain_" + source;
+        xp = Levels() && Net()->ModeSetting(base);
+        coins = PaidShop() && Net()->ModeSetting(base + "_coins");
+        kill = source == "kill";
+        const auto marker = ".income." + source + ".";
+        for (const auto* mod : ModLoading::Instance().GetMods()) {
+            if (!mod->IsActive()) continue;
+            for (const auto& option : mod->session.lobby_settings) {
+                const auto pos = option.key.find(marker);
+                if (pos == std::string::npos || option.path != "Currency rewards" ||
+                    option.key.substr(0, pos) != mod->id.str() || !Net()->ModeSettingAvailable(option.modes) ||
+                    !Net()->ModeSetting(option.key)) continue;
+                const auto currency = option.key.substr(pos + marker.size());
+                if (Currency::ValidKey(currency)) extra.emplace_back(mod->id.str(), currency);
+            }
+        }
+    }
+    bool active() const { return coins || xp || !extra.empty(); }
+    void credit(ID id, double amount) const {
+        for (const auto& wallet : extra)
+            SessionMods::WalletCredit(wallet.first, wallet.second, std::to_string(id), amount, false);
+    }
+};
+
+void RewardRecipients(const std::vector<const PlayerState*>& recipients, double reward, bool bank, const char* source) {
+    const Income grant(source);
+    if (!grant.active()) return;
     reward *= kEarnedXP;
     std::set<int> paid_teams;
     for (const auto* seat : recipients) {
         if (!Participating(seat)) continue;
         const int team = ShopTeam(*seat);
         const bool first = paid_teams.insert(team).second;
-        if (first || !SharedXP()) CreditLevel(*seat, reward, kill);
-        if (!PaidShop()) continue;
+        if (grant.xp && (first || !SharedXP())) CreditLevel(*seat, reward, grant.kill);
+        grant.credit(seat->player_id, reward);
+        if (!grant.coins) continue;
         if (Shared() && first) run.teams[team].wallet.Earn(reward, bank);
         if (Wallet* wallet = PersonalCoinWallet(*seat)) wallet->Earn(reward, bank);
+    }
+    dirty = true;
+}
+
+// Divide the quoted price once. Summing shares in a pooled wallet gives
+// the same total as distributing them independently, even for odd prices.
+void PaySale(const Income& grant, const std::vector<ID>& ids, double value) {
+    for (size_t i = 0; i < ids.size() && value > 0; ++i) {
+        const double part = std::min(value, std::ceil(value / (ids.size() - i)));
+        const auto* recipient = Seat(ids[i]);
+        if (!Participating(recipient)) continue;
+        if (grant.coins) Balance(*recipient).Earn(part, true);
+        if (grant.xp) CreditLevel(*recipient, part);
+        grant.credit(ids[i], part);
+        value -= part;
     }
     dirty = true;
 }
@@ -520,7 +574,7 @@ void RewardKill(const PlayerState& killer, MovementObject* fighter, double rewar
         const auto* p = Seat(id);
         if (Alive(*p) && Actor(p->object_id)->ASOnSameTeam(fighter)) recipients.push_back(p);
     }
-    RewardRecipients(recipients, reward, BankCombatCoinsImmediately(), true);
+    RewardRecipients(recipients, reward, BankCombatCoinsImmediately(), "kill");
 }
 
 void ApplyHit(MovementObject* victim, MovementObject* attacker, float damage, bool defeat) {
@@ -532,10 +586,10 @@ void ApplyHit(MovementObject* victim, MovementObject* attacker, float damage, bo
     const bool hostile = attacker && attacker->as_context && attacker != victim && !victim->ASOnSameTeam(attacker);
     PlayerState seat;
     if (hostile && Net()->TryGetPlayerState(seat, attacker->GetID())) {
-        if (defeat && Net()->ModeSetting("progression_gain_kill")) {
+        if (defeat) {
             RewardKill(seat, attacker, Bounty(victim, spawn.equipment));
-        } else if (!defeat && Net()->ModeSetting("progression_gain_damage")) {
-            RewardRecipients({&seat}, Bounty(victim, spawn.equipment) * damage, BankCombatCoinsImmediately());
+        } else {
+            RewardRecipients({&seat}, Bounty(victim, spawn.equipment) * damage, BankCombatCoinsImmediately(), "damage");
         }
     }
     if (Net()->TryGetPlayerState(seat, victim->GetID())) {
@@ -655,7 +709,8 @@ bool DropCarried(const PlayerState& subject, const std::string& key) {
     return true;
 }
 bool Sell(const PlayerState& buyer, const PlayerState& subject, const std::string& key) {
-    if (key.empty()) return false;
+    const Income grant("sale");
+    if (!grant.active() || key.empty()) return false;
     auto* actor = Actor(subject.object_id);
     const WeaponInventory inventory(Engine::Instance()->GetSceneGraph(), actor);
     for (int slot = 0; slot < 4; ++slot) {
@@ -666,7 +721,7 @@ bool Sell(const PlayerState& buyer, const PlayerState& subject, const std::strin
         actor->Execute("NotifyItemDetach(" + std::to_string(id) + ");");
         Net()->Send<OnlineMessages::AttachToMessage>(actor->GetID(), id, 0, false, false, nullptr, vec3(1), 0, true);
         RemoveSoldWeapon(*held.item, *held.skin);
-        Balance(buyer).Earn(HeldSalePrice(WeaponPrice(*held.catalog)), true);
+        PaySale(grant, {buyer.player_id}, HeldSalePrice(WeaponPrice(*held.catalog)));
         return true;
     }
     return false;
@@ -771,24 +826,17 @@ FloorSale FloorTrash(bool sell = false) {
     return sale;
 }
 bool SellFloorTrash(const PlayerState& host) {
+    const Income grant("sale");
+    if (!grant.active()) return false;
     const auto sale = FloorTrash(true);
     if (!sale.count) return false;
-    if (Shared()) {
-        Balance(host).Earn(sale.price, true);
-        return true;
-    }
     std::vector<ID> recipients;
     for (const auto& entry : Net()->online_session->player_states) {
         if (!entry.second.is_bot && Participating(&entry.second)) recipients.push_back(entry.first);
     }
     if (recipients.empty()) recipients.push_back(host.player_id);
     std::sort(recipients.begin(), recipients.end());
-    double remaining = sale.price;
-    for (size_t i = 0; i < recipients.size(); ++i) {
-        const double share = std::min(remaining, std::ceil(remaining / (recipients.size() - i)));
-        run.players[recipients[i]].wallet.Earn(share, true);
-        remaining -= share;
-    }
+    PaySale(grant, recipients, sale.price);
     return true;
 }
 struct ShopStat {
@@ -989,7 +1037,7 @@ std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, 
     // Without an equipment screen, a permanently unassignable category
     // would consume a level for nothing. A temporarily occupied hand is
     // fine. Its assignment takes effect when the current weapon is dropped.
-    const bool auto_equip_only = free_choice && (!PaidShop() || ContinuousSurvival());
+    const bool auto_equip_only = free_choice && !PaidShop();
     std::array<int, 4> sockets = {-1, -1, -1, -1};
     for (const auto& weapon : WeaponCategories::Catalog()) {
         if (!weapon.shop) continue;
@@ -1174,7 +1222,6 @@ bool GrantOffer(const PlayerState& buyer, const Offer& offer) {
         const unsigned region = static_cast<unsigned>(key.back() - '0'); // key came from the catalog
         account.build.armor[region] = offer.armor_material;
     }
-    if (run.open && Shared()) team.last_recipient = offer.recipient;
     stats_cache.clear();
     return true;
 }
@@ -1185,6 +1232,7 @@ bool Buy(const PlayerState& buyer, const PlayerState& target, const std::string&
     if (key == "restore_health") return it->cost > 0 && GrantRestore(buyer, target, *it, 0);
     if (!GrantOffer(buyer, *it)) return false;
     if (Shared()) {
+        run.teams[ShopTeam(buyer)].last_recipient = it->recipient;
         ++run.purchase_serial;
         run.purchase_key = key;
         run.purchase_label = it->label;
@@ -1552,6 +1600,12 @@ bool ShopHealingEnabled() {
            (!run.restrict_upgrades || run.map_upgrades.count("restore_health"));
 }
 bool ShopOpen() { return run.open && Enabled(); }
+// Personal browsing never changes the match-wide intermission flag. Only
+// authorized transactions are replicated, just as they are at a break.
+bool CanBrowseShop(ID actor) {
+    return !run.open && Anytime() && !Net()->LobbyWaiting() &&
+           (!Shared() || Net()->IsLobbyHost(actor)) && Participating(Seat(actor));
+}
 bool ApplyRace(ID id, bool bot, MovementObject& avatar) {
     if (!avatar.as_context || !avatar.rigged_object()) return false;
     int race = StartingRace(bot);
@@ -1592,6 +1646,7 @@ bool ApplyRace(ID id, bool bot, MovementObject& avatar) {
     return true;
 }
 int SurvivalShopSeconds() {
+    if (Anytime()) return 0;
     const int index = Net()->ModeSetting("progression_timer");
     if (index == 0) return -1;
     return index > 0 && index < 6 ? timers[index] : 0;
@@ -1741,27 +1796,26 @@ void Checkpoint(int checkpoint, int source) {
         auto& last = run.checkpoints[source];
         if (checkpoint <= last) return;
         last = checkpoint;
-        if (Net()->ModeSetting("progression_gain_checkpoint")) {
+        {
             std::vector<const PlayerState*> recipients;
             for (const auto& row : Net()->online_session->player_states) {
                 const auto& seat = row.second;
                 if (seat.is_bot || seat.connected) recipients.push_back(&seat);
             }
-            RewardRecipients(recipients, Rule("checkpoint_xp"), false);
+            RewardRecipients(recipients, Rule("checkpoint_xp"), false, "checkpoint");
         }
     }
     CommitPooledCoins();
     if (Campaign()) campaign_anchor = Snapshot();
 }
 static void PayWin(const std::vector<int>& winners, bool match, int spent = 0) {
-    if (!Net()->ModeSetting(match ? "progression_gain_match" : "progression_gain_round")) return;
     std::set<int> winning_avatars(winners.begin(), winners.end());
     std::vector<const PlayerState*> recipients;
     for (const auto& row : Net()->online_session->player_states) {
         const auto& seat = row.second;
         if ((seat.is_bot || seat.connected) && winning_avatars.count(seat.object_id)) recipients.push_back(&seat);
     }
-    RewardRecipients(recipients, ClearReward(Rule(match ? "match_win_xp" : "round_win_xp"), spent), true);
+    RewardRecipients(recipients, ClearReward(Rule(match ? "match_win_xp" : "round_win_xp"), spent), true, match ? "match" : "round");
 }
 static void RecordProfileClear(LocalProfiles::ClearKind kind, const std::string& event, const std::vector<int>* winners) {
     if (event == run.profile_event || run.profile_completion == UINT32_MAX) return;
@@ -1822,10 +1876,8 @@ void SurvivalClear(int battery, int wave, const std::vector<int>& winners, int s
         if (Shared()) account.wallet.Commit();
         for (const auto* seat : team.second)
             if (Wallet* wallet = PersonalCoinWallet(*seat)) wallet->Commit();
-        if (Net()->ModeSetting(match ? "progression_gain_match" : "progression_gain_round")) {
-            const double base = Rule(match ? "match_win_xp" : "round_win_xp");
-            RewardRecipients(team.second, ClearReward(base, match ? account.battery_cost : spent), true);
-        }
+        const double base = Rule(match ? "match_win_xp" : "round_win_xp");
+        RewardRecipients(team.second, ClearReward(base, match ? account.battery_cost : spent), true, match ? "match" : "round");
         paid = true;
     }
     if (!paid) return;
@@ -1858,17 +1910,13 @@ bool RecycleSurvivalWeapon(int id, int team, int holder) {
         }
     }
     const auto* category = WeaponCategories::ForItem(item.obj_file);
-    if (!Enabled() || !Levels()) return true;
+    if (!Enabled()) return true;
+    const Income grant("sale");
+    if (!grant.active()) return true;
     const double value = category ? HeldSalePrice(WeaponPrice(*category)) : Rule("bounty_rabbit");
-    if (holder >= 0)
-        CreditLevel(owner, value);
-    else {
-        const auto members = Members(team, true);
-        for (ID slot : members) {
-            CreditLevel(*Seat(slot), SharedXP() ? value : value / members.size());
-            if (SharedXP()) break;
-        }
-    }
+    auto recipients = holder >= 0 && !owner.is_bot ? std::vector<ID>{owner.player_id} : Members(team);
+    if (recipients.empty()) recipients = Members(team, true);
+    PaySale(grant, recipients, value);
     return true;
 }
 
@@ -1993,7 +2041,7 @@ bool BeginShop(bool final) {
     run.purchase_key.clear();
     run.purchase_label.clear();
     ++run.shop_generation;
-    run.open = PaidShop() || final;
+    run.open = (PaidShop() && !Anytime()) || final;
     run.final = final;
     run.loop = false;
     run.ready.clear();
@@ -2073,8 +2121,7 @@ void Update() {
 }
 void ReportHit(int victim, int attacker, float damage, bool defeat) {
     if (!Enabled() || run.open || !std::isfinite(damage) || !Net()->IsLocalAvatar(victim)) return;
-    if (!defeat && (damage <= 0 || (!Net()->ModeSetting("progression_gain_damage") &&
-                                    !Net()->ModeSetting("progression_loss_damage")))) return;
+    if (!defeat && (damage <= 0 || (!Net()->ModeSetting("progression_loss_damage") && !Income("damage").active()))) return;
     if (Net()->IsHosting()) {
         ApplyHit(Actor(victim), Actor(attacker), damage, defeat);
     } else if (Net()->IsClient()) {
@@ -2179,12 +2226,15 @@ static void EquipmentView(Json::Value& v, const PlayerState* subject, bool edita
         v["inventory"].append(row);
     }
 }
-Json::Value View(ID actor, ID target) {
+Json::Value View(ID actor, ID target, bool browsing) {
     Json::Value v;
     const auto* buyer = Seat(actor);
     v["enabled"] = Enabled() && Participating(buyer) && !Net()->LobbyWaiting();
     if (!v["enabled"].asBool()) return v;
-    v["shop_open"] = run.open && (!Shared() || Net()->IsLobbyHost(actor));
+    const bool manual = browsing && CanBrowseShop(actor);
+    const bool showing = manual || run.open;
+    v["browsing"] = manual;
+    v["shop_open"] = showing && (!Shared() || Net()->IsLobbyHost(actor));
     v["shop_enabled"] = PaidShop();
     if (Net()->IsSurvivalMode()) ChestNotice(*buyer, v);
     v["xp_enabled"] = Levels();
@@ -2199,10 +2249,14 @@ Json::Value View(ID actor, ID target) {
         v["level_queue"] = SharedChoices() ? party.levels.pending : account.levels.pending;
         v["shared_choices"] = SharedChoices();
     }
-    if (run.open) {
+    if (showing) {
+        const Income sale("sale");
+        v["sales_enabled"] = sale.active();
+        v["sale_units"] = !sale.extra.empty() ? " reward" : sale.coins ? (sale.xp ? " coins + XP" : " coins")
+                                                                       : " XP";
         v["ready"] = run.ready.count(actor) != 0;
-        v["can_force_finish"] = Net()->IsLobbyHost(actor);
-        v["can_sell_floor"] = PaidShop() && Net()->IsHosting() && Net()->IsLobbyHost(actor);
+        v["can_force_finish"] = run.open && Net()->IsLobbyHost(actor);
+        v["can_sell_floor"] = sale.active() && PaidShop() && Net()->IsHosting() && Net()->IsLobbyHost(actor);
         if (v["can_sell_floor"].asBool()) {
             const auto sale = FloorTrash();
             v["floor_sale_price"] = sale.price;
@@ -2213,7 +2267,7 @@ Json::Value View(ID actor, ID target) {
         v["loop"] = run.loop;
         v["can_loop"] = run.final && Net()->IsLobbyHost(actor);
     }
-    const auto* subject = run.open ? Seat(target) : buyer;
+    const auto* subject = showing ? Seat(target) : buyer;
     if (!CanTarget(*buyer,subject)) subject = buyer;
     const auto& payer = Shared() ? *subject : *buyer;
     auto& w = Balance(payer);
@@ -2263,7 +2317,7 @@ Json::Value View(ID actor, ID target) {
     }
     v["reward_pending"] = hand != 0;
     v["reward_generation"] = hand;
-    if (!run.open) return v;
+    if (!showing) return v;
     v["shared"] = Shared();
     v["purchase_serial"] = run.purchase_serial;
     v["purchase_key"] = run.purchase_key;
@@ -2348,7 +2402,8 @@ bool ReceiveAction(ID actor, const Json::Value& m) {
         Publish();
         return true;
     }
-    if (!run.open || m["generation"].asUInt() != run.shop_generation || m["seq"].asUInt() <= last_action[actor]) return false;
+    if (!run.open && (!CanBrowseShop(actor) || action == "ready" || action == "loop" || action == "force_finish")) return false;
+    if (m["generation"].asUInt() != run.shop_generation || m["seq"].asUInt() <= last_action[actor]) return false;
     if (Shared() && !Net()->IsLobbyHost(actor)) return false;
     last_action[actor] = m["seq"].asUInt();
     if (action == "force_finish") {
@@ -2456,7 +2511,8 @@ bool Act(ID actor, ID target, const std::string& action, const std::string& key,
         if (run.open || target != actor || (SharedChoices() && !Net()->IsLobbyHost(actor))) return false;
         RewardCards(*owner, generation);
         if (!generation || (expected_reward_generation && generation != expected_reward_generation)) return false;
-    } else if (!run.open || (Shared() && !Net()->IsLobbyHost(actor))) return false;
+    } else if (run.open ? (Shared() && !Net()->IsLobbyHost(actor)) : (!CanBrowseShop(actor) || action == "ready" || action == "loop" || action == "force_finish"))
+        return false;
     Json::Value m;
     m["action"] = "progress_action"; m["command"] = action; m["key"] = key;
     m["actor"] = actor; m["target"] = target; m["generation"] = generation;

@@ -57,12 +57,20 @@ inline Plan Constrain(Plan plan, int ceiling, bool insane) {
 inline float BaseFor(float original, int rank) {
     return rank == Fixed ? original : std::min(1.f, .5f * rank);
 }
-// A dagger costs one point. Replacing it with a sword, then a spear,
-// costs four more points at each step.
+// Keep mod budgets and bounties in credits. A loadout is priced in
+// 120ths so all four rates and repeated-rank premiums divide exactly.
+// Round once per fighter, never at each step of a promotion.
+constexpr int Credit = 120;
+constexpr int PromotionTotal(int rank) {
+    // 3.5, 12.5 and 36 credits at Standard, cumulative from Casual.
+    return rank == Hardcore ? 7 * Credit / 2 : rank == Expert ? 25 * Credit / 2
+                                           : rank == Insane   ? 36 * Credit
+                                                              : 0;
+}
 constexpr int RankPrice(Option option, int rank) {
-    if (option == Archetype) return 1 + rank;
-    if (option == Armament) return rank == 1 ? 1 : 4;
-    return option == Training || option == Protection ? 2 : 1;
+    if (option == Archetype) return PromotionTotal(rank) - PromotionTotal(rank - 1);
+    if (option == Armament) return (rank == 1 ? 1 : 4) * Credit;
+    return (option == Training || option == Protection ? 2 : 1) * Credit;
 }
 inline DirectorRates::Field Category(Option option) {
     if (option == Archetype) return DirectorRates::Archetype;
@@ -77,14 +85,10 @@ inline int Marginal(Option option, int rank, int previous, int prices) {
     if (prices == -1) return RankPrice(option, rank);
     const int rate = DirectorRates::Get(prices, Category(option));
     if (rate == 0 || rate > 4) return -1;
-    if (option == Archetype) {
-        // Total standard prices for Hardcore, Expert and Insane.
-        constexpr int prices[] = {0, 2, 5, 9};
-        return DirectorRates::Tier(prices[rank], rate) - (rank == 1 ? 0 : DirectorRates::Tier(prices[rank - 1], rate));
-    }
+    if (option == Archetype) return RankPrice(option, rank) * DirectorRates::Standard / rate;
     if (option == Armament)
-        return DirectorRates::Tier(WeaponCost(rank), rate) - (rank == 1 ? 0 : DirectorRates::Tier(WeaponCost(rank - 1), rate));
-    return RankPrice(option, rank) + DirectorRates::Premium(previous + 1, rate) - DirectorRates::Premium(previous, rate);
+        return Credit * (DirectorRates::Tier(WeaponCost(rank), rate) - (rank == 1 ? 0 : DirectorRates::Tier(WeaponCost(rank - 1), rate)));
+    return RankPrice(option, rank) + DirectorRates::Premium(previous + 1, rate, Credit) - DirectorRates::Premium(previous, rate, Credit);
 }
 
 inline int Cost(Plan plan, int prices = -1) {
@@ -97,7 +101,7 @@ inline int Cost(Plan plan, int prices = -1) {
             total += price;
         }
     }
-    return total;
+    return (total + Credit - 1) / Credit;
 }
 inline int Options(const CampaignDifficulty::Sample& s) {
     int mask = s.stats ? (1 << Endurance) | (1 << Power) | (1 << ThrowDistance) | (1 << ThrowSpeed) : 0;
@@ -152,7 +156,8 @@ inline Recruitment Recruit(const CampaignDifficulty::Sample& sample, int origina
 inline Plan Buy(int credits, int options, uint32_t seed, int prices = -1, int ceiling = Fixed) {
     Plan plan = 0;
     int counts[DirectorRates::Archetype + 1] = {};
-    while (credits > 0) {
+    int64_t remaining = int64_t(credits) * Credit;
+    while (remaining > 0) {
         int choices[OptionCount], n = 0, costs[OptionCount];
         for (int i = 0; i < OptionCount; ++i) {
             const Option option = Option(i);
@@ -161,14 +166,14 @@ inline Plan Buy(int credits, int options, uint32_t seed, int prices = -1, int ce
             if (option == Archetype && next > ceiling) continue;
             if (option >= Judgment && option < Archetype && ceiling != Fixed && Rank(plan, Archetype) != Insane) continue;
             costs[i] = Marginal(option, next, counts[Category(option)], prices);
-            if (costs[i] > 0 && costs[i] <= credits) choices[n++] = i;
+            if (costs[i] > 0 && costs[i] <= remaining) choices[n++] = i;
         }
         if (!n) break;
         seed = CampaignEquipment::Mix(seed + 1);
         const Option choice = Option(choices[seed % n]);
         plan += Plan(1) << Shift(choice);
         ++counts[Category(choice)];
-        credits -= costs[choice];
+        remaining -= costs[choice];
     }
     return plan;
 }
